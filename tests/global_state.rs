@@ -147,14 +147,30 @@ fn declaration_errors_match_document_diagnostics_without_losing_valid_defaults()
     assert_eq!(diagnostics[0].path, r#"state["a"]"#);
     assert_eq!(diagnostics[1].path, r#"state["b\"c"]"#);
     for (error, issue) in errors.iter().zip(&diagnostics) {
-        assert_eq!(issue.path, format!("state{}", error.key));
+        assert_eq!(issue.path, format!("state{}", error.path));
         assert_eq!(issue.message, error.message);
     }
     assert_eq!(Document::parse(style.clone()).unwrap_err().as_ref(), diagnostics);
     let (doc, issues) = Document::parse_with_diagnostics(style.clone());
     assert_eq!(issues, diagnostics);
     for loaded in [doc, Document::parse_lenient(style)] {
-        assert_eq!(loaded.global_state().get("ok").unwrap().as_f64(), Some(7.));
-        assert!(matches!(loaded.global_state().get("empty"), Some(Value::Null)));
+        assert_eq!(loaded.global_state().values().get("ok").unwrap().as_f64(), Some(7.));
+        assert!(matches!(loaded.global_state().values().get("empty"), Some(Value::Null)));
     }
+}
+
+#[test]
+fn document_snapshot_can_bind_an_independent_filter() {
+    let doc = ml_style_eval::style::Document::parse(json!({
+        "version": 8, "sources": {}, "layers": [], "state": {"enabled":{"default": true}}
+    }))
+    .unwrap();
+    let filter = ml_style_eval::compile_filter_expression(
+        &json!(["==", ["global-state", "enabled"], true]),
+        Some(doc.global_state()),
+    )
+    .unwrap();
+    let state = doc.into_parts().global_state;
+    let ctx = EvalCtx::default().with_global_state(state);
+    assert!(matches!(filter.evaluate(&ctx), Value::Bool(true)));
 }

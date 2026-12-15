@@ -25,7 +25,7 @@ fn scalar_shorthand_preserves_literal_coercions_and_errors() {
 #[test]
 fn unknown_operator_reports_its_name_position() {
     let errors = compile_expression(&json!(["+", 1, ["unknown-op"]]), &json!({"type":"number"}), None).unwrap_err();
-    assert_eq!(errors[0].key, "[2][0]");
+    assert_eq!(errors[0].path, "[2][0]");
     assert!(errors[0].message.contains("unknown-op"));
 }
 
@@ -34,7 +34,7 @@ fn overloads_report_one_error_after_rejecting_all_candidates() {
     let spec = json!({"type":"boolean"});
     let mismatch = compile_expression(&json!(["all", true, "wrong"]), &spec, None).unwrap_err();
     assert_eq!(mismatch.len(), 1);
-    assert!(mismatch[0].key.is_empty());
+    assert!(mismatch[0].path.is_empty());
     assert_eq!(
         mismatch[0].message,
         "Expected arguments of type (boolean, boolean) | (boolean...), but found (boolean, string) instead."
@@ -42,7 +42,7 @@ fn overloads_report_one_error_after_rejecting_all_candidates() {
 
     let syntax = compile_expression(&json!(["all", true, ["unknown-op"]]), &spec, None).unwrap_err();
     assert_eq!(syntax.len(), 1);
-    assert_eq!(syntax[0].key, "[2][0]");
+    assert_eq!(syntax[0].path, "[2][0]");
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn curve_diagnostics_keep_source_indices_and_validate_the_method_first() {
         (json!(["step", ["zoom"], 1, 3, "wrong"]), "[4]", "number"),
     ] {
         let errors = compile_expression(&input, &json!({"type":"number"}), None).unwrap_err();
-        assert_eq!(errors[0].key, key, "{input}");
+        assert_eq!(errors[0].path, key, "{input}");
         assert!(errors[0].message.contains(message), "{errors:?}");
     }
 }
@@ -86,7 +86,7 @@ fn argument_counts_exclude_the_operator_name() {
     ] {
         let errors = compile_expression(&input, &json!({}), None).unwrap_err();
         assert_eq!(errors.len(), 1, "{input}");
-        assert_eq!(errors[0].key, key);
+        assert_eq!(errors[0].path, key);
         assert_eq!(errors[0].message, message);
     }
 }
@@ -187,7 +187,7 @@ fn assertion_diagnostics_preserve_operand_indices_and_last_candidate_type() {
     ] {
         let errors = compile_expression(&input, &spec, None).unwrap_err();
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].key, key);
+        assert_eq!(errors[0].path, key);
         assert_eq!(errors[0].message, message);
     }
     let expr = compile_expression(&json!(["+", 1, ["number", ["get", "x"], false]]), &spec, None).unwrap();

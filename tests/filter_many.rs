@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_filter, plan::FilterPlan};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -24,7 +25,7 @@ fn features(values: Vec<Value>, n: usize) -> Vec<Feature> {
         .enumerate()
         .map(|(i, (start, end))| {
             let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
-            input.geom_type = Some(if i % 3 == 0 { "Point" } else { "LineString" });
+            input.geometry_type = Some(if i % 3 == 0 { GeometryType::Point } else { GeometryType::LineString });
             input.id = Some(Value::Number(i as f64));
             input
         })
@@ -143,17 +144,18 @@ fn small_batches_with_geometry() {
     assert_eq!(plan.dispatch_key(), Some("kind"));
     let mut batch = features(vec![Value::Number(1.), Value::Number(2.)], 16);
     for (i, f) in batch.iter_mut().enumerate() {
-        f.geom_type = [None, Some("Point"), Some("LineString"), Some("Polygon")][i % 4];
+        f.geometry_type =
+            [None, Some(GeometryType::Point), Some(GeometryType::LineString), Some(GeometryType::Polygon)][i % 4];
     }
     assert_eq!(check(&plan, &filters, &batch, 0.), 12);
     // The same dictionary index selects a different group in the next run.
     let mut reversed = features(vec![Value::Number(2.), Value::Number(1.)], 16);
     for (f, original) in reversed.iter_mut().zip(&batch) {
-        f.geom_type = original.geom_type;
+        f.geometry_type = original.geometry_type;
     }
     let joined = [batch.as_slice(), reversed.as_slice()].concat();
     assert_eq!(check(&plan, &filters, &joined, 0.), 24);
-    batch[10].geom_type = Some("Custom");
+    batch[10].geometry_type = Some(GeometryType::Unknown);
     assert_eq!(check(&plan, &filters, &batch, 0.), 6);
     assert_eq!(check(&plan, &filters, &batch[..7], 0.), 0);
 }
@@ -207,4 +209,25 @@ fn replacing_features_never_reuses_the_previous_state() {
     ctx.set_feature_state(&state);
     ctx.set_feature(None);
     assert!(ctx.feature().is_none() && ctx.feature_state().is_none());
+}
+
+#[test]
+fn image_lookups_before_a_rejection_are_observable_by_later_filters() {
+    let test = json!(["==", ["to-string", ["coalesce", ["image", "first"], ["image", "fallback"]]], "first"]);
+    let expressions = filters([json!(["all", test, false]), test]);
+    let plan = FilterPlan::compile(&expressions, 0.);
+    let calls = std::cell::Cell::new(0);
+    let lookup = |name: &str| {
+        if name != "first" {
+            return true;
+        }
+        calls.set(calls.get() + 1);
+        calls.get() == 1
+    };
+    let f = Feature::default();
+    let ctx = EvalCtx::new(&f).with_image_lookup(&lookup);
+    let mut row = [false; 2];
+    plan.evaluate(&ctx, &mut row);
+    assert_eq!(row, [false, false]);
+    assert_eq!(calls.get(), 2);
 }

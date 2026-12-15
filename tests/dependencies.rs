@@ -1,6 +1,5 @@
 use ml_style_eval::{
-    EvalCtx, Kind, LegacyFunction, PropValue, Value, analysis::Dependencies as D, compile_expression, compile_filter,
-    style::StyleCompiler,
+    EvalCtx, Kind, Value, analysis::Dependencies as D, compile_expression, compile_filter, style::StyleCompiler,
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
@@ -54,7 +53,7 @@ fn branches_and_bindings_include_all_potential_inputs() {
     )
     .unwrap();
     assert_eq!(e.kind(), Kind::Composite);
-    assert!(e.is_state_dependent());
+    assert!(e.is_feature_state_dependent());
     assert_eq!(e.dependencies(), D::FEATURE_STATE | D::FEATURE_PROPERTIES | D::ZOOM);
     assert!(!e.needs_geometry());
 }
@@ -127,14 +126,16 @@ fn bound_style_and_legacy_properties() {
             D::ZOOM | D::FEATURE_PROPERTIES,
         ),
     ] {
-        let f = LegacyFunction::new(&params, &json!({"type":"number"})).unwrap();
-        assert_eq!(PropValue::from(f).dependencies(), expected);
+        let style = json!({"layers":[{"type":"line","id":"road","paint":{"line-width":params}}]});
+        let layers = StyleCompiler::new(&style).compile();
+        assert_eq!(layers[0].paint("line-width").dependencies(), expected);
     }
 }
 
 #[test]
 fn fixed_filter_keys_still_require_literal_feature_reads() {
-    let filter = |j| compile_filter(&j, None).unwrap().filter_inputs();
+    let filter =
+        |j| compile_filter(&j, None).unwrap().filter_inputs().map(|inputs| (inputs.properties, inputs.geometry_type));
     assert_eq!(
         filter(json!(["all", ["==", "class", "road"], ["==", "$type", "LineString"]])),
         Some((vec![Arc::from("class")], true))

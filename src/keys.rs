@@ -34,6 +34,7 @@ pub enum LayerType {
 }
 
 impl LayerType {
+    /// Parse a layer type, preserving unknown names in `Unsupported`.
     pub fn parse(ty: &str) -> LayerType {
         match ty {
             "background" => LayerType::Background,

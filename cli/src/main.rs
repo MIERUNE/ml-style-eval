@@ -65,10 +65,8 @@ fn property(p: &PropValue) -> J {
         explain(expr)
     } else if let Some(value) = p.as_literal() {
         json!({"constant":value.to_json()})
-    } else if p.as_legacy_function().is_some() {
-        json!({"legacy":true,"properties":keys(p.property_keys())})
     } else {
-        json!({"properties":keys(p.property_keys())})
+        json!({"legacy":true,"properties":keys(p.property_keys())})
     }
 }
 

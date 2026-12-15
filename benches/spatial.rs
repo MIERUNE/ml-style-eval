@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, compile_expression};
 use serde_json::{Value, json};
 use std::{f64::consts::TAU, hint::black_box, time::Instant};
@@ -15,10 +16,10 @@ fn ring(center: f64, radius: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
-fn measure(input: &Value, ty: &'static str, geometry: Vec<Vec<[f64; 2]>>) {
+fn measure(input: &Value, ty: GeometryType, geometry: Vec<Vec<[f64; 2]>>) {
     let expr = compile_expression(input, &json!({}), None).unwrap();
     let mut feature = Feature::default();
-    feature.geom_type = Some(ty);
+    feature.geometry_type = Some(ty);
     feature = feature.with_geometry(geometry);
 
     let mut ctx = EvalCtx::default().with_feature(&feature);
@@ -50,8 +51,8 @@ fn main() {
         return;
     }
     let within = json!(["within", {"type": "Polygon", "coordinates": [ring(0., 10.)]}]);
-    measure(&within, "Point", vec![vec![[4096., 4096.]]]);
-    measure(&within, "LineString", vec![vec![[4096., 4096.], [4100., 4100.]]]);
+    measure(&within, GeometryType::Point, vec![vec![[4096., 4096.]]]);
+    measure(&within, GeometryType::LineString, vec![vec![[4096., 4096.], [4100., 4100.]]]);
     let distance = json!(["distance", {"type": "Point", "coordinates": [20., 10.]}]);
-    measure(&distance, "Polygon", vec![ring(4096., 200.)]);
+    measure(&distance, GeometryType::Polygon, vec![ring(4096., 200.)]);
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 /// A shared snapshot of global state. Pass it to [`crate::EvalCtx::with_global_state`].
 /// Missing keys and keys explicitly set to null are distinct.
 #[derive(Debug, Clone, Default)]
-pub struct GlobalState(Arc<Object>);
+pub struct GlobalState(pub(crate) Arc<Object>);
 
 impl GlobalState {
     /// Read the style's `state` object, taking the `default` from each declaration.
@@ -20,9 +20,12 @@ impl GlobalState {
         for (name, declaration) in Self::object(input)? {
             if !declaration.is_object() {
                 errors.push(ParseError {
-                    key: format!("[{}]", Json::String(name.clone())),
+                    path: format!("[{}]", Json::String(name.clone())),
                     message: "Expected a state declaration object.".into(),
                 });
+            } else if let Err(mut error) = crate::parse::check_literal(&declaration["default"]) {
+                error.path.insert_str(0, &format!("[{}].default", Json::String(name.clone())));
+                errors.push(error);
             }
         }
         if errors.is_empty() { Ok(()) } else { Err(errors.into()) }
@@ -31,6 +34,7 @@ impl GlobalState {
     /// Read a flat map of overrides. Object values are used as supplied.
     pub fn from_values(input: &Json) -> Result<Self, ParseErrors> {
         Self::object(input)?;
+        crate::parse::check_literal(input).map_err(|error| vec![error])?;
         let Value::Object(values) = Value::from_json(input) else { unreachable!() };
         Ok(Self(values))
     }
@@ -38,14 +42,17 @@ impl GlobalState {
     fn object(input: &Json) -> Result<&serde_json::Map<String, Json>, ParseErrors> {
         crate::check_depth(input, 0)?;
         input.as_object().ok_or_else(|| {
-            vec![ParseError { key: String::new(), message: "Expected a global state object.".into() }].into()
+            vec![ParseError { path: String::new(), message: "Expected a global state object.".into() }].into()
         })
     }
 
     pub(crate) fn defaults(input: &Json) -> Object {
         let mut values = Object::new();
         for (name, declaration) in input.as_object().into_iter().flatten() {
-            values.insert(name.as_str().into(), Value::from_json(&declaration["default"]));
+            let default = &declaration["default"];
+            let value =
+                if crate::parse::check_literal(default).is_ok() { Value::from_json(default) } else { Value::Null };
+            values.insert(name.as_str().into(), value);
         }
         values
     }
@@ -56,8 +63,30 @@ impl GlobalState {
     }
 }
 
-impl From<GlobalState> for Arc<Object> {
-    fn from(state: GlobalState) -> Self {
-        state.0
+impl From<Arc<Object>> for GlobalState {
+    fn from(values: Arc<Object>) -> Self {
+        Self(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::IncrementalCompiler;
+    use serde_json::json;
+
+    #[test]
+    fn reusing_a_filter_without_state_releases_the_old_snapshot() {
+        let mut compiler = IncrementalCompiler::default();
+        let mut style = json!({"version":8,"state":{"unused":{"default":"old"}},
+            "sources":{"s":{"type":"geojson","data":"points.json"}},
+            "layers":[{"type":"line","id":"a","source":"s","filter":["==",["get","x"],1]}]});
+        let (first, _) = compiler.update(style.clone());
+        let old = Arc::downgrade(&first.global_state().0);
+        style["state"]["unused"]["default"] = json!("new");
+        let (second, _) = compiler.update(style);
+        assert!(Arc::ptr_eq(first.layers()[0].filter().unwrap(), second.layers()[0].filter().unwrap()));
+        drop(first);
+        assert!(old.upgrade().is_none());
     }
 }

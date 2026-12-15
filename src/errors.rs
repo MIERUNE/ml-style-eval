@@ -4,7 +4,7 @@ use std::{fmt, ops::Deref};
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_message(f, &self.key, &self.message)
+        write_message(f, &self.path, &self.message)
     }
 }
 impl std::error::Error for ParseError {}

@@ -189,3 +189,201 @@ fn host_sources_skip_schema_checks_but_layer_validation_still_runs() {
     style["sources"]["screen"] = json!({"type":"geojson","data":{}});
     assert!(Document::parse(style).is_err());
 }
+
+#[test]
+fn invalid_legacy_widths_fail_checked_loading() {
+    for input in [
+        json!({}),
+        json!({"stops":[]}),
+        json!({"stops":[[0]]}),
+        json!({"stops":[[0,"bad"],[10,"oops"]]}),
+        json!({"stops":[[0,-1]]}),
+        json!({"stops":[[10,2],[0,4]]}),
+        json!({"stops":[["a",1]]}),
+        json!({"property":"x","type":"categorical","stops":[["a",1],["a",2]]}),
+        json!({"type":"exponential","base":0,"stops":[[1,2]]}),
+    ] {
+        let style = line(json!({"line-width":input}));
+        assert!(Document::parse(style.clone()).is_err(), "{input}");
+        assert!(
+            validate(&style)
+                .iter()
+                .any(|d| d.severity == Error && d.path.starts_with(r#"layers[0].paint["line-width"]"#)),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn empty_size_stops_fall_back_to_a_constant() {
+    use ml_style_eval::{Kind, style::Layout};
+    let mut style = line(json!({}));
+    style["layers"][0]["type"] = json!("symbol");
+    style["layers"][0]["layout"] = json!({"icon-size":{"stops":[]}});
+    assert!(Document::parse(style.clone()).is_err());
+    let doc = Document::parse_lenient(style);
+    assert_eq!(doc.layers()[0].layout(Layout::IconSize).curve().kind, Kind::Constant);
+}
+
+#[test]
+fn repeated_numeric_stops_in_a_composite_function_are_valid() {
+    let style = line(json!({"line-width":{"property":"rank","type":"exponential","stops":[
+        [{"zoom":1,"value":0},2],[{"zoom":1,"value":0},2],
+        [{"zoom":2,"value":0},3],[{"zoom":2,"value":4},6]
+    ]}}));
+    Document::parse(style).unwrap();
+}
+
+#[test]
+fn composite_categories_interpolate_between_zoom_tables() {
+    use ml_style_eval::{EvalCtx, Feature, Kind, Properties, style::Paint};
+    let doc = Document::parse(line(json!({"line-width":{"type":"categorical","property":"x","stops":[
+        [{"zoom":0,"value":"a"},1],[{"zoom":10,"value":"a"},11]
+    ]}})))
+    .unwrap();
+    let prop = doc.layers()[0].paint(Paint::LineWidth);
+    let ml_style_eval::analysis::ZoomCurve { kind, stops, interpolation, .. } = prop.curve();
+    assert_eq!(kind, Kind::Composite);
+    assert_eq!(&*stops, &[0., 10.]);
+    let t = interpolation.unwrap().factor(5., stops[0], stops[1]);
+    assert_eq!(t, 0.5);
+    let ml_style_eval::Value::Object(props) = ml_style_eval::Value::from_json(&json!({"x":"a"})) else {
+        unreachable!()
+    };
+    let feature = Feature::new(Properties::Object(props));
+    assert_eq!(prop.evaluate(&EvalCtx::at_zoom(5.).with_feature(&feature)).as_f64(), Some(1. + 10. * t));
+}
+
+#[test]
+fn geojson_expression_errors_preserve_valid_cluster_properties() {
+    use ml_style_eval::source::Source;
+    let style = json!({"version":8,"layers":[],"sources":{"places":{
+        "type":"geojson","data":{"type":"FeatureCollection","features":[]},
+        "filter":["typo",1],"cluster":true,
+        "clusterProperties":{"broken":["typo",["typo",1]],"missing":["+"],"valid":["+",1]}
+    }}});
+    assert!(Document::parse(style.clone()).is_err());
+    let (doc, diagnostics) = Document::parse_with_diagnostics(style.clone());
+    assert_eq!(diagnostics, validate(&style));
+    for field in [
+        "filter[0]",
+        r#"clusterProperties["broken"][0]"#,
+        r#"clusterProperties["broken"][1][0]"#,
+        r#"clusterProperties["missing"]"#,
+    ] {
+        expect(&diagnostics, Error, Compilation, &format!(r#"sources["places"].{field}"#));
+    }
+    for doc in [doc, Document::parse_lenient(style)] {
+        let Source::GeoJson(src) = &doc.sources()[0].1 else { unreachable!() };
+        assert!(src.options.filter.is_none());
+        let props = &src.options.cluster.as_ref().unwrap().properties;
+        assert_eq!(props.len(), 1);
+        assert_eq!(&*props[0].0, "valid");
+    }
+}
+
+#[test]
+fn document_binds_state_in_geojson_filters_and_cluster_expressions() {
+    use ml_style_eval::{EvalCtx, GlobalState, source::Source, style::IncrementalCompiler};
+    let mut style = json!({"version":8,"layers":[],"state":{"scale":{"default":3}},
+        "sources":{"points":{"type":"geojson","data":"points.json","cluster":true,
+            "filter":["==",["global-state","scale"],3],
+            "clusterProperties":{"v":[["global-state","scale"],["global-state","scale"]]}
+        }}
+    });
+    let mut incremental = IncrementalCompiler::default();
+    let ctx = EvalCtx::default().with_global_state(GlobalState::from_values(&json!({"scale":99})).unwrap());
+    for scale in [3, 7] {
+        style["state"]["scale"]["default"] = json!(scale);
+        for doc in [
+            Document::parse(style.clone()).unwrap(),
+            Document::parse_lenient(style.clone()),
+            Document::parse_with_diagnostics(style.clone()).0,
+            incremental.update(style.clone()).0,
+        ] {
+            let Source::GeoJson(src) = &doc.sources()[0].1 else { unreachable!() };
+            assert_eq!(src.options.filter.as_ref().unwrap().evaluate(&ctx).truthy(), scale == 3);
+            let (_, map, reduce) = &src.options.cluster.as_ref().unwrap().properties[0];
+            for expr in [map, reduce] {
+                assert_eq!(expr.evaluate(&ctx).as_f64(), Some(scale as f64));
+            }
+        }
+    }
+}
+
+#[test]
+fn background_ignores_source_references_but_checks_field_types() {
+    let mut style = json!({"version":8,"sources":{},"layers":[
+        {"id":"bg","type":"background","source":"unused","source-layer":"roads"}
+    ]});
+    Document::parse(style.clone()).unwrap();
+    for field in ["source", "source-layer"] {
+        style["layers"][0][field] = json!(false);
+        expect(&validate(&style), Error, SourceType, &format!("layers[0].{field}"));
+    }
+}
+
+#[test]
+fn cluster_expression_context_is_checked_only_for_enabled_clusters() {
+    use ml_style_eval::source::Source;
+    let mut style = json!({"version":8,"layers":[],"sources":{"s":{
+        "type":"geojson","data":"points.json",
+        "clusterProperties":{"bad":[["zoom"],["feature-state","n"]],
+            "nested":[["+",["feature-state","n"],1],["+",["zoom"],1]],
+            "valid":["+",["get","n"]]}
+    }}});
+    Document::parse(style.clone()).unwrap();
+    style["sources"]["s"]["cluster"] = json!(false);
+    Document::parse(style.clone()).unwrap();
+    style["sources"]["s"]["cluster"] = json!(true);
+    assert!(Document::parse(style.clone()).is_err());
+    let (doc, issues) = Document::parse_with_diagnostics(style.clone());
+    assert_eq!(issues, validate(&style));
+    for name in ["bad", "nested"] {
+        for index in 0..2 {
+            expect(&issues, Error, Compilation, &format!(r#"sources["s"].clusterProperties["{name}"][{index}]"#));
+        }
+    }
+    for doc in [doc, Document::parse_lenient(style)] {
+        let Source::GeoJson(s) = &doc.sources()[0].1 else { unreachable!() };
+        let props = &s.options.cluster.as_ref().unwrap().properties;
+        assert_eq!(props.len(), 1);
+        assert_eq!(&*props[0].0, "valid");
+    }
+}
+
+#[test]
+fn geojson_invalid_legacy_comparison_explains_expression_syntax() {
+    let style = json!({"version":8,"layers":[],"sources":{"s":{
+        "type":"geojson","data":"points.json","filter":["==","a",1]
+    }}});
+    let errors = Document::parse(style).err().unwrap();
+    assert!(errors.iter().any(|d| d.message.contains(r#"["get", "key"]"#)), "{errors:?}");
+}
+
+#[test]
+fn composite_symbol_blending_is_linear_even_with_an_exponential_base() {
+    use ml_style_eval::{EvalCtx, Feature, Interpolation, Properties, style::Layout};
+    let function = json!({"type":"exponential","base":2,"property":"x","stops":[
+        [{"zoom":0,"value":0},1],[{"zoom":0,"value":1},2],
+        [{"zoom":2,"value":0},10],[{"zoom":2,"value":1},11]
+    ]});
+    let doc = Document::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},
+        "layers":[{"id":"s","type":"symbol","source":"s","layout":{"icon-size":function,"text-size":function}}]}))
+    .unwrap();
+    let feature = Feature::new(Properties::Object(std::sync::Arc::new(
+        [("x".into(), ml_style_eval::Value::Number(0.))].into_iter().collect(),
+    )));
+    let spec: serde_json::Value = serde_json::from_str(include_str!("../reference/v8.json")).unwrap();
+    let ctx = EvalCtx::at_zoom(1.).with_feature(&feature);
+    for (key, name) in [(Layout::IconSize, "icon-size"), (Layout::TextSize, "text-size")] {
+        let prop = doc.layers()[0].layout(key);
+        let curve = prop.curve();
+        assert!(matches!(curve.interpolation, Some(Interpolation::Linear)));
+        assert_eq!(curve.interpolation.unwrap().factor(1., 0., 2.), 0.5);
+        assert_eq!(prop.evaluate(&ctx).as_f64(), Some(4.));
+        let converted =
+            ml_style_eval::compile_property_expression(&function, &spec["layout_symbol"][name], None).unwrap();
+        assert_eq!(converted.evaluate(&ctx).as_f64(), Some(5.5));
+    }
+}

@@ -1,4 +1,5 @@
 //! Only the fields used by the evaluator. Geometry commands are skipped.
+use ml_style_eval::GeometryType;
 use ml_style_eval::{Feature, Properties, TagTable, Value};
 use prost::Message;
 use std::{collections::BTreeMap, sync::Arc};
@@ -103,16 +104,11 @@ impl Input {
                 .map(|f| {
                     let start = end;
                     end = end.checked_add(f.tags.len().try_into().unwrap()).unwrap();
-                    let kind = match f.kind {
-                        1 => "Point",
-                        2 => "LineString",
-                        3 => "Polygon",
-                        _ => "Unknown",
-                    };
+                    let kind = GeometryType::from_mvt(f.kind).unwrap_or(GeometryType::Unknown);
                     {
                         let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
                         input.id = f.id.map(|id| Value::Number(id as f64));
-                        input.geom_type = Some(kind);
+                        input.geometry_type = Some(kind);
                         input
                     }
                 })

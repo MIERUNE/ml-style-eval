@@ -105,7 +105,7 @@ fn runtime_state_guard_failures_and_defaults_stay_local() {
         let mut ctx = EvalCtx::default().with_feature(&f);
         for target in ["a", "b", "c"] {
             let Value::Object(state) = Value::from_json(&json!({"target": target})) else { unreachable!() };
-            ctx.globals.global_state = Some(state);
+            ctx.globals.global_state = Some(state.into());
             verify(&plan, &filters, &mut ctx);
         }
     }

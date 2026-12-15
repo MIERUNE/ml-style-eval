@@ -1,4 +1,5 @@
 //! MapLibre Style Spec expression conformance tests.
+use ml_style_eval::GeometryType;
 use ml_style_eval::{self as ex, compile_property_expression};
 use serde_json::{Value, json};
 
@@ -68,7 +69,7 @@ fn evaluate_fixture(fixture: &Value) -> Value {
     let expr = match compiled {
         Ok(expr) => expr,
         Err(errors) => {
-            let errors: Vec<_> = errors.iter().map(|e| json!({"key": e.key, "error": e.message})).collect();
+            let errors: Vec<_> = errors.iter().map(|e| json!({"key": e.path, "error": e.message})).collect();
             return json!({"compiled": {"result": "error", "errors": errors}});
         }
     };
@@ -96,7 +97,7 @@ fn evaluate_input(expr: &ex::Expression, input: &Value, root_key: &str, is_color
     with_input(input, |ctx| {
         match expr.try_evaluate(&ctx) {
             // The fixture format uses RGBA tuples only for declared color results.
-            Ok(ex::Value::Color(color)) if is_color => json!([color.r, color.g, color.b, color.a]),
+            Ok(ex::Value::Color(color)) if is_color => json!(color.premultiplied_rgba()),
             Ok(value) => value.to_json(),
             Err(error) => json!({"error": format!("{root_key}{}: {}", error.path, error.message)}),
         }
@@ -139,7 +140,7 @@ fn fixture_programs_agree_when_inputs_change() {
     let changed = fixture_object(&json!({"active":true,"offset":7})).unwrap();
     let images = ["default".to_owned()];
     let table = ex::TagTable::new(vec!["x".into()], vec![ex::Value::Number(3.)], vec![0, 0]);
-    let tagged = ex::Feature::new(ex::Properties::Tags(table.into(), 0, 2)).with_geometry_type("Point");
+    let tagged = ex::Feature::new(ex::Properties::Tags(table.into(), 0, 2)).with_geometry_type(GeometryType::Point);
     let plain = ex::EvalCtx::at_zoom(8.).with_feature(&tagged);
     for (id, fixture) in fixtures.as_object().unwrap() {
         let (Ok(expr), _) = compile_fixture(fixture) else { continue };
@@ -203,15 +204,15 @@ fn fixture_feature(data: &Value, canonical: Option<ex::CanonicalTileId>) -> ex::
     let geometry = &data["geometry"];
     let Some(kind) = geometry["type"].as_str() else { return feature };
 
-    // Without a tile ID the harness keeps the original GeoJSON type, including
-    // the Multi prefix. A tile feature instead stores a base type and parts.
-    const TYPES: [&str; 6] = ["Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"];
+    // The upstream harness keeps the GeoJSON name without a tile ID, including
+    // the Multi prefix. No fixture reads the type of such a feature, and
+    // features store only the base types of the vector tile specification.
     match canonical {
-        None => feature.geom_type = Some(TYPES.into_iter().find(|&name| name == kind).unwrap_or("Unknown")),
+        None => feature.geometry_type = Some(base_type(kind)),
         Some(tile) => {
             if let Some(coordinates) = geometry.get("coordinates") {
                 let (base_type, parts) = tile_geometry(tile, kind, coordinates);
-                feature.geom_type = Some(base_type);
+                feature.geometry_type = Some(base_type);
                 feature = feature.with_geometry(parts);
             }
         }
@@ -219,7 +220,16 @@ fn fixture_feature(data: &Value, canonical: Option<ex::CanonicalTileId>) -> ex::
     feature
 }
 
-fn tile_geometry(tile: ex::CanonicalTileId, kind: &str, coordinates: &Value) -> (&'static str, Vec<Vec<[f64; 2]>>) {
+fn base_type(kind: &str) -> ex::GeometryType {
+    match kind {
+        "Point" | "MultiPoint" => ex::GeometryType::Point,
+        "LineString" | "MultiLineString" => ex::GeometryType::LineString,
+        "Polygon" | "MultiPolygon" => ex::GeometryType::Polygon,
+        _ => ex::GeometryType::Unknown,
+    }
+}
+
+fn tile_geometry(tile: ex::CanonicalTileId, kind: &str, coordinates: &Value) -> (ex::GeometryType, Vec<Vec<[f64; 2]>>) {
     let point = |coordinate: &Value| {
         let longitude = coordinate[0].as_f64().unwrap_or_default();
         let latitude = coordinate[1].as_f64().unwrap_or_default();
@@ -227,15 +237,15 @@ fn tile_geometry(tile: ex::CanonicalTileId, kind: &str, coordinates: &Value) -> 
     };
     let line = |path: &Value| items(path).map(point).collect::<Vec<_>>();
     let lines = |paths: &Value| items(paths).map(line).collect::<Vec<_>>();
-    match kind {
-        "Point" => ("Point", vec![vec![point(coordinates)]]),
-        "MultiPoint" => ("Point", items(coordinates).map(|p| vec![point(p)]).collect()),
-        "LineString" => ("LineString", vec![line(coordinates)]),
-        "MultiLineString" => ("LineString", lines(coordinates)),
-        "Polygon" => ("Polygon", lines(coordinates)),
-        "MultiPolygon" => ("Polygon", items(coordinates).flat_map(lines).collect()),
-        _ => ("Unknown", Vec::new()),
-    }
+    let parts = match kind {
+        "Point" => vec![vec![point(coordinates)]],
+        "MultiPoint" => items(coordinates).map(|p| vec![point(p)]).collect(),
+        "LineString" => vec![line(coordinates)],
+        "MultiLineString" | "Polygon" => lines(coordinates),
+        "MultiPolygon" => items(coordinates).flat_map(lines).collect(),
+        _ => Vec::new(),
+    };
+    (base_type(kind), parts)
 }
 
 fn tile_point(tile: ex::CanonicalTileId, longitude: f64, latitude: f64) -> [f64; 2] {

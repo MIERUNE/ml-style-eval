@@ -26,10 +26,7 @@ fn accepts(spec: &Spec, ty: &str, value: &J) -> bool {
     }
 }
 
-pub(super) fn check(out: &mut Report, spec: &Spec, value: &J, path: &str) {
-    if value.is_object() || crate::is_expression(value) {
-        return;
-    }
+pub(super) fn check_value(out: &mut Report, spec: &Spec, value: &J, path: &str) {
     if spec.ty == "array" {
         let Some(items) = value.as_array() else {
             out.error(PropertyType, path, "Expected an array.");
@@ -52,5 +49,27 @@ pub(super) fn check(out: &mut Report, spec: &Spec, value: &J, path: &str) {
             format!("Expected a {} literal.", spec.ty)
         };
         out.error(PropertyType, path, message);
+    }
+}
+
+pub(super) fn check_range(out: &mut Report, rule: &J, literal: &J, path: impl Fn() -> String) {
+    let mut check = |value: &J, index: Option<usize>| {
+        let Some(n) = value.as_f64() else { return };
+        if let Some((field, limit)) = super::violated_limit(rule, n) {
+            let mut at = path();
+            if let Some(i) = index {
+                at.push_str(&format!("[{i}]"));
+            }
+            out.error(super::PropertyRange, at, format!("{n} violates the {field} of {limit}."));
+        }
+    };
+    if let Some(items) = literal.as_array()
+        && items.iter().all(J::is_number)
+    {
+        for (i, item) in items.iter().enumerate() {
+            check(item, Some(i));
+        }
+    } else {
+        check(literal, None);
     }
 }

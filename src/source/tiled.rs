@@ -61,15 +61,21 @@ fn parse_bounds(value: &Json) -> Option<[f64; 4]> {
 
 /// Effective tile metadata after applying the style's overrides.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct TileJson {
+    /// Tile URL templates.
     pub tiles: Vec<String>,
+    /// Lowest available tile zoom.
     pub minzoom: u8,
+    /// Highest available tile zoom.
     pub maxzoom: u8,
     /// True for the `tms` scheme.
     pub tms: bool,
     /// West, south, east and north bounds in degrees.
     pub bounds: Option<[f64; 4]>,
+    /// Tile side length in pixels.
     pub tile_size: f64,
+    /// Encoding used for elevation tiles.
     pub encoding: Option<String>,
 }
 

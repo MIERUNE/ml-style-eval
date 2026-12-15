@@ -57,6 +57,7 @@ dependencies = [
  "indexmap",
  "serde_json",
  "unicode-normalization",
+ "zmij",
 ]
 
 [[package]]

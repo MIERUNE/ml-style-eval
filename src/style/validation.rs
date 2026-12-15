@@ -1,6 +1,13 @@
 //! Offline checks for document structure and the declarations used by this evaluator.
 mod document;
+mod legacy;
 mod literals;
+
+// Legacy functions permit equal adjacent inputs. Expression stops are stricter.
+pub(super) fn descending_stop(previous: Option<f64>, current: f64) -> bool {
+    previous.is_some_and(|prev| current < prev)
+}
+
 use super::{CompiledStyle, Layer, LayerType, StyleCompiler, inherited};
 use crate::{Node, Value};
 pub(super) use literals::spec as property_spec;
@@ -8,7 +15,7 @@ use serde_json::Value as J;
 use std::{collections::BTreeSet, sync::LazyLock};
 
 static RULES: LazyLock<J> =
-    LazyLock::new(|| serde_json::from_str(include_str!("rules.json")).expect("generated rules"));
+    LazyLock::new(|| serde_json::from_slice(include_bytes!("rules.json")).expect("generated rules"));
 
 fn known_source(kind: &str) -> bool {
     matches!(kind, "vector" | "raster" | "raster-dem" | "geojson" | "image" | "video")
@@ -33,7 +40,9 @@ pub(super) fn paint_literal_in_range(ty: &str, name: &str, value: &J) -> bool {
 /// Errors identify invalid input. Warnings identify compatibility or usage issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Severity {
+    /// Prevents strict document parsing.
     Error,
+    /// Advisory finding that permits strict parsing.
     Warning,
 }
 
@@ -41,22 +50,39 @@ pub enum Severity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DiagnosticCode {
+    /// Malformed style structure.
     Structure,
+    /// Unsupported style version.
     Version,
+    /// Repeated layer ID.
     DuplicateLayer,
+    /// Invalid layer reference.
     InvalidReference,
+    /// Missing source declaration.
     UnknownSource,
+    /// Incompatible source type.
     SourceType,
+    /// Unsupported style construct.
     Unsupported,
+    /// Invalid zoom bounds.
     ZoomRange,
+    /// Incorrect property type.
     PropertyType,
+    /// Property value outside its allowed range.
     PropertyRange,
+    /// Unmet property prerequisite.
     Requires,
+    /// Expression compilation failed.
     Compilation,
+    /// Legacy function syntax.
     LegacyFunction,
+    /// Declaration preserved because migration could change its meaning.
     MigrationSkipped,
+    /// Source unused by layers.
     UnusedSource,
+    /// Filter that cannot match.
     ImpossibleFilter,
+    /// Filter with a redundant condition.
     RedundantFilter,
 }
 
@@ -64,10 +90,13 @@ pub enum DiagnosticCode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Diagnostic {
+    /// Effect on strict parsing.
     pub severity: Severity,
+    /// Machine-readable category.
     pub code: DiagnosticCode,
     /// Location from the document root, including any expression argument index.
     pub path: String,
+    /// Description of the finding.
     pub message: String,
 }
 
@@ -121,12 +150,15 @@ impl Report {
         }
         document::fields(self, source, &format!("source_{}", ty.replace('-', "_")), &path);
         if matches!(ty, "vector" | "raster" | "raster-dem" | "geojson") {
-            for field in ["minzoom", "maxzoom"] {
-                if source.get(field).is_some_and(|v| !v.is_number()) {
+            let [min, max] = ["minzoom", "maxzoom"].map(|field| {
+                let value = source.get(field)?;
+                if !value.is_number() {
                     self.error(ZoomRange, format!("{path}.{field}"), "Expected a numeric zoom.");
+                    return None;
                 }
-            }
-            if let (Some(min), Some(max)) = (source["minzoom"].as_f64(), source["maxzoom"].as_f64())
+                document::number(self, value, || format!("{path}.{field}"))
+            });
+            if let (Some(min), Some(max)) = (min, max)
                 && min > max
             {
                 self.error(ZoomRange, format!("{path}.maxzoom"), "Source maxzoom must be at least minzoom.");
@@ -160,11 +192,18 @@ impl Report {
                 if ty == "video" && !urls(&source["urls"]) {
                     self.error(Structure, format!("{path}.urls"), "Expected video URLs.");
                 }
-                if !source["coordinates"].as_array().is_some_and(|a| {
-                    a.len() == 4
-                        && a.iter().all(|xy| xy.as_array().is_some_and(|p| p.len() == 2 && p.iter().all(J::is_number)))
-                }) {
+                let Some(corners) = source["coordinates"].as_array().filter(|a| a.len() == 4) else {
                     self.error(Structure, format!("{path}.coordinates"), "Expected four coordinate pairs.");
+                    return;
+                };
+                for (i, corner) in corners.iter().enumerate() {
+                    let Some(pair) = corner.as_array().filter(|p| p.len() == 2) else {
+                        self.error(Structure, format!("{path}.coordinates"), "Expected four coordinate pairs.");
+                        return;
+                    };
+                    for (j, value) in pair.iter().enumerate() {
+                        document::number(self, value, || format!("{path}.coordinates[{i}][{j}]"));
+                    }
                 }
             }
             _ => {}
@@ -188,7 +227,11 @@ impl Report {
             }
             let path = || format!("{}.{section}[{key:?}]", context.path);
             if let Some(spec) = literals::spec(context.ty, section, key) {
-                literals::check(self, spec, v, &path());
+                if v.is_object() {
+                    legacy::check(self, spec, &rules[key], v, &path());
+                } else if !crate::is_expression(v) {
+                    literals::check_value(self, spec, v, &path());
+                }
             }
             if v.is_object() && (v.get("stops").is_some() || v["type"] == "identity") {
                 self.warn(LegacyFunction, path(), "Consider replacing this legacy function with an expression.");
@@ -196,28 +239,7 @@ impl Report {
             let Some(rule) = rules.get(key) else { continue };
             let wrapped = v.get(0).is_some_and(|op| op == "literal");
             let literal = if wrapped { &v[1] } else { v };
-            let mut check = |value: &J, index: Option<usize>| {
-                let Some(n) = value.as_f64() else { return };
-                if let Some((field, limit)) = violated_limit(rule, n) {
-                    let mut at = path();
-                    if wrapped {
-                        at.push_str("[1]");
-                    }
-                    if let Some(i) = index {
-                        at.push_str(&format!("[{i}]"));
-                    }
-                    self.error(PropertyRange, at, format!("{n} violates the {field} of {limit}."));
-                }
-            };
-            if let Some(items) = literal.as_array()
-                && items.iter().all(J::is_number)
-            {
-                for (i, item) in items.iter().enumerate() {
-                    check(item, Some(i));
-                }
-            } else {
-                check(literal, None);
-            }
+            literals::check_range(self, rule, literal, || if wrapped { format!("{}[1]", path()) } else { path() });
             for req in rule["requires"].as_array().into_iter().flatten() {
                 if let Some(reason) = context.unmet(req) {
                     self.warn(Requires, path(), reason);
@@ -272,11 +294,14 @@ pub(super) fn check_with_cache<'a>(
     let mut out = Report::default();
     let compiler = StyleCompiler::new(style);
     let mut unused = check_sources(style, lint, &mut out);
-    let sections = super::root::sections(style, compiler.global_state(), &mut |code, path, message| {
+    let sections = super::root::sections(style, &compiler.global_state().0, &mut |code, path, message| {
         out.error(code, path, message)
     });
     let (layers, issues) = compiler.compile_cached(reuse);
-    let compiled = CompiledStyle { sections, layers, global_state: compiler.global_state().clone() };
+    let geojson = super::geojson_options(style, &compiler.global_state().0, |id, field, message| {
+        out.error(Compilation, format!("sources[{id:?}].{field}"), message);
+    });
+    let compiled = CompiledStyle { geojson, sections, layers, global_state: compiler.global_state().clone() };
     if let Some(id) = style["terrain"]["source"].as_str() {
         unused.remove(id);
         if style["sources"].get(id).is_none() {
@@ -325,9 +350,6 @@ pub(super) fn check_with_cache<'a>(
             );
         }
         let get = |key| inherited(layer, parent, key).unwrap_or(&J::Null);
-        if let Some(id) = get("source").as_str() {
-            unused.remove(id);
-        }
         let Some(ty) = get("type").as_str() else { continue };
         let program = programs.next().expect("compiler skips only layers without a string type");
         if matches!(program.ty, LayerType::Unsupported(_)) {
@@ -343,13 +365,16 @@ pub(super) fn check_with_cache<'a>(
         if program.minzoom >= program.maxzoom {
             out.error(ZoomRange, format!("{path}.maxzoom"), "maxzoom must exceed minzoom.");
         }
-        if ty == "background"
-            && (layer.get("source-layer").is_some() || layer.get("source").is_some_and(|s| !s.is_string()))
-        {
-            let field = if layer.get("source-layer").is_some() { "source-layer" } else { "source" };
-            out.error(SourceType, format!("{path}.{field}"), "Background layers do not use a source.");
-        }
-        let source = if let Some(id) = get("source").as_str() {
+        let source = if ty == "background" {
+            // Background layers ignore source references but still require string fields.
+            for field in ["source", "source-layer"] {
+                if layer.get(field).is_some_and(|value| !value.is_string()) {
+                    out.error(SourceType, format!("{path}.{field}"), "Expected a string.");
+                }
+            }
+            &J::Null
+        } else if let Some(id) = get("source").as_str() {
+            unused.remove(id);
             let source = &style["sources"][id];
             if source.is_null() {
                 out.error(UnknownSource, format!("{path}.source"), format!("Source {id:?} is not declared."));
@@ -357,7 +382,6 @@ pub(super) fn check_with_cache<'a>(
                 let allowed = match ty {
                     "raster" => matches!(kind, "raster" | "video" | "image"),
                     "hillshade" | "color-relief" => kind == "raster-dem",
-                    "background" => false,
                     _ => matches!(kind, "vector" | "geojson"),
                 };
                 if !allowed {
@@ -375,9 +399,7 @@ pub(super) fn check_with_cache<'a>(
             }
             source
         } else {
-            if ty != "background" {
-                out.error(Structure, format!("{path}.source"), "Expected a source name.");
-            }
+            out.error(Structure, format!("{path}.source"), "Expected a source name.");
             &J::Null
         };
         let context = DeclarationContext { path: &path, ty, source, layout: get("layout"), paint: &layer["paint"] };

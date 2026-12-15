@@ -2,6 +2,7 @@
 mod many;
 
 use super::{BoundDictionary, FILTERS, FilterBatch, enabled};
+use crate::GeometryType;
 use crate::{Dependencies, EvalCtx, Expr, Expression, FilterConstraints, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -171,7 +172,19 @@ impl FilterPlan {
                 restrict_zooms(&f.expr, zoom, &mut plan.zooms);
             }
         }
-        let bounds: Vec<_> = filters.iter().map(|f| f.filter_constraints(zoom..zoom.next_up())).collect();
+        let domain = zoom..zoom.next_up();
+        let bounds: Vec<_> = filters
+            .iter()
+            .map(|f| {
+                // Image callbacks can change between calls. Keep these filters in
+                // input order, even if a later condition proves they cannot match.
+                if f.dependencies().contains(Dependencies::AVAILABLE_IMAGES) {
+                    FilterConstraints::unrestricted(&domain)
+                } else {
+                    f.filter_constraints(domain.clone())
+                }
+            })
+            .collect();
         plan.dispatch = dispatch(&bounds, filters);
         let mut common: Vec<_> = bounds.iter().map(|c| !c.is_impossible()).collect();
         if let Some((key, groups)) = &mut plan.dispatch {
@@ -236,7 +249,11 @@ impl FilterPlan {
 
 impl Group {
     fn compile(&mut self, filters: &[Arc<Expression>], zoom: f64, unique: impl Fn(usize) -> bool) {
-        let eligible = |i: &usize| unique(*i) && FilterBatch::can_specialize(&filters[*i]);
+        let eligible = |i: &usize| {
+            unique(*i)
+                && !filters[*i].dependencies().contains(Dependencies::AVAILABLE_IMAGES)
+                && FilterBatch::can_specialize(&filters[*i])
+        };
         self.indices.sort_by_key(|i| !eligible(i));
         let selected: Vec<_> = self.indices.iter().take_while(|i| eligible(i)).map(|&i| filters[i].as_ref()).collect();
         self.batches = FilterBatch::compile_batches(&selected, Some(zoom));
@@ -256,7 +273,12 @@ impl Group {
             // Only filters unique to this group can enter a batch. Its first
             // filter therefore identifies the batch across the whole plan.
             let local = cache.as_deref_mut().map(|c| ScanCache::slot(&mut c.batches, self.indices[range.start]));
-            let mask = batch.run(ctx.globals.zoom, feature.geom_type, &feature.properties, local);
+            let mask = batch.run(
+                ctx.globals.zoom,
+                feature.geometry_type.map(GeometryType::as_str),
+                &feature.properties,
+                local,
+            );
             if mask.0 == super::FALLBACK {
                 continue;
             }

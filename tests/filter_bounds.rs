@@ -190,3 +190,27 @@ fn successful_evaluations_are_never_pruned() {
         }
     }
 }
+
+#[test]
+fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
+    use ml_style_eval::{FilterBatch, plan::FilterPlan};
+    let predicate = Arc::new(
+        compile_expression(
+            &json!(["all", [">", ["number", ["get", "n"]], 0], ["==", ["get", "k"], 1]]),
+            &json!({"type":"boolean","default":true}),
+            None,
+        )
+        .unwrap(),
+    );
+    let feature = Feature::default();
+    let ctx = EvalCtx::new(&feature);
+    assert!(predicate.try_evaluate(&ctx).is_err());
+    assert!(predicate.evaluate(&ctx).truthy());
+    assert!(!FilterBatch::supports(&predicate));
+    assert!(FilterBatch::compile(&[&predicate, &predicate]).is_empty());
+    assert!(predicate.filter_equality().is_none());
+    let plan = FilterPlan::compile(&[predicate.clone(), predicate], 0.);
+    let mut matches = [false; 2];
+    plan.evaluate(&ctx, &mut matches);
+    assert_eq!(matches, [true, true]);
+}

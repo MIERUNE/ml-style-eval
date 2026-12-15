@@ -16,10 +16,50 @@ use std::cell::RefCell;
 use std::fmt::Write;
 use std::sync::Arc;
 
+/// A compilation error in an expression or global state declaration.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ParseError {
-    pub key: String,
+    /// Location relative to the input, such as `[2][0]`. Empty for the root.
+    pub path: String,
+    /// Explanation of the error at this location.
     pub message: String,
+}
+
+pub(crate) const NUMBER_RANGE: &str = "Number exceeds the finite range of a double-precision value.";
+
+// Only walk literal data here. Operators such as match validate their own
+// numeric arguments and report errors at the corresponding argument.
+pub(crate) fn check_literal(input: &J) -> Result<(), ParseError> {
+    fn visit(value: &J, remaining: usize) -> Result<(), ParseError> {
+        match value {
+            J::Number(n) if n.as_f64().is_none() => {
+                return Err(ParseError { path: String::new(), message: NUMBER_RANGE.into() });
+            }
+            J::Array(_) | J::Object(_) if remaining == 0 => {
+                return Err(ParseError { path: String::new(), message: "Literal exceeds the nesting limit.".into() });
+            }
+            J::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    visit(item, remaining - 1).map_err(|mut e| {
+                        e.path.insert_str(0, &format!("[{i}]"));
+                        e
+                    })?;
+                }
+            }
+            J::Object(entries) => {
+                for (key, item) in entries {
+                    visit(item, remaining - 1).map_err(|mut e| {
+                        e.path.insert_str(0, &format!("[{key:?}]"));
+                        e
+                    })?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    visit(input, crate::MAX_JSON_DEPTH)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,7 +159,7 @@ impl ParseCtx<'_> {
         for k in keys {
             write!(key, "[{k}]").unwrap();
         }
-        self.errors.borrow_mut().push(ParseError { key, message: message.into() });
+        self.errors.borrow_mut().push(ParseError { path: key, message: message.into() });
     }
 
     fn fail<T>(&self, message: impl Into<String>, keys: &[usize]) -> Option<T> {
@@ -138,9 +178,22 @@ impl ParseCtx<'_> {
         self.child(index, expected).parse_expression(expr, None)
     }
 
+    fn literal_value(&self, input: &J) -> Option<Value> {
+        if let Err(mut error) = check_literal(input) {
+            error.path.insert_str(0, &self.argument_path());
+            self.errors.borrow_mut().push(error);
+            return None;
+        }
+        Some(Value::from_json(input))
+    }
+
     pub fn parse_expression(&self, expr: &J, ann: Option<Annotation>) -> Option<Expr> {
         let mut parsed = match expr {
-            J::Null | J::Bool(_) | J::Number(_) | J::String(_) => {
+            J::Number(n) => {
+                let Some(n) = n.as_f64() else { return self.fail(NUMBER_RANGE, &[]) };
+                Expr::literal(Type::Number, Value::Number(n))
+            }
+            J::Null | J::Bool(_) | J::String(_) => {
                 let value = Value::from_json(expr);
                 Expr::literal(value.type_of(), value)
             }
@@ -221,7 +274,7 @@ impl ParseCtx<'_> {
                 &[],
             );
         }
-        let v = Value::from_json(&args[1]);
+        let v = self.child(1, None).literal_value(&args[1])?;
         let mut ty = v.type_of();
         if let (Type::Array(_, Some(0)), Some(Type::Array(_, n))) = (&ty, &self.expected)
             && (n.is_none() || *n == Some(0))
@@ -242,7 +295,7 @@ impl ParseCtx<'_> {
             );
         }
         let J::Array(items) = &args[1] else {
-            let v = Value::from_json(&args[1]);
+            let v = self.child(1, None).literal_value(&args[1])?;
             return Some(Expr::literal(v.type_of(), v));
         };
         let ctx = self.child(1, None);

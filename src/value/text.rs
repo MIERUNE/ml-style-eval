@@ -140,13 +140,14 @@ impl Text<'_> {
 
     fn color(&mut self, color: &Color) -> Option<()> {
         self.push("{\"r\":")?;
-        self.number(color.r)?;
+        let [r, g, b, a] = color.premultiplied_rgba();
+        self.number(r)?;
         self.push(",\"g\":")?;
-        self.number(color.g)?;
+        self.number(g)?;
         self.push(",\"b\":")?;
-        self.number(color.b)?;
+        self.number(b)?;
         self.push(",\"a\":")?;
-        self.number(color.a)?;
+        self.number(a)?;
         self.push("}")
     }
 

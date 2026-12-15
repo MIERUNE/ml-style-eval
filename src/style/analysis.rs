@@ -9,14 +9,17 @@ use std::{
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SourceRequirements {
+    /// Attributes required by at least one matching layer.
     pub properties: PropertyKeys,
     /// Necessary conditions only. A candidate still needs its layer filters.
     pub constraints: FilterConstraints,
+    /// IDs of layers contributing to these requirements.
     pub layers: Vec<String>,
     /// Spatial expressions need feature coordinates during evaluation.
     pub needs_geometry: bool,
 }
 
+/// Requirements indexed by source ID and optional source-layer name.
 pub type StyleRequirements = BTreeMap<(String, Option<String>), SourceRequirements>;
 
 impl Document {

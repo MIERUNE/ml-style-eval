@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{
     EvalCtx, Feature, LineProgram, PropValue, Properties, TagTable, Value, compile_expression,
     style::{Document, Paint},
@@ -10,7 +11,7 @@ fn line(paint: Json) -> Document {
 }
 
 fn tagged(table: &Arc<TagTable>, start: u32, end: u32) -> Feature {
-    Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type("LineString")
+    Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type(GeometryType::LineString)
 }
 
 #[test]
@@ -63,7 +64,7 @@ fn geometry_type_and_object_inputs_are_not_identified_by_tags() {
     let mut f = tagged(&table, 0, 0);
     let mut batch = plan.batch(4.);
     assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 2.);
-    f.geom_type = Some("Polygon");
+    f.geometry_type = Some(GeometryType::Polygon);
     assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
     f.properties = Properties::default();
     assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
@@ -126,7 +127,7 @@ fn number_evaluator_preserves_defaults_zoom_signed_zero_and_other_inputs() {
             let mut f = Feature::new(Properties::Object(object(json!({"v":v,"other":i}))));
             f.id = Some(Value::Number(i as f64));
 
-            let state = object(json!({"scale":i}));
+            let state = ml_style_eval::GlobalState::from_values(&json!({"scale":i})).unwrap();
             for z in [1., 2.5, 4., 2.5] {
                 let ctx = ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone());
                 let actual = scan.evaluate(&ctx);
@@ -145,7 +146,7 @@ fn numeric_cache_survives_growth_evictions_and_revisited_zooms() {
         compile_expression(&json!(["*", ["zoom"], ["number", ["get", "v"]]]), &json!({"type":"number"}), None).unwrap();
     let p = PropValue::from(expr);
     let mut scan = p.number_evaluator();
-    let state = object(json!({}));
+    let state = ml_style_eval::GlobalState::default();
     for zoom in [14.5, 16.25, 14.5] {
         for n in (0..512).map(f64::from).chain([0., -0., 100., 0.]) {
             let f = Feature::new(Properties::Object(object(json!({"v":n}))));
@@ -196,7 +197,7 @@ fn numeric_zoom_intervals_preserve_bindings_boundaries_and_errors() {
     ] {
         let p = PropValue::from(compile_expression(&input, &json!({"type":"number","default":13}), None).unwrap());
         let mut scan = p.number_evaluator();
-        let state = object(json!({}));
+        let state = ml_style_eval::GlobalState::default();
         for z in [0., 0.1, 1.5, 3.999, 4., 4.25, 9.9, 10., 11., 3., f64::NAN] {
             for v in [1., 2., 0., -0., 3., 4., 5., 6., 7., 8., 9., 1.] {
                 let f = Feature::new(Properties::Object(object(json!({"v":v}))));
@@ -229,7 +230,7 @@ fn additional_zoom_reads_prevent_endpoint_reuse() {
     ] {
         let p = PropValue::from(compile_expression(&input, &json!({"type":"number"}), None).unwrap());
         let mut scan = p.number_evaluator();
-        let state = object(json!({}));
+        let state = ml_style_eval::GlobalState::default();
         let f = Feature::new(Properties::Object(object(json!({"v":7}))));
         for z in [1., 2., 5., 2.] {
             let expected = p

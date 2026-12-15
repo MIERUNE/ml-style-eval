@@ -128,21 +128,3 @@ fn aggregate_exact_sources_and_intersect_half_open_zoom_ranges() {
     assert_eq!(doc.property_keys("geo", None, 0.0..20.0), known(&["route"]));
     assert_eq!(PropertyKeys::for_layers(doc.layers()), PropertyKeys::All);
 }
-
-#[test]
-fn incomplete_compilation_never_produces_a_partial_allowlist() {
-    let style = json!({"layers":[
-        {"type":"line","paint":{"unknown":["get","more"]}},
-        {"type":"line","filter":["==",["get","x"]]},
-        {"type":"unknown","layout":{"label":"{key}"}},
-        {"type":"line","paint":{"line-width":["get","width"]}}
-    ]});
-    let doc = Document::parse_lenient(style.clone());
-    assert!(doc.layers()[..3].iter().all(|l| l.property_keys() == PropertyKeys::All));
-    let spec = json!({"paint_line":{"unknown":{"type":"number","property-type":"data-driven",
-        "expression":{"parameters":["zoom","feature"]}}}});
-    let layers = StyleCompiler::with_spec(&style, &spec).compile();
-    assert_eq!(layers[0].property_keys(), known(&["more"]));
-    assert_eq!(layers[2].property_keys(), PropertyKeys::All);
-    assert_eq!(layers[3].property_keys(), PropertyKeys::All);
-}

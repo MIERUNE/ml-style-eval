@@ -10,8 +10,11 @@ use serde_json::{Value as J, json};
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MigrationReport {
+    /// Legacy functions converted to expressions.
     pub converted_functions: usize,
+    /// Legacy filters converted to expressions.
     pub converted_filters: usize,
+    /// Token templates converted to expressions.
     pub converted_tokens: usize,
     /// Candidates left in their original form, with locations in the input.
     pub skipped: Vec<Diagnostic>,

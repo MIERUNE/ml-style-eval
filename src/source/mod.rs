@@ -13,10 +13,15 @@ use serde_json::{Map, Value as Json};
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Source {
+    /// Vector tiles containing named layers.
     Vector(TiledSource),
+    /// Raster image tiles.
     Raster(TiledSource),
+    /// Elevation tiles.
     RasterDem(TiledSource),
+    /// Inline or remote GeoJSON.
     GeoJson(GeoJsonSource),
+    /// An image positioned by four corners.
     Image(ImageSource),
     /// The original type name, or an empty string for a missing or invalid type.
     Unsupported(String),
@@ -56,6 +61,7 @@ fn take_url(fields: &mut Map<String, Json>) -> Option<String> {
 /// An image placed at four geographic corners.
 #[derive(Debug)]
 pub struct ImageSource {
+    /// Location of the image resource.
     pub url: String,
     /// Longitude and latitude, clockwise from the top left.
     pub coordinates: [[f64; 2]; 4],

@@ -18,30 +18,37 @@ use std::{fmt, sync::Arc};
 pub struct Object(IndexMap<Arc<str>, Value>);
 
 impl Object {
+    /// Create an empty object.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Reserve space for the given number of properties.
     pub fn with_capacity(capacity: usize) -> Self {
         Self(IndexMap::with_capacity_and_hasher(capacity, Default::default()))
     }
 
+    /// Number of properties, including null values.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether the object has no properties.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Borrow a property by name.
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.0.get(key)
     }
 
+    /// Borrow a property for modification.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
         self.0.get_mut(key)
     }
 
+    /// Check for a key even if its value is null.
     pub fn contains_key(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
@@ -56,10 +63,12 @@ impl Object {
         self.0.shift_remove(key)
     }
 
+    /// Iterate over borrowed key and value pairs.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Arc<str>, &Value)> {
         self.0.iter()
     }
 
+    /// Iterate over borrowed property values.
     pub fn values(&self) -> impl ExactSizeIterator<Item = &Value> {
         self.0.values()
     }

@@ -4,6 +4,7 @@ use super::{
     EvalCtx, Expr, Interpolation, Node, Object, Type, Value,
     expression::{Cases, CmpOp, MAX_INLINE_ITEMS},
 };
+use crate::GeometryType;
 #[cfg(any(test, feature = "internal-testing", feature = "internal-verify-vm"))]
 use std::cell::Cell;
 use std::sync::Arc;
@@ -669,7 +670,7 @@ impl Lowering<'_> {
                 // conversion must still fail only if its branch is selected.
                 self.inputs.uses_globals = true;
                 let mut ctx = EvalCtx::default();
-                ctx.globals.global_state = self.state.cloned();
+                ctx.globals.global_state = self.state.cloned().map(crate::GlobalState);
                 let Ok(v) = e.evaluate(&ctx) else { return Some(guard(lit(0.), lit(0.))) };
                 self.constant(k, &v)?
             }
@@ -995,25 +996,39 @@ impl<const N: usize, const MASK: bool> Function<N, MASK> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExecutionPath {
+    /// The result is stored directly.
     Literal,
+    /// Evaluate the expression tree.
     Ast,
+    /// Use a specialized label evaluator.
     Label,
+    /// Evaluate the lowered operation tree.
     Ir,
-    Vm { instructions: usize },
+    /// Run bytecode with the indicated instruction count.
+    Vm {
+        /// Number of bytecode instructions in the compiled program.
+        instructions: usize,
+    },
 }
 
 /// Static metadata for one expression. Inspection never executes it.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ExpressionInfo {
+    /// Name of the inferred output type.
     pub result_type: String,
+    /// Initial execution strategy before runtime guards.
     pub execution: ExecutionPath,
+    /// Inputs that any branch may read.
     pub dependencies: crate::Dependencies,
+    /// Feature property names that may be accessed.
     pub properties: crate::PropertyKeys,
+    /// Zoom breakpoints in the outer curve, empty if absent.
     pub zoom_stops: Vec<f64>,
 }
 
 impl crate::Expression {
+    /// Inspect the execution strategy and potential inputs without evaluating the expression.
     pub fn explain(&self) -> ExpressionInfo {
         let execution = match self.compiled.as_deref().map(|p| &p.function.code) {
             Some(Code::Bytecode(vm)) => vm.plan(),
@@ -1117,7 +1132,13 @@ impl Program {
             x
         } else {
             let mut frame = [[0.; 2]; CAP];
-            self.inputs.fill(local, zoom_input, ctx.feature.and_then(|f| f.geom_type), props, &mut frame)?;
+            self.inputs.fill(
+                local,
+                zoom_input,
+                ctx.feature.and_then(|f| f.geometry_type).map(GeometryType::as_str),
+                props,
+                &mut frame,
+            )?;
             if !self.inputs.runtime_globals.is_empty() {
                 self.fill_globals(ctx, defaults, &mut frame)?;
             }

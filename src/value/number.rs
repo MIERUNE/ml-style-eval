@@ -1,7 +1,7 @@
 //! Numeric coercion shared by expressions, legacy stop keys and CSS colors.
 
 /// Style expressions switch to exponent notation outside [1e-6, 1e21).
-/// Rust already produces the shortest decimal digits in either notation.
+/// Equally short decimal representations use the even last digit.
 pub fn js_number_to_string(number: f64) -> String {
     let mut out = String::new();
     write_js_number(&mut out, number).expect("writing to a String cannot fail");
@@ -15,15 +15,46 @@ pub(super) fn write_js_number(out: &mut impl std::fmt::Write, number: f64) -> st
     if number.is_infinite() {
         return out.write_str(if number.is_sign_negative() { "-Infinity" } else { "Infinity" });
     }
-    if number.is_nan() || (1e-6..1e21).contains(&number.abs()) {
-        return write!(out, "{number}");
+    if number.is_nan() {
+        return out.write_str("NaN");
     }
-    if number.abs() < 1e-6 {
-        return write!(out, "{number:e}");
+    // Rust Display rounds shortest decimal ties away from zero. Use the same
+    // ties-to-even digits as JSON, then apply the ECMAScript notation thresholds.
+    let mut buffer = zmij::Buffer::new();
+    let text = buffer.format_finite(number);
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return out.write_str(text.strip_suffix(".0").unwrap_or(text));
+    };
+    let exponent: i32 = exponent.parse().expect("decimal exponent");
+    if !(-6..21).contains(&exponent) {
+        return write!(out, "{mantissa}e{exponent:+}");
     }
-    let scientific = format!("{number:e}");
-    let (mantissa, exponent) = scientific.split_once('e').expect("finite scientific notation");
-    write!(out, "{mantissa}e+{exponent}")
+    let digits = if let Some(unsigned) = mantissa.strip_prefix('-') {
+        out.write_char('-')?;
+        unsigned
+    } else {
+        mantissa
+    };
+    let (first, rest) = digits.split_once('.').unwrap_or((digits, ""));
+    if exponent < 0 {
+        out.write_str("0.")?;
+        for _ in 1..-exponent {
+            out.write_char('0')?;
+        }
+        out.write_str(first)?;
+        return out.write_str(rest);
+    }
+    out.write_str(first)?;
+    let places = exponent as usize;
+    if places < rest.len() {
+        write!(out, "{}.{}", &rest[..places], &rest[places..])
+    } else {
+        out.write_str(rest)?;
+        for _ in rest.len()..places {
+            out.write_char('0')?;
+        }
+        Ok(())
+    }
 }
 
 /// Parse numeric style input. Empty strings give zero, invalid strings give NaN.
@@ -104,6 +135,10 @@ mod tests {
             (-1.5, "-1.5"),
             (0.1 + 0.2, "0.30000000000000004"),
             (123456.789, "123456.789"),
+            (1e15 + 0.25, "1000000000000000.2"),
+            (-(1e15 + 0.25), "-1000000000000000.2"),
+            (-1.23456789e-6, "-0.00000123456789"),
+            (1.2345678901234567e19, "12345678901234567000"),
             (1e20, "100000000000000000000"),
             (1e21, "1e+21"),
             (-1.25e21, "-1.25e+21"),

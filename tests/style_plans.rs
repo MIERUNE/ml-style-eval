@@ -220,7 +220,7 @@ fn incremental_update_rebuilds_geometry_and_group_indices() {
     let parts = after.into_parts();
     assert_eq!(storage, parts.layers.as_ptr());
     assert!(Arc::ptr_eq(&filter, parts.layers[0].filter().unwrap()));
-    assert!(Arc::ptr_eq(&state, &parts.global_state));
+    assert!(std::ptr::eq(state.values(), parts.global_state.values()));
     assert_eq!(parts.layers[0].id(), "paths");
 }
 
@@ -238,7 +238,7 @@ fn updating_global_state_keeps_old_filter_and_state_in_sync() {
     // A caller may reuse the same context when switching between revisions.
     let ctx = EvalCtx::at_zoom(14.).with_global_state(after.global_state().clone());
     for (doc, k) in [(&before, 3.), (&after, 8.), (&before, 3.)] {
-        assert_eq!(doc.global_state()["k"].as_f64(), Some(k));
+        assert_eq!(doc.global_state().values()["k"].as_f64(), Some(k));
         let actual = doc.layers()[0].filter().unwrap().try_evaluate(&ctx).unwrap();
         assert_eq!(actual.truthy(), k == 3.);
     }
@@ -277,4 +277,29 @@ fn visibility_respects_the_layer_binding_mode_and_zoom_range() {
         assert!(fixed[0].is_hidden(&ctx));
         assert_eq!(dynamic[0].is_hidden(&ctx), hidden);
     }
+}
+
+#[test]
+fn shared_filters_query_images_for_each_layer() {
+    let filter = json!(["==", ["to-string", ["coalesce", ["image", "first"], ["image", "fallback"]]], "first"]);
+    let doc = Document::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},"layers":[
+        {"id":"a","type":"line","source":"s","filter":filter},
+        {"id":"b","type":"line","source":"s","filter":filter}
+    ]}))
+    .unwrap();
+    let calls = std::cell::Cell::new(0);
+    let lookup = |name: &str| {
+        if name != "first" {
+            return true;
+        }
+        calls.set(calls.get() + 1);
+        calls.get() % 2 == 1
+    };
+    let feature = Feature::default();
+    let ctx = EvalCtx::new(&feature).with_image_lookup(&lookup);
+    let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth], 0.).unwrap();
+    let mut accepted = Vec::new();
+    plan.scan(0.).evaluate(&ctx, |layer, _| accepted.push(layer.id().to_owned()));
+    assert_eq!(accepted, ["a"]);
+    assert_eq!(calls.get(), 2);
 }

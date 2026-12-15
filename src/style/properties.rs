@@ -15,7 +15,6 @@ pub enum Declared {
 
 /// Metadata for a generated layout or paint key.
 /// Only keys generated from the bundled style reference implement this trait.
-/// Use the JSON spelling for custom properties.
 ///
 /// ```compile_fail
 /// use ml_style_eval::style::Key;
@@ -53,7 +52,7 @@ pub(crate) trait Storage: Sized {
 
 /// Look up a property by a typed key or by its JSON name.
 pub trait PropertyName<'a, K> {
-    /// Resolve this argument to a built-in key or a custom property name.
+    /// Resolve this argument to a generated key or a property name.
     fn resolve(self) -> Result<K, &'a str>;
 }
 
@@ -76,8 +75,7 @@ impl<'a, K> PropertyName<'a, K> for &'a String {
 }
 
 /// Compiled layout or paint values alongside their declaration forms.
-/// Missing values use per-layer defaults. String lookup also reaches properties
-/// provided by a custom reference passed to [`super::StyleCompiler::with_spec`].
+/// Missing values use per-layer defaults.
 #[derive(Debug)]
 pub struct PropertyMap<K: Key> {
     /// Built-in layer kind used to interpret the slot indices.
@@ -165,6 +163,7 @@ impl<K: Key> PropertyMap<K> {
         }
     }
 
+    /// Look up a compiled value or its default. Unknown names return `None`.
     pub fn get<'n>(&self, name: impl PropertyName<'n, K>) -> Option<&PropValue> {
         self.entry(name).map(|e| e.0)
     }

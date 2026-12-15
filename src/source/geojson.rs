@@ -1,13 +1,15 @@
 //! GeoJSON source options and expressions evaluated by the data provider.
 
-use crate::{Expression, compile_expression, value::js_round};
+use crate::{Dependencies, Expression, Object, ParseError, create, value::js_round};
 use serde_json::{Map, Value as Json, json};
 use std::sync::Arc;
 
+/// GeoJSON data and its processing options.
 #[derive(Debug)]
 pub struct GeoJsonSource {
     /// A URL or an inline GeoJSON document.
     pub data: Json,
+    /// Options for tiling, filtering and clustering.
     pub options: GeoJsonOptions,
 }
 
@@ -21,12 +23,19 @@ impl GeoJsonSource {
 
 /// Buffer and simplification distances are measured in pixels on a 512 px tile.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct GeoJsonOptions {
+    /// Highest zoom used to generate tiles.
     pub maxzoom: f64,
+    /// Tile buffer in pixels.
     pub buffer: f64,
+    /// Simplification tolerance in pixels.
     pub tolerance: f64,
+    /// Assign identifiers from feature order.
     pub generate_id: bool,
+    /// Property to use as the feature identifier.
     pub promote_id: Option<String>,
+    /// Compute distances along lines for line gradients.
     pub line_metrics: bool,
     /// Present when the style enables clustering.
     pub cluster: Option<ClusterOptions>,
@@ -36,8 +45,47 @@ pub struct GeoJsonOptions {
 
 impl GeoJsonOptions {
     /// Parse source options independently of the potentially large `data` field.
+    /// Standalone expressions read global state from the evaluation context.
+    /// A compiled document binds its declared defaults instead.
     pub fn parse(source: &Json) -> Self {
+        Self::compile(source, None, &mut |_, _| {})
+    }
+
+    pub(crate) fn compile(source: &Json, state: Option<&Arc<Object>>, report: &mut dyn FnMut(String, String)) -> Self {
+        let filter = source.get("filter").and_then(|v| match source_filter(v, state) {
+            Ok(expression) => Some(Arc::new(expression)),
+            Err(errors) => {
+                for e in errors {
+                    report(format!("filter{}", e.path), e.message);
+                }
+                None
+            }
+        });
         let maxzoom = source["maxzoom"].as_f64().unwrap_or(18.0);
+        let mut cluster = (source["cluster"] == true).then(|| ClusterOptions::parse(source, maxzoom));
+        if let Some(cluster) = &mut cluster
+            && let Some(properties) = source.get("clusterProperties")
+        {
+            if let Some(entries) = properties.as_object() {
+                let mut compiled = Vec::new();
+                for (name, definition) in entries {
+                    if definition.as_array().is_some_and(|pair| pair.len() > 2) {
+                        report(format!("clusterProperties[{name:?}]"), "Expected [reducer, mapper].".into());
+                    }
+                    match cluster_property(name, definition, state) {
+                        Ok(property) => compiled.push(property),
+                        Err(errors) => {
+                            for e in errors {
+                                report(format!("clusterProperties[{name:?}]{}", e.path), e.message);
+                            }
+                        }
+                    }
+                }
+                cluster.properties = compiled.into();
+            } else {
+                report("clusterProperties".into(), "Expected an object of cluster properties.".into());
+            }
+        }
         Self {
             maxzoom,
             buffer: source["buffer"].as_f64().unwrap_or(128.0),
@@ -45,27 +93,40 @@ impl GeoJsonOptions {
             generate_id: source["generateId"] == true,
             promote_id: source["promoteId"].as_str().map(str::to_owned),
             line_metrics: source["lineMetrics"] == true,
-            cluster: (source["cluster"] == true).then(|| ClusterOptions::parse(source, maxzoom)),
-            filter: source_filter(&source["filter"]),
+            cluster,
+            filter,
         }
     }
 }
 
-// Source filters use boolean expressions. Legacy layer filter syntax is
-// handled separately in the layer compiler.
-fn source_filter(input: &Json) -> Option<Arc<Expression>> {
-    match input {
-        Json::Bool(_) => {}
-        Json::Array(items) if !items.is_empty() => {}
-        _ => return None,
+// Source filters use boolean expressions, not legacy layer filter syntax.
+fn source_filter(input: &Json, state: Option<&Arc<Object>>) -> Result<Expression, Vec<ParseError>> {
+    if !input.is_boolean() && !input.is_array() {
+        return Err(vec![ParseError {
+            path: String::new(),
+            message: "Expected a boolean or a filter expression.".into(),
+        }]);
     }
-    compile_expression(input, &json!({"type": "boolean"}), None).ok().map(Arc::new)
+    create(input, &json!({"type": "boolean"}), state.cloned(), false).map_err(|mut errors| {
+        if crate::check_expression_depth(input).is_ok()
+            && crate::filter::is_legacy(input)
+            && let Some(first) = errors.first_mut()
+        {
+            first.message.push_str(r#" GeoJSON filters use expression syntax. Use ["get", "key"] to read a property."#);
+        }
+        errors
+    })
 }
 
+/// Parameters for grouping nearby points.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ClusterOptions {
+    /// Highest zoom at which to cluster.
     pub max_zoom: u8,
+    /// Minimum number of points in a cluster.
     pub min_points: u32,
+    /// Clustering radius in pixels.
     pub radius: f64,
     /// Each entry stores the property name, map expression and reduce expression.
     pub properties: Arc<[(Arc<str>, Expression, Expression)]>,
@@ -76,35 +137,60 @@ impl ClusterOptions {
         // Explicit zero selects the default for these cluster options.
         let nonzero = |key: &str| source[key].as_f64().filter(|&value| value != 0.0);
         let max_zoom = nonzero("clusterMaxZoom").map_or(source_max_zoom - 1.0, js_round);
-        let properties = source["clusterProperties"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, definition)| cluster_property(name, definition))
-            .collect();
         Self {
             max_zoom: max_zoom.clamp(0.0, 30.0) as u8,
             min_points: nonzero("clusterMinPoints").unwrap_or(2.0).max(2.0) as u32,
             radius: nonzero("clusterRadius").unwrap_or(50.0),
-            properties,
+            properties: Arc::default(),
         }
     }
 }
 
 // The style writes [reduce, map]. A string reducer is shorthand for combining
 // the accumulated value with the mapped property of the next feature.
-fn cluster_property(name: &str, definition: &Json) -> Option<(Arc<str>, Expression, Expression)> {
-    let [reducer, mapper, ..] = definition.as_array()?.as_slice() else { return None };
-    let map = compile_expression(mapper, &Json::Null, None).ok()?;
+fn cluster_property(
+    name: &str,
+    definition: &Json,
+    state: Option<&Arc<Object>>,
+) -> Result<(Arc<str>, Expression, Expression), Vec<ParseError>> {
+    let Some([reducer, mapper, ..]) = definition.as_array().map(Vec::as_slice) else {
+        return Err(vec![ParseError { path: String::new(), message: "Expected [reducer, mapper].".into() }]);
+    };
     let expanded;
+    let shorthand = reducer.is_string();
     let reducer = if let Json::String(operator) = reducer {
         expanded = json!([operator, ["accumulated"], ["get", name]]);
         &expanded
     } else {
         reducer
     };
-    let reduce = compile_expression(reducer, &Json::Null, None).ok()?;
-    Some((Arc::from(name), map, reduce))
+    let mut errors = Vec::new();
+    let mut compile = |input: &Json, index: usize| {
+        let expression = create(input, &Json::Null, state.cloned(), false).map_err(|issues| {
+            for mut e in issues {
+                // A shorthand operator has no child positions in the source.
+                if index == 0 && shorthand {
+                    e.path.clear();
+                }
+                e.path.insert_str(0, &format!("[{index}]"));
+                errors.push(e);
+            }
+        })?;
+        if expression.dependencies().intersects(Dependencies::ZOOM | Dependencies::FEATURE_STATE) {
+            errors.push(ParseError {
+                path: format!("[{index}]"),
+                message:
+                    r#"Cluster properties cannot use "zoom" or "feature-state". Use source feature properties instead."#
+                        .into(),
+            });
+            return Err(());
+        }
+        Ok(expression)
+    };
+    match (compile(reducer, 0), compile(mapper, 1)) {
+        (Ok(reduce), Ok(map)) => Ok((Arc::from(name), map, reduce)),
+        _ => Err(errors),
+    }
 }
 
 #[cfg(test)]

@@ -122,7 +122,7 @@ impl<'a> Programs<'a> {
 /// Convert literal property values to the runtime type required by their declaration.
 pub(super) fn compile_non_expression(value: &J, spec: &Spec<'_>) -> Option<PropValue> {
     if crate::convert::is_function(value) {
-        return crate::function::LegacyFunction::compile(value, spec).map(PropValue::from);
+        return crate::function::LegacyFunction::compile(value, spec).map(|f| PropValue::from_legacy(f.into()));
     }
     let v = match (spec.ty, value) {
         ("color", J::String(s)) => Value::Color(crate::color::Color::parse(s)?),
@@ -251,9 +251,9 @@ pub(super) fn compile_properties<'a, K: Builtin>(
 
 fn report_fallback(report: Report<'_>, kind: &str, name: &str, fallback: Option<Fallback>) {
     match fallback {
-        Some(Fallback::Expression(errors)) => {
+        Some(Fallback::Invalid(errors)) => {
             for error in errors {
-                report(format!("{kind}[{name:?}]{}", error.key), error.message);
+                report(format!("{kind}[{name:?}]{}", error.path), error.message);
             }
         }
         Some(Fallback::Value) => {
@@ -278,8 +278,8 @@ fn builtin_entry<'a, K: Builtin>(
 
 /// Why a property the layer writes compiles to its default.
 enum Fallback {
-    /// The expression does not compile.
-    Expression(Vec<ParseError>),
+    /// Errors with locations relative to the declaration.
+    Invalid(Vec<ParseError>),
     /// The value does not convert to the property type.
     Value,
 }
@@ -297,8 +297,11 @@ fn compile_entry<'a>(
         Some(J::Null) => (Some(Declared::Null), None),
         Some(v) if crate::is_expression(v) => match programs.property_expression(declaration, v, pspec, state) {
             Ok(value) => return (value, Some(Declared::Expression), None),
-            Err(errors) => (Some(Declared::Expression), Some(Fallback::Expression(errors))),
+            Err(errors) => (Some(Declared::Expression), Some(Fallback::Invalid(errors))),
         },
+        Some(v) if let Err(error) = crate::parse::check_literal(v) => {
+            (Some(Declared::Value), Some(Fallback::Invalid(vec![error])))
+        }
         Some(v) => match compile_non_expression(v, pspec) {
             Some(value) => return (value, Some(Declared::Value), None),
             None => (Some(Declared::Value), Some(Fallback::Value)),

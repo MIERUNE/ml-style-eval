@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{
     EvalCtx, Expression, Feature, Object, Properties, RuntimeError, Value, compile_expression, compile_filter,
 };
@@ -8,7 +9,7 @@ fn evaluate(expr: &Expression, value: Value) -> Result<Value, RuntimeError> {
     props.insert("v".into(), value.clone());
     let mut feature = Feature::new(Properties::Object(props.into()));
     feature.id = Some(value);
-    feature.geom_type = Some("LineString");
+    feature.geometry_type = Some(GeometryType::LineString);
 
     expr.try_evaluate(&EvalCtx::default().with_feature(&feature))
 }

@@ -57,6 +57,11 @@ fn output_expression(value: &J) -> J {
 }
 
 /// Convert a legacy function without evaluating it or binding feature data.
+///
+/// Like GL JS's `convertFunction`, composite functions use a linear zoom curve
+/// for interpolated properties and a step curve otherwise. Inner curves use
+/// base one. Conversion can therefore change values when `base` differs from one.
+/// [`crate::style::migrate`] leaves composite functions unchanged.
 pub fn convert_function(params: &J, spec: &J) -> J {
     let function = LegacyExpressionBuilder { params, spec };
     let Some(rows) = params["stops"].as_array() else {

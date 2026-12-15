@@ -38,6 +38,30 @@ pub mod plan {
 
 /// Expression metadata and conservative constraints for selecting input data.
 pub mod analysis {
+    pub use crate::property::ZoomCurve;
+
+    /// A required property comparison for a matching feature.
+    #[derive(Debug, Clone, Copy)]
+    #[non_exhaustive]
+    pub struct FilterEquality<'a> {
+        /// Feature property to look up.
+        pub key: &'a str,
+        /// Literal required by the equality.
+        pub value: &'a crate::Value,
+        /// Whether the equality alone determines the filter result.
+        pub exact: bool,
+    }
+
+    /// Feature inputs sufficient to reuse a filter result at fixed globals and zoom.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct FilterInputs {
+        /// Literal feature property reads in traversal order. Names can repeat.
+        pub properties: Vec<std::sync::Arc<str>>,
+        /// Whether to include the geometry type in the cache key.
+        pub geometry_type: bool,
+    }
+
     pub use crate::compiler::{ExecutionPath, ExpressionInfo};
     pub use crate::constraints::FilterConstraints;
     pub use crate::dependencies::Dependencies;
@@ -51,7 +75,7 @@ pub use compiler::fused::{
 };
 pub use convert::{convert_function, convert_token_string};
 pub use errors::{Errors, ParseErrors};
-pub use function::LegacyFunction;
+use function::LegacyFunction;
 pub use intl::Collator;
 /// Internal test and benchmark controls. Outside the crate's SemVer guarantees.
 #[cfg(any(feature = "internal-verify-vm", feature = "internal-testing"))]
@@ -83,9 +107,11 @@ macro_rules! property_enum {
     ($name:ident { $($variant:ident => $value:literal,)* }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[non_exhaustive]
-        pub enum $name { $($variant,)* }
+        #[doc = concat!("Allowed Style Spec values for `", stringify!($name), "`.")]
+        pub enum $name { $(#[doc = concat!("`", $value, "`")] $variant,)* }
 
         impl $name {
+            /// Parse an exact Style Spec string, returning `None` for unknown values.
             pub fn parse(value: &str) -> Option<Self> {
                 match value {
                     $($value => Some(Self::$variant),)*
@@ -93,6 +119,7 @@ macro_rules! property_enum {
                 }
             }
 
+            /// Return the spelling used in style JSON.
             pub fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $value,)* }
             }
@@ -121,8 +148,8 @@ pub mod js {
 }
 
 pub use expression::{
-    CanonicalTileId, ColorRamp, EvalCtx, Feature, Globals, Interpolation, MAX_BOUND_BYTES, MAX_BUILT_STRING,
-    MAX_SPLIT_PARTS, Properties, RuntimeError, TagTable,
+    CanonicalTileId, ColorRamp, EvalCtx, Feature, GeometryType, Globals, Interpolation, MAX_BOUND_BYTES,
+    MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, RuntimeError, TagTable,
 };
 pub use filter::compile_filter;
 pub use parse::ParseError;
@@ -345,8 +372,12 @@ impl Expression {
         self.eval_tree(ctx)
     }
 
-    /// Identify a required equality. The flag is true when that equality alone decides the filter.
-    pub fn filter_equality(&self) -> Option<(&str, &Value, bool)> {
+    /// Identify a required equality. A runtime error can bypass this test
+    /// when the expression has a truthy default.
+    pub fn filter_equality(&self) -> Option<analysis::FilterEquality<'_>> {
+        if self.default.truthy() {
+            return None;
+        }
         fn equality(expr: &Expr) -> Option<(&str, &Value)> {
             let (key, value) = match &expr.node {
                 Node::Compound { name, args, .. } if *name == "all" => return args.iter().find_map(equality),
@@ -367,13 +398,13 @@ impl Expression {
             }
         }
         let (key, value) = equality(&self.expr)?;
-        Some((key, value, self.expr.compound_name() != Some("all")))
+        Some(analysis::FilterEquality { key, value, exact: self.expr.compound_name() != Some("all") })
     }
 
     /// Find the properties and geometry type that may influence the filter result.
     /// Assumes fixed globals and zoom. Returns `None` when these inputs cannot
     /// identify a result, including when an image lookup may change between calls.
-    pub fn filter_inputs(&self) -> Option<(Vec<std::sync::Arc<str>>, bool)> {
+    pub fn filter_inputs(&self) -> Option<analysis::FilterInputs> {
         use Dependencies as D;
         if self.dependencies.intersects(
             D::FEATURE_ID
@@ -389,7 +420,7 @@ impl Expression {
         }
         let mut keys = Vec::new();
         self.visit_property_keys(&mut |key| keys.push(key.clone()))?;
-        Some((keys, self.dependencies.contains(D::GEOMETRY_TYPE)))
+        Some(analysis::FilterInputs { properties: keys, geometry_type: self.dependencies.contains(D::GEOMETRY_TYPE) })
     }
 
     /// Whether changing the feature or its state leaves the result unchanged.
@@ -419,11 +450,13 @@ impl Expression {
         matches!(self.kind, Kind::Constant | Kind::Source)
     }
 
-    pub fn is_state_dependent(&self) -> bool {
+    /// Whether the expression reads per-feature state. Dynamic global state is tracked separately.
+    pub fn is_feature_state_dependent(&self) -> bool {
         self.dependencies.contains(Dependencies::FEATURE_STATE)
     }
 
-    /// Check whether the outer curve selects outputs at discrete stops.
+    /// Test the outermost node, as GL JS does for line gradients.
+    /// A `step` inside `let` or `coalesce` returns false even when it supplies zoom stops.
     pub fn is_step(&self) -> bool {
         matches!(self.expr.node, Node::Step { .. })
     }
@@ -436,10 +469,10 @@ impl Expression {
     // A binding belongs to this expression, even when the caller reuses the context.
     fn with_bound_state<T>(&self, ctx: &EvalCtx, evaluate: impl FnOnce(&EvalCtx) -> T) -> T {
         if let Some(state) = &self.global_state
-            && !ctx.globals.global_state.as_ref().is_some_and(|s| Arc::ptr_eq(s, state))
+            && !ctx.globals.global_state.as_ref().is_some_and(|s| Arc::ptr_eq(&s.0, state))
         {
             return evaluate(&EvalCtx {
-                globals: Globals { global_state: Some(state.clone()), ..ctx.globals.clone() },
+                globals: Globals { global_state: Some(GlobalState(state.clone())), ..ctx.globals.clone() },
                 ..*ctx
             });
         }
@@ -509,6 +542,7 @@ impl Expression {
         }
     }
 
+    /// Weight of the upper zoom stop, or zero when the expression has no interpolation curve.
     pub fn interpolation_factor(&self, input: f64, lower: f64, upper: f64) -> f64 {
         self.interpolation.map_or(0.0, |i| i.factor(input, lower, upper))
     }
@@ -628,20 +662,23 @@ fn find_zoom_curve(expr: &Expr) -> ZoomCurve<'_> {
 
 /// Compile an expression or legacy function against a property's JSON declaration.
 ///
+/// Legacy functions are first converted with [`convert_function`]. To retain
+/// the original evaluation of composite functions, load the style with [`style::Document`].
+///
 /// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
 pub fn compile_property_expression(
     input: &J,
     spec: &J,
     global_state: Option<&GlobalState>,
 ) -> Result<Expression, ParseErrors> {
-    create(input, spec, global_state.cloned().map(Into::into), true).map_err(Into::into)
+    create(input, spec, global_state.map(|s| s.0.clone()), true).map_err(Into::into)
 }
 
 /// Compile against a result type without applying the property-specific camera restrictions.
 ///
 /// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
 pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState>) -> Result<Expression, ParseErrors> {
-    create(input, spec, global_state.cloned().map(Into::into), false).map_err(Into::into)
+    create(input, spec, global_state.map(|s| s.0.clone()), false).map_err(Into::into)
 }
 
 /// Compile a boolean expression without translating legacy filter syntax.
@@ -667,7 +704,7 @@ pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState
 ///
 /// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
 pub fn compile_filter_expression(input: &J, global_state: Option<&GlobalState>) -> Result<Expression, ParseErrors> {
-    create_filter_with_state(input, global_state.cloned().map(Into::into)).map_err(Into::into)
+    create_filter_with_state(input, global_state.map(|s| s.0.clone())).map_err(Into::into)
 }
 
 fn create_filter_with_state(input: &J, global_state: Option<Arc<Object>>) -> Result<Expression, Vec<ParseError>> {
@@ -702,6 +739,7 @@ fn create(
     let converted;
     let input = if convert::is_function(input) {
         check_expression_depth(input)?;
+        parse::check_literal(input).map_err(|error| vec![error])?;
         converted = convert::convert_function(input, spec);
         &converted
     } else {
@@ -718,8 +756,9 @@ fn check_expression_depth(input: &J) -> Result<(), Vec<ParseError>> {
     check_depth(input, 0)
 }
 
+const MAX_JSON_DEPTH: usize = 128;
+
 fn check_depth(input: &J, enclosing: usize) -> Result<(), Vec<ParseError>> {
-    const LIMIT: usize = 128;
     fn within(value: &J, remaining: usize) -> bool {
         match value {
             J::Array(a) => remaining > 0 && a.iter().all(|v| within(v, remaining - 1)),
@@ -727,13 +766,13 @@ fn check_depth(input: &J, enclosing: usize) -> Result<(), Vec<ParseError>> {
             _ => true,
         }
     }
-    if within(input, LIMIT - enclosing) {
+    if within(input, MAX_JSON_DEPTH - enclosing) {
         Ok(())
     } else {
         Err(vec![ParseError {
-            key: String::new(),
+            path: String::new(),
             message: format!(
-                "Expression exceeds ml-style-eval's limit of {LIMIT} levels of nesting. \
+                "Expression exceeds ml-style-eval's limit of {MAX_JSON_DEPTH} levels of nesting. \
                  Flatten nested \"all\" or \"any\" expressions of the same kind, or simplify nested literal values."
             ),
         }])
@@ -753,9 +792,14 @@ fn compile_with_spec(
     let Some(parsed) = ctx.parse_expression(input, ann) else {
         return Err(errors.into_inner());
     };
-    let error = |m: &str| Err(vec![ParseError { key: String::new(), message: m.into() }]);
+    let error = |m: &str| Err(vec![ParseError { path: String::new(), message: m.into() }]);
 
-    let dependencies = Dependencies::collect(&parsed, global_state.is_some());
+    let mut dependencies = Dependencies::collect(&parsed);
+    // Reused expressions must not keep an unrelated revision's state alive.
+    let global_state = global_state.filter(|_| dependencies.contains(Dependencies::GLOBAL_STATE));
+    if global_state.is_some() {
+        dependencies = dependencies.without_global_state();
+    }
     if property && dependencies.intersects(Dependencies::PITCH | Dependencies::BEARING) {
         return error(ANGLE_ERROR);
     }

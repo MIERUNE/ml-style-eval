@@ -1,5 +1,6 @@
 //! Synthetic line features for the optional GSI standard style workload.
 use super::{Document, Feature, FilterPlan, Properties, Value, black_box, compare_filters, json, now, report};
+use ml_style_eval::GeometryType;
 use ml_style_eval::TagTable;
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ fn feature(layer: &str, zoom: f64, i: usize) -> Feature {
     }
     let end = indices.len() as u32;
     Feature::new(Properties::Tags(Arc::new(TagTable::new(keys, values, indices)), 0, end))
-        .with_geometry_type("LineString")
+        .with_geometry_type(GeometryType::LineString)
 }
 
 pub fn measure(doc: &Document) {

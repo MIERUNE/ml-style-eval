@@ -19,8 +19,11 @@ use super::value::*;
 use std::borrow::Cow;
 use std::sync::Arc;
 
+/// An error produced while evaluating a compiled expression.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RuntimeError {
+    /// Description of the failed operation.
     pub message: String,
     /// Argument indices from the expression root to the failure. The root itself uses an empty path.
     pub path: String,
@@ -83,10 +86,14 @@ pub(crate) fn runtime_error(message: impl Into<String>, path: &str) -> RuntimeEr
     RuntimeError { message: message.into(), path: path.into() }
 }
 
+/// Tile containing the input geometry, before overscaling or world wrapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanonicalTileId {
+    /// Canonical zoom level.
     pub z: u8,
+    /// Tile column counted from the west.
     pub x: u32,
+    /// Tile row counted from the north.
     pub y: u32,
 }
 
@@ -101,13 +108,62 @@ pub struct Globals {
     pub pitch: f64,
     /// Camera bearing in degrees for symbol filters. Defaults to zero.
     pub bearing: f64,
+    /// Input to `heatmap-density`.
     pub heatmap_density: Option<f64>,
+    /// Input to `elevation`.
     pub elevation: Option<f64>,
+    /// Fraction along the line for `line-progress`.
     pub line_progress: Option<f64>,
+    /// Running result read by `accumulated`.
     pub accumulated: Option<Value>,
     /// Overrides for expressions compiled with dynamic global state.
-    pub global_state: Option<Arc<Object>>,
+    pub global_state: Option<crate::GlobalState>,
     pub(crate) state_defaults: Option<Arc<Object>>,
+}
+
+/// The geometry type of a feature, numbered as in the Mapbox Vector Tile specification.
+/// `geometry-type` and legacy `$type` filters read it by name. GeoJSON multi-part
+/// geometries use the type of their parts, as in tiled GeoJSON sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GeometryType {
+    /// Unspecified geometry in a vector tile.
+    Unknown = 0,
+    /// A point or collection of points.
+    Point = 1,
+    /// One or more lines.
+    LineString = 2,
+    /// One or more polygons.
+    Polygon = 3,
+}
+
+impl GeometryType {
+    /// Read a vector tile geometry type. Codes outside the specification return None.
+    pub fn from_mvt(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Unknown),
+            1 => Some(Self::Point),
+            2 => Some(Self::LineString),
+            3 => Some(Self::Polygon),
+            _ => None,
+        }
+    }
+
+    /// The name returned by `geometry-type`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "Unknown",
+            Self::Point => "Point",
+            Self::LineString => "LineString",
+            Self::Polygon => "Polygon",
+        }
+    }
+}
+
+impl std::fmt::Display for GeometryType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// A feature to evaluate. Start from [`Feature::new`] and chain the `with_` methods.
@@ -115,9 +171,11 @@ pub struct Globals {
 #[non_exhaustive]
 #[must_use]
 pub struct Feature {
+    /// Identifier returned by the `id` expression.
     pub id: Option<Value>,
-    /// Geometry name supplied by the caller, such as `Point` or `LineString`.
-    pub geom_type: Option<&'static str>,
+    /// Without a geometry type, `geometry-type` returns null.
+    pub geometry_type: Option<GeometryType>,
+    /// Attributes exposed to property lookups.
     pub properties: Properties,
     /// Tile coordinates in an extent of 8192. Use [`Feature::with_tile_geometry`]
     /// to supply coordinates in the source layer's extent.
@@ -129,6 +187,7 @@ pub struct Feature {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Properties {
+    /// A shared dictionary of feature attributes.
     Object(Arc<Object>),
     /// Use a half-open range in the shared tag buffer. Reversed or out-of-bounds
     /// ranges expose no properties. A trailing index without a value is ignored.
@@ -178,14 +237,14 @@ impl Feature {
         Self { properties, ..Self::default() }
     }
 
+    /// Set the feature identifier.
     pub fn with_id(mut self, id: Value) -> Self {
         self.id = Some(id);
         self
     }
 
-    /// Set the geometry name, such as `Point` or `LineString`.
-    pub fn with_geometry_type(mut self, geometry_type: &'static str) -> Self {
-        self.geom_type = Some(geometry_type);
+    pub fn with_geometry_type(mut self, geometry_type: GeometryType) -> Self {
+        self.geometry_type = Some(geometry_type);
         self
     }
 
@@ -237,7 +296,7 @@ impl Globals {
     pub(crate) fn lookup_state<'a>(&'a self, key: &str, defaults: Option<&'a Object>) -> &'a Value {
         self.global_state
             .as_ref()
-            .and_then(|s| s.get(key))
+            .and_then(|s| s.values().get(key))
             .or_else(|| defaults.and_then(|s| s.get(key)))
             .unwrap_or(&Value::Null)
     }
@@ -247,8 +306,9 @@ impl Globals {
         Self { zoom, ..Self::default() }
     }
 
-    pub fn with_global_state(mut self, state: impl Into<Arc<Object>>) -> Self {
-        self.global_state = Some(state.into());
+    /// Set overrides for dynamic global state.
+    pub fn with_global_state(mut self, state: crate::GlobalState) -> Self {
+        self.global_state = Some(state);
         self
     }
 
@@ -264,21 +324,25 @@ impl Globals {
         self
     }
 
+    /// Set the density at the current heatmap sample.
     pub fn with_heatmap_density(mut self, density: f64) -> Self {
         self.heatmap_density = Some(density);
         self
     }
 
+    /// Set the elevation at the current sample.
     pub fn with_elevation(mut self, elevation: f64) -> Self {
         self.elevation = Some(elevation);
         self
     }
 
+    /// Set the fraction along the current line.
     pub fn with_line_progress(mut self, progress: f64) -> Self {
         self.line_progress = Some(progress);
         self
     }
 
+    /// Set the running result of a cluster reduction.
     pub fn with_accumulated(mut self, value: Value) -> Self {
         self.accumulated = Some(value);
         self
@@ -303,10 +367,12 @@ impl Properties {
         }
     }
 
+    /// Test whether the property exists, including a property with a null value.
     pub fn contains_key(&self, key: &str) -> bool {
         self.get(key).is_some()
     }
 
+    /// Share the object or materialize the selected tags into a dictionary.
     pub fn to_object(&self) -> Arc<Object> {
         match self {
             Properties::Object(o) => o.clone(),
@@ -331,9 +397,11 @@ impl Properties {
 #[non_exhaustive]
 #[must_use]
 pub struct EvalCtx<'a> {
+    /// Inputs independent of the current feature.
     pub globals: Globals,
     pub(crate) feature: Option<&'a Feature>,
     pub(crate) feature_state: Option<&'a Object>,
+    /// Tile used to locate feature geometry for spatial expressions.
     pub canonical: Option<CanonicalTileId>,
     /// Image names used when no lookup callback is supplied.
     pub available_images: Option<&'a [String]>,
@@ -352,6 +420,7 @@ impl<'a> EvalCtx<'a> {
         Self::with_globals(Globals::at_zoom(zoom))
     }
 
+    /// Start with the given global inputs and no feature.
     pub fn with_globals(globals: Globals) -> Self {
         Self { globals, ..Self::default() }
     }
@@ -406,8 +475,9 @@ impl<'a> EvalCtx<'a> {
         self
     }
 
-    pub fn with_global_state(mut self, state: impl Into<Arc<Object>>) -> Self {
-        self.globals.global_state = Some(state.into());
+    /// Set global state overrides for dynamically compiled expressions.
+    pub fn with_global_state(mut self, state: crate::GlobalState) -> Self {
+        self.globals.global_state = Some(state);
         self
     }
 
@@ -437,8 +507,8 @@ impl<'a> EvalCtx<'a> {
         Value::image(name, available)
     }
 
-    fn geometry_type(&self) -> Option<&'static str> {
-        self.feature.and_then(|f| f.geom_type)
+    fn geometry_type(&self) -> Option<GeometryType> {
+        self.feature.and_then(|f| f.geometry_type)
     }
 }
 

@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, Value, compile_expression};
 use serde_json::json;
 
@@ -7,7 +8,7 @@ const TILE: CanonicalTileId = CanonicalTileId { z: 1, x: 1, y: 1 };
 fn geographic_and_tile_features_match_for_spatial_predicates() {
     let point = json!({"type":"Point","coordinates":[90.,0.,75.]});
     let from_geojson = Feature::default().with_id(Value::Number(7.)).with_geojson_geometry(&point, TILE).unwrap();
-    let from_tile = Feature::default().with_geometry_type("Point").with_tile_geometry(
+    let from_tile = Feature::default().with_geometry_type(GeometryType::Point).with_tile_geometry(
         vec![vec![[2048., 0.]]],
         4096u32.try_into().unwrap(),
         TILE,
@@ -41,18 +42,18 @@ fn projection_preserves_tile_parts_and_buffered_vertices() {
     let line = json!([[-90, 0], [0, 0], [90, 0]]);
     let ring = json!([[0, 0], [90, 0], [90, 45], [0, 0]]);
     for (kind, coords, base, parts) in [
-        ("Point", json!([-90, 0]), "Point", 1),
-        ("MultiPoint", line.clone(), "Point", 3),
-        ("LineString", line.clone(), "LineString", 1),
-        ("MultiLineString", json!([line, line]), "LineString", 2),
-        ("Polygon", json!([ring]), "Polygon", 1),
-        ("MultiPolygon", json!([[ring, ring], [ring]]), "Polygon", 3),
+        ("Point", json!([-90, 0]), GeometryType::Point, 1),
+        ("MultiPoint", line.clone(), GeometryType::Point, 3),
+        ("LineString", line.clone(), GeometryType::LineString, 1),
+        ("MultiLineString", json!([line, line]), GeometryType::LineString, 2),
+        ("Polygon", json!([ring]), GeometryType::Polygon, 1),
+        ("MultiPolygon", json!([[ring, ring], [ring]]), GeometryType::Polygon, 3),
     ] {
         let f = Feature::default().with_geojson_geometry(&json!({"type":kind,"coordinates":coords}), TILE).unwrap();
-        assert_eq!(f.geom_type, Some(base));
+        assert_eq!(f.geometry_type, Some(base));
         let g = f.geometry().unwrap();
         assert_eq!(g.len(), parts);
-        if base == "Polygon" {
+        if base == GeometryType::Polygon {
             assert_eq!(g[0][2], [4096., -2298.]);
         } else {
             assert_eq!(g[0][0], [-4096., 0.]);

@@ -8,13 +8,26 @@ mod spaces;
 use super::value::{js_number_to_string, js_round};
 pub use css::parse_css_color;
 
-/// Color stored as sRGB channels scaled by alpha.
+/// Color stored as sRGB channels scaled by alpha. Use [Self::rgb] for straight
+/// RGBA and [Self::premultiplied_rgba] for compositing.
+///
+/// ```
+/// use ml_style_eval::color::Color;
+/// let red = Color::new(1., 0., 0., 0.);
+/// assert_eq!(red.rgb(), [1., 0., 0., 0.]);
+/// assert_eq!(red.premultiplied_rgba(), [0.; 4]);
+/// ```
+///
+/// ```compile_fail
+/// let mut color = ml_style_eval::color::Color::BLACK;
+/// color.a = 0.5;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color {
-    pub r: f64,
-    pub g: f64,
-    pub b: f64,
-    pub a: f64,
+    r: f64,
+    g: f64,
+    b: f64,
+    a: f64,
     extra: Extra,
 }
 
@@ -31,23 +44,39 @@ enum Extra {
     UnclippedOriginal([f64; 4]),
 }
 
+/// Color space used to blend two stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColorSpace {
+    /// sRGB components.
     Rgb,
+    /// Cylindrical CIELAB coordinates.
     Hcl,
+    /// CIELAB coordinates.
     Lab,
+    /// Cylindrical Oklab coordinates.
     Oklch,
+    /// Oklab coordinates.
     Oklab,
 }
 
 impl Color {
+    /// Opaque black.
     pub const BLACK: Color = Color::premultiplied(0.0, 0.0, 0.0, 1.0);
+    /// Transparent black.
     pub const TRANSPARENT: Color = Color::premultiplied(0.0, 0.0, 0.0, 0.0);
 
+    /// Stored red, green and blue channels multiplied by alpha, followed by alpha.
+    pub const fn premultiplied_rgba(&self) -> [f64; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+
+    /// Construct from channels already multiplied by alpha.
     pub const fn premultiplied(r: f64, g: f64, b: f64, a: f64) -> Color {
         Color { r, g, b, a, extra: Extra::None }
     }
 
+    /// Construct from straight sRGB and alpha. Preserve transparent colors for interpolation.
     pub fn new(r: f64, g: f64, b: f64, a: f64) -> Color {
         let unclipped = [r, g, b].iter().any(|v| *v < 0.0 || *v > 1.0);
         let extra = match (unclipped, a == 0.0) {
@@ -68,6 +97,7 @@ impl Color {
         }
     }
 
+    /// Parse a supported CSS color, returning `None` for invalid input.
     pub fn parse(input: &str) -> Option<Color> {
         parse_css_color(input).map(|[r, g, b, a]| Color::new(r, g, b, a))
     }
@@ -88,6 +118,7 @@ impl Color {
         }
     }
 
+    /// Serialize the color as a CSS string.
     pub fn to_css_string(&self) -> String {
         let [r, g, b, a] = self.rgb();
         format!(

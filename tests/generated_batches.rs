@@ -1,4 +1,5 @@
 #![cfg(feature = "internal-testing")]
+use ml_style_eval::GeometryType;
 use ml_style_eval::{
     EvalCtx, Feature, FilterBatch, FilterSet, LineProgram, Properties, TagTable, Value, compile_filter,
     plan::FilterPlan, style::Document,
@@ -56,10 +57,10 @@ fn check_batches(
         dictionary.iter().map(Value::from_json).collect(),
         values.iter().flat_map(|&v| [0, v as u32]).collect(),
     ));
-    let tagged = |table: &Arc<TagTable>, i: usize, geom_type| {
+    let tagged = |table: &Arc<TagTable>, i: usize, geometry_type| {
         let start = i as u32 * 2;
         let end = if values[i] == 15 { start } else { start + 2 };
-        Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type(geom_type)
+        Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type(geometry_type)
     };
     let mut features = Vec::new();
     if grouped {
@@ -70,7 +71,7 @@ fn check_batches(
         let other = Arc::new(TagTable::new(table.keys().to_vec(), rotated, table.tags().to_vec()));
         for dictionary in [&table, &other, &table] {
             for i in 0..32 {
-                let geom = if i % 4 < 2 { "LineString" } else { "Point" };
+                let geom = if i % 4 < 2 { GeometryType::LineString } else { GeometryType::Point };
                 features.push(tagged(dictionary, (i / 4) % values.len(), geom));
             }
         }
@@ -78,7 +79,7 @@ fn check_batches(
         for (i, &v) in values.iter().enumerate() {
             let props = dictionary.get(v as usize).map_or_else(|| json!({}), |n| json!({"v":n}));
             let Value::Object(obj) = Value::from_json(&props) else { unreachable!() };
-            let geom = if v % 2 == 0 { "LineString" } else { "Point" };
+            let geom = if v % 2 == 0 { GeometryType::LineString } else { GeometryType::Point };
             features.push(Feature::new(Properties::Object(obj)).with_geometry_type(geom));
             features.push(tagged(&table, i, geom));
         }
@@ -105,7 +106,7 @@ fn check_batches(
             prop_assert_eq!(filter_scan.evaluate(&ctx, &mut single), count);
             prop_assert_eq!(&single, &expected);
             for (range, batch) in &batches {
-                let result = batch.evaluate(z, feature.geom_type.unwrap(), &feature.properties);
+                let result = batch.evaluate(z, feature.geometry_type.unwrap(), &feature.properties);
                 let mut set = FilterSet::default();
                 let mut any = false;
                 for (i, slot) in range.clone().zip(batch.slots()) {
@@ -197,14 +198,14 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
         let table = Arc::new(TagTable::new(keys, values, indices));
         for i in 0..48 {
             let (start, end) = ranges[(i / 4) % ranges.len()];
-            let geom_type = match i {
-                32..=33 => Some("Unknown"),
-                34..=35 => Some("MultiLineString"),
-                _ => [None, Some("Point"), Some("LineString"), Some("Polygon")][(i / 2) % 4],
+            let geometry_type = match i {
+                32..=35 => Some(GeometryType::Unknown),
+                _ => [None, Some(GeometryType::Point), Some(GeometryType::LineString), Some(GeometryType::Polygon)]
+                    [(i / 2) % 4],
             };
             features.push({
                 let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
-                input.geom_type = geom_type;
+                input.geometry_type = geometry_type;
                 input
             });
         }

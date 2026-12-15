@@ -12,7 +12,9 @@ use std::sync::{Arc, Weak};
 /// A requested output. Use an array of these to mix layout and paint keys.
 #[derive(Clone, Copy, Debug)]
 pub enum Property {
+    /// A layout property.
     Layout(Layout),
+    /// A paint property.
     Paint(Paint),
 }
 impl From<Paint> for Property {
@@ -259,6 +261,11 @@ impl<'a> LayerPlan<'a> {
         let mut properties = Vec::new();
         for (layer, filtered) in layers {
             let slot = layer.filter.as_ref().map(|f| {
+                // Each layer must observe its own image lookup, even for a shared filter.
+                if f.dependencies().contains(D::AVAILABLE_IMAGES) {
+                    filters.push(f.clone());
+                    return filters.len() - 1;
+                }
                 *ids.entry(Arc::as_ptr(f)).or_insert_with(|| {
                     filters.push(f.clone());
                     filters.len() - 1

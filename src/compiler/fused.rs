@@ -3,6 +3,7 @@
 use super::{
     Bin, Boolean, CAP, Choice, Function, InputLayout, Number, Op, R, Type, bin, branch, count, lit, mode, same,
 };
+use crate::GeometryType;
 use crate::property::PropertyRepr;
 use crate::{Dependencies, EvalCtx, Expression, Feature, PropValue, Properties, Value};
 
@@ -12,11 +13,14 @@ pub use line_batch::LineBatch;
 mod plan;
 pub use plan::{FilterPlan, FilterScan};
 
+/// Enable fused paint evaluation in tests.
 pub const PAINT: u8 = 1;
+/// Enable fused filter evaluation in tests.
 pub const FILTERS: u8 = 2;
 
 #[cfg(any(test, feature = "internal-testing"))]
 thread_local! {
+    /// Thread-local mask of enabled paint and filter optimizations.
     pub static FUSION: std::cell::Cell<u8> = const { std::cell::Cell::new(PAINT | FILTERS) };
 }
 
@@ -33,17 +37,24 @@ pub(super) fn enabled() -> u8 {
 }
 
 /// Evaluated line properties. Color is still in style space, before opacity.
+#[non_exhaustive]
 pub struct LineValues<'a> {
+    /// Line opacity before compositing.
     pub opacity: f64,
+    /// Stroke width in pixels.
     pub width: f64,
+    /// Inner gap width in pixels.
     pub gap: f64,
+    /// Signed perpendicular offset in pixels.
     pub offset: f64,
+    /// Blur radius in pixels.
     pub blur: f64,
+    /// Evaluated line color.
     pub color: &'a Value,
 }
 
 /// Joint evaluation of the six common line properties.
-/// Builders return `None` if a custom reference omits any required property.
+/// Builders return `None` when a required property is unavailable.
 pub struct LineProgram {
     fixed_zoom: Option<f64>,
     inputs: InputLayout,
@@ -282,7 +293,13 @@ impl LineProgram {
             return None;
         }
         let mut frame = [[0.; 2]; CAP];
-        self.inputs.fill(local, zoom, feature.geom_type, Some(&feature.properties), &mut frame)?;
+        self.inputs.fill(
+            local,
+            zoom,
+            feature.geometry_type.map(GeometryType::as_str),
+            Some(&feature.properties),
+            &mut frame,
+        )?;
         let mut out = LineResults::default();
         let [root, extra @ ..] = &mut out;
         *root = self.function.eval(&frame, extra)?;
@@ -372,6 +389,7 @@ pub struct FilterSlot(u32);
 #[derive(Default)]
 pub struct FilterSet(u32);
 impl FilterSet {
+    /// Mark the filter slot as matched.
     pub fn insert(&mut self, slot: FilterSlot) {
         self.0 |= slot.0;
     }
@@ -485,8 +503,11 @@ impl std::fmt::Debug for FilterBatch {
     }
 }
 impl FilterBatch {
+    /// Whether this predicate can use a batch that rejects on evaluation errors.
+    /// A true default requires individual evaluation even for supported bytecode.
     pub fn supports(e: &Expression) -> bool {
         enabled() & FILTERS != 0
+            && !e.default.truthy()
             && e.compiled.as_ref().is_some_and(|p| p.kind == Boolean && p.inputs.runtime_globals.is_empty())
     }
 
@@ -570,8 +591,8 @@ impl FilterBatch {
     }
 
     /// Evaluate all predicates on one feature, using the zoom for filter evaluation.
-    pub fn evaluate(&self, zoom: f64, geometry: &str, props: &Properties) -> FilterResult {
-        self.run(zoom, Some(geometry), props, None)
+    pub fn evaluate(&self, zoom: f64, geometry: GeometryType, props: &Properties) -> FilterResult {
+        self.run(zoom, Some(geometry.as_str()), props, None)
     }
 
     fn run(

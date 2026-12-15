@@ -2,33 +2,53 @@
 
 use std::{fmt, mem::discriminant};
 
+/// Static type of an expression.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Type {
+    /// Null value.
     Null,
+    /// Double-precision number.
     Number,
+    /// Text.
     String,
+    /// Boolean value.
     Boolean,
+    /// Style color.
     Color,
+    /// Projection transition.
     ProjectionDefinition,
+    /// Object with string keys.
     Object,
+    /// A value whose concrete type is determined at runtime.
     Value,
+    /// Array with an item type and optional fixed length.
     Array(Box<Type>, Option<usize>),
+    /// Expression that always signals an error.
     Error,
+    /// Text comparison settings.
     Collator,
+    /// Styled text and inline images.
     Formatted,
+    /// Four edge insets.
     Padding,
+    /// Sequence of numbers.
     NumberArray,
+    /// Sequence of colors.
     ColorArray,
+    /// Image name and availability.
     ResolvedImage,
+    /// Anchor names paired with offsets.
     VariableAnchorOffsetCollection,
 }
 
 impl Type {
+    /// Construct an array type with an optional length constraint.
     pub fn array(item: Type, n: Option<usize>) -> Type {
         Type::Array(Box::new(item), n)
     }
 
+    /// Style Spec type name without array constraints.
     pub fn kind(&self) -> &'static str {
         match self {
             Type::Null => "null",
@@ -51,6 +71,7 @@ impl Type {
         }
     }
 
+    /// Compare outer types, ignoring array element and length constraints.
     pub fn same_kind(&self, other: &Type) -> bool {
         discriminant(self) == discriminant(other)
     }

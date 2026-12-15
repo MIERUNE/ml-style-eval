@@ -4,7 +4,7 @@
 //! line paint values and as a property expression.
 
 use ml_style_eval::{
-    EvalCtx, Expression, Feature, FilterBatch, FilterSet, LineProgram, Properties, TagTable, Value,
+    EvalCtx, Expression, Feature, FilterBatch, GeometryType, FilterSet, LineProgram, Properties, TagTable, Value,
     analysis::Dependencies,
     analysis::PropertyKeys,
     compile_filter, compile_property_expression,
@@ -37,7 +37,7 @@ fn features() -> Vec<Feature> {
     };
     let tables = [table(0), table(3)];
     let mut out = Vec::new();
-    for ty in ["Point", "LineString", "Polygon"] {
+    for ty in [GeometryType::Point, GeometryType::LineString, GeometryType::Polygon] {
         out.push(Feature::new(Properties::Object(object.clone())).with_geometry_type(ty));
         for t in &tables {
             let end = t.tags().len() as u32;
@@ -124,7 +124,7 @@ fn check_analysis(e: &Expression, features: &[Feature], filter: bool) {
         for (f, r) in features.iter().zip(&results).step_by(PER_GEOMETRY) {
             let reduced = {
                 let mut input = Feature::new(Properties::Object(kept.clone()));
-                input.geom_type = f.geom_type;
+                input.geometry_type = f.geometry_type;
                 input
             };
             let got: Vec<Outcome> = ZOOMS.iter().map(|&z| outcome(e, &reduced, z)).collect();
@@ -193,7 +193,7 @@ fn check_filter(input: &Json, features: &[Feature]) {
             assert_eq!(local, expected, "plan scan z={z} {feature:?}");
             assert_eq!(matches!(expression.evaluate(&ctx), Value::Bool(true)), expected[0]);
             for (range, batch) in &batches {
-                let result = batch.evaluate(z, feature.geom_type.unwrap(), &feature.properties);
+                let result = batch.evaluate(z, feature.geometry_type.unwrap(), &feature.properties);
                 let mut all = FilterSet::default();
                 for (i, slot) in range.clone().zip(batch.slots()) {
                     all.insert(slot);

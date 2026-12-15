@@ -4,6 +4,7 @@ mod geojson;
 mod projected;
 
 use super::expression::CanonicalTileId;
+use crate::GeometryType;
 use crate::value::number::js_min;
 pub(crate) use geojson::distance_geometries;
 use std::sync::Mutex;
@@ -158,10 +159,10 @@ impl Within {
         Projection { zoom, world, bbox, polygons }
     }
 
-    pub fn contains(&self, geom_type: Option<&str>, geometry: &[Vec<P>], c: CanonicalTileId) -> bool {
-        let is_line = match geom_type {
-            Some("Point") => false,
-            Some("LineString") => true,
+    pub fn contains(&self, geometry_type: Option<GeometryType>, geometry: &[Vec<P>], c: CanonicalTileId) -> bool {
+        let is_line = match geometry_type {
+            Some(GeometryType::Point) => false,
+            Some(GeometryType::LineString) => true,
             _ => return false,
         };
         let mut local = None;
@@ -589,17 +590,17 @@ fn project_polygons(rings: &[Vec<P>], c: CanonicalTileId) -> Vec<Vec<Vec<P>>> {
 /// Return `None` if a required vertex is missing. With no target geometries the
 /// minimum stays at infinity, provided the feature itself can be evaluated.
 pub fn distance(
-    geom_type: Option<&str>,
+    geometry_type: Option<GeometryType>,
     geometry: &[Vec<P>],
     c: CanonicalTileId,
     geoms: &[SimpleGeometry],
 ) -> Option<f64> {
-    match geom_type {
-        Some(t @ ("Point" | "LineString")) => {
+    match geometry_type {
+        Some(t @ (GeometryType::Point | GeometryType::LineString)) => {
             if geometry.is_empty() {
                 return Some(f64::NAN);
             }
-            let kind = if t == "LineString" { Connectivity::Line } else { Connectivity::Points };
+            let kind = if t == GeometryType::LineString { Connectivity::Line } else { Connectivity::Points };
             let to_ll = tile_to_lnglat(c);
             let single;
             let many;
@@ -633,7 +634,7 @@ pub fn distance(
             }
             Some(d)
         }
-        Some("Polygon") => {
+        Some(GeometryType::Polygon) => {
             if geometry.is_empty() || geometry[0].is_empty() {
                 return Some(f64::NAN);
             }

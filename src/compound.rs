@@ -109,7 +109,7 @@ impl Evaluator {
                 .is_some(),
             Self::IdIn(index) => ctx.feature.and_then(|f| f.id.as_ref()).and_then(|id| index.position(id)).is_some(),
             Self::TypeIn(index) => {
-                ctx.feature.and_then(|f| f.geom_type).and_then(|ty| index.string_position(ty)).is_some()
+                ctx.feature.and_then(|f| f.geometry_type).and_then(|ty| index.string_position(ty.as_str())).is_some()
             }
         };
         Ok(Value::Bool(hit))
@@ -210,7 +210,7 @@ fn feature_id(ctx: &EvalCtx) -> Value {
 }
 
 fn geometry_type(ctx: &EvalCtx) -> Value {
-    ctx.feature.and_then(|f| f.geom_type).map_or(Value::Null, Value::str)
+    ctx.feature.and_then(|f| f.geometry_type).map_or(Value::Null, |ty| Value::str(ty.as_str()))
 }
 
 fn feature_properties(ctx: &EvalCtx) -> Arc<Object> {

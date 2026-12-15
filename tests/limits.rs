@@ -1,5 +1,6 @@
 //! Expressions whose cost could grow faster than their length stay within fixed limits.
 
+use ml_style_eval::GeometryType;
 use ml_style_eval::{
     CanonicalTileId, EvalCtx, Feature, MAX_BOUND_BYTES, MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, Value,
     compile_expression,
@@ -156,7 +157,7 @@ fn distance_to_far_longitudes_ends() {
     let line = json!({"type": "LineString", "coordinates": [[3, 3], [3.1e46, 3.9], [3, 4]]});
     let compiled = compile_expression(&json!(["distance", line]), &json!({"type": "number"}), None).unwrap();
     let mut feature = Feature::default();
-    feature.geom_type = Some("Point");
+    feature.geometry_type = Some(GeometryType::Point);
     feature = feature.with_geometry(vec![vec![[4096.0, 4096.0]]]);
 
     let mut ctx = EvalCtx::default().with_feature(&feature);

@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{CanonicalTileId, EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
@@ -45,7 +46,7 @@ fn run(exprs: &[Expression], tables: &[Arc<TagTable>], order: &[usize]) -> Vec<S
         let table = &tables[t];
         for f in 0..40u32 {
             let mut feature = Feature::new(Properties::Tags(table.clone(), f * 4, f * 4 + 4));
-            feature.geom_type = Some("Point");
+            feature.geometry_type = Some(GeometryType::Point);
             feature = feature.with_geometry(vec![vec![[(f * 200) as f64, (t * 1000) as f64]]]);
 
             for (i, e) in exprs.iter().enumerate() {

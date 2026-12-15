@@ -1,22 +1,8 @@
 use ml_style_eval::{
-    EvalCtx, Feature, LineProgram, PartialLinePlan, Properties, Value,
+    EvalCtx, Feature, LineProgram, Properties, Value,
     style::{Paint, StyleCompiler},
 };
-use serde_json::{Value as Json, json};
-
-#[test]
-fn incomplete_line_reference_declines_all_fast_paths() {
-    let style = json!({"layers":[{"type":"line","id":"road"}]});
-    let spec = json!({"paint_line":{"line-width":{"type":"number","default":1}}});
-    let (layers, issues) = StyleCompiler::with_spec(&style, &spec).compile_with_diagnostics();
-    assert!(issues.is_empty(), "{issues:?}");
-    let layer = &layers[0];
-    assert!(!LineProgram::is_shared(layer));
-    assert!(LineProgram::build(layer).is_none());
-    assert!(LineProgram::build_at_zoom(layer, 4.).is_none());
-    assert!(LineProgram::build_partial(layer).is_none());
-    assert!(PartialLinePlan::build(layer).is_none());
-}
+use serde_json::json;
 
 #[test]
 fn numeric_endpoints_use_the_compiled_styles_global_state() {
@@ -31,7 +17,7 @@ fn numeric_endpoints_use_the_compiled_styles_global_state() {
     let feature = Feature::new(Properties::Object(props));
     let mut numbers = p.number_evaluator_at_zoom(5.);
     for zoom in [5., 6., 5.] {
-        let ctx = EvalCtx::at_zoom(zoom).with_feature(&feature).with_global_state(state.clone());
+        let ctx = EvalCtx::at_zoom(zoom).with_feature(&feature).with_global_state(state.clone().into());
         let expected = p.evaluate(&ctx).as_f64();
         if zoom == 5. {
             assert_eq!(expected, Some(5.));
@@ -51,7 +37,7 @@ fn line_batches_do_not_reuse_values_at_another_zoom() {
     let layers = StyleCompiler::new(&style).compile();
     let layer = &layers[0];
     let width = layer.paint(Paint::LineWidth);
-    assert!(matches!(width.curve().1, Cow::Borrowed([0., 10.])));
+    assert!(matches!(width.curve().stops, Cow::Borrowed([0., 10.])));
     let table = Arc::new(TagTable::new(vec!["w".into()], vec![Value::Number(2.)], vec![0, 0]));
     let feature = Feature::new(Properties::Tags(table, 0, 2));
     let program = LineProgram::build(layer).unwrap();
@@ -89,47 +75,6 @@ fn partial_and_numeric_evaluation_observe_image_changes() {
         assert_eq!(blur.evaluate(&ctx).as_f64(), Some(expected));
         assert_eq!(numbers.evaluate(&ctx), Some(expected));
         assert_eq!(partial.evaluate(&ctx).unwrap().blur, expected);
-    }
-}
-
-#[test]
-fn every_subset_of_line_properties_is_safe_for_planning() {
-    use Paint::*;
-    use ml_style_eval::{plan::LayerPlan, style::Key};
-    let keys = [LineWidth, LineOpacity, LineColor, LineGapWidth, LineOffset, LineBlur];
-    let reference: Json = serde_json::from_str(include_str!("../reference/v8.json")).unwrap();
-    let complete = (1 << keys.len()) - 1;
-    for mask in 0..=complete {
-        let mut spec = json!({"paint_line":{}});
-        let mut paint = json!({});
-        for (i, key) in keys.iter().enumerate() {
-            if mask & (1 << i) != 0 {
-                spec["paint_line"][key.name()] = reference["paint_line"][key.name()].clone();
-                if *key == LineWidth {
-                    paint[key.name()] = json!(["number", ["get", "width"]]);
-                }
-            }
-        }
-        let style = json!({"layers":[{"type":"line", "id":"road","paint":paint}]});
-        let compiler = StyleCompiler::with_spec(&style, &spec);
-        let (layers, diagnostics) = compiler.compile_with_diagnostics();
-        assert!(diagnostics.is_empty(), "{mask}: {diagnostics:?}");
-        let layer = &layers[0];
-        let all = mask == complete;
-        assert!(!LineProgram::is_shared(layer));
-        assert_eq!(LineProgram::build(layer).is_some(), all);
-        assert_eq!(LineProgram::build_at_zoom(layer, 4.).is_some(), all);
-        assert_eq!(LineProgram::build_partial(layer).is_some(), all);
-        assert_eq!(PartialLinePlan::build(layer).is_some(), all);
-        assert_eq!(layer.prepare_properties(keys).is_some(), all);
-        assert_eq!(LayerPlan::from_layers(&layers, keys, 4.).is_some(), all);
-        let filtered = compiler.compile_filtered();
-        assert_eq!(LayerPlan::new(&filtered, keys, 4.).is_some(), all);
-        let ctx = EvalCtx::at_zoom(4.);
-        let selected = filtered[0].select(&ctx).unwrap();
-        for (i, key) in keys.iter().enumerate() {
-            assert_eq!(selected.evaluate(*key).is_some(), mask & (1 << i) != 0);
-        }
     }
 }
 

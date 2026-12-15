@@ -63,6 +63,7 @@ const out: string[] = [
     '}',
     '',
     'impl LayerType {',
+    '    /// Parse a layer type, preserving unknown names in `Unsupported`.',
     '    pub fn parse(ty: &str) -> LayerType {',
     '        match ty {',
     ...types.map(t => `            "${t}" => LayerType::${camel(t)},`),

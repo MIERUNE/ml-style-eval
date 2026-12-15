@@ -78,11 +78,15 @@ impl Default for OptimizationOptions {
     }
 }
 
+/// Counts of changes applied during style optimization.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OptimizationReport {
+    /// Paint declarations changed.
     pub changed: usize,
+    /// Constants folded during optimization.
     pub constants_folded: usize,
+    /// Match expressions compacted during optimization.
     pub matches_compacted: usize,
     /// Number of match nodes specialized, including nested matches.
     pub matches_pruned: usize,

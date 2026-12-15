@@ -243,7 +243,7 @@ mod tests {
 
     fn bits(v: &Value) -> [u64; 4] {
         let Value::Color(c) = v else { panic!("{v:?}") };
-        [c.r, c.g, c.b, c.a].map(f64::to_bits)
+        c.premultiplied_rgba().map(f64::to_bits)
     }
 
     #[test]

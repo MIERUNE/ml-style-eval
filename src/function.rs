@@ -12,7 +12,7 @@ use serde_json::Value as J;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
-pub struct LegacyFunction {
+pub(crate) struct LegacyFunction {
     domain: Domain,
     property: Option<String>,
     kind: FunctionType,
@@ -186,7 +186,8 @@ fn decode_function_output(json: &J, spec: &Spec<'_>) -> Option<Value> {
 }
 
 impl LegacyFunction {
-    pub fn new(params: &J, spec: &J) -> Option<Self> {
+    #[cfg(test)]
+    pub(crate) fn new(params: &J, spec: &J) -> Option<Self> {
         Self::compile(params, &Spec::from_json(spec))
     }
 
@@ -208,6 +209,11 @@ impl LegacyFunction {
             .or_else(|| spec.default_json().and_then(|d| decode_function_output(d, spec)))
             .unwrap_or(Value::Null);
         let rows = params["stops"].as_array().map_or(&[][..], Vec::as_slice);
+        if kind == FunctionType::Identity {
+            params["property"].as_str()?;
+        } else if rows.iter().any(|row| row.as_array().is_none_or(|pair| pair.len() != 2)) {
+            return None;
+        }
         let domain = if rows.first().is_some_and(|row| row[0].is_object()) {
             // A numeric zoom is a JS number. Group integer and float spellings
             // together, including the two signs of zero.
@@ -237,6 +243,10 @@ impl LegacyFunction {
         })
     }
 
+    pub(crate) fn empty_camera_default(&self) -> Option<&Value> {
+        matches!(&self.domain, Domain::Camera(table) if table.samples.rows.is_empty()).then_some(&self.fallback)
+    }
+
     pub fn is_zoom_dependent(&self) -> bool {
         !matches!(self.domain, Domain::Source(_))
     }
@@ -254,14 +264,18 @@ impl LegacyFunction {
         table.samples.rows.iter().map(|(_, value)| value).chain(std::iter::once(&self.fallback))
     }
 
-    /// Return the top-level stop labels and exponential interpolation, if any.
+    /// Return GL JS zoom stops and interpolation metadata for rendering.
+    /// Legacy composite functions report linear interpolation for symbol sizes,
+    /// even when direct evaluation uses a non-unit exponential base.
     pub fn zoom_curve(&self) -> (Vec<f64>, Option<Interpolation>) {
-        let labels = match &self.domain {
-            Domain::Composite(tables) => tables.labels(),
-            Domain::Camera(table) | Domain::Source(table) => table.samples.labels(),
-        };
-        let interpolation = (self.kind == FunctionType::Exponential).then_some(Interpolation::Exponential(self.base));
-        (labels, interpolation)
+        let interpolation = Some(Interpolation::Exponential(self.base));
+        match &self.domain {
+            Domain::Composite(tables) => (tables.labels(), Some(Interpolation::Linear)),
+            Domain::Camera(table) => {
+                (table.samples.labels(), interpolation.filter(|_| self.kind == FunctionType::Exponential))
+            }
+            Domain::Source(_) => (Vec::new(), None),
+        }
     }
 
     pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
@@ -324,3 +338,7 @@ fn interpolate(spec_type: &str, a: &Value, b: &Value, t: f64, space: ColorSpace)
         _ => a.clone(),
     }
 }
+
+#[cfg(test)]
+#[path = "function_tests.rs"]
+mod tests;

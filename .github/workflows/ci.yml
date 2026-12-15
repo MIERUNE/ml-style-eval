@@ -88,7 +88,7 @@ jobs:
       - name: Rustdoc
         run: cargo doc --locked --no-deps --all-features
         env:
-          RUSTDOCFLAGS: -D warnings
+          RUSTDOCFLAGS: -D warnings -D missing-docs
       # tests/expressions.json needs an upstream checkout; the generated tables only need reference/v8.json.
       - name: Check layer coverage, root properties and generated tables against reference/v8.json
         run: |

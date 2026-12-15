@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{
     CanonicalTileId, EvalCtx, Feature, LineProgram, PartialLinePlan, Properties, Value,
     style::{Document, Paint},
@@ -37,32 +38,6 @@ fn compare(doc: &Document, missing: usize, features: &[Feature]) {
 }
 
 #[test]
-fn fused_line_uses_custom_defaults_for_null_declarations() {
-    use ml_style_eval::style::{Declared, StyleCompiler};
-    let spec = json!({"paint_line": {
-        "line-opacity": {"type":"number", "default":0.75},
-        "line-width": {"type":"number", "property-type":"data-driven", "default":3},
-        "line-gap-width": {"type":"number", "default":2},
-        "line-offset": {"type":"number", "default":-1},
-        "line-blur": {"type":"number", "default":0.5},
-        "line-color": {"type":"color", "default":"red"}
-    }});
-    let style = json!({"layers":[{"id":"road","type":"line","paint":{
-        "line-width":["number",["get","w"]], "line-gap-width":null, "line-color":null
-    }}]});
-    let compiler = StyleCompiler::with_spec(&style, &spec);
-    let (layers, diagnostics) = compiler.compile_with_diagnostics();
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let layer = &layers[0];
-    assert_eq!(layer.paint_properties().declared(Paint::LineGapWidth), Some(Declared::Null));
-    assert!(!layer.paint_properties().is_set(Paint::LineGapWidth));
-    let program = LineProgram::build(layer).unwrap();
-    let values = program.evaluate(&EvalCtx::at_zoom(5.).with_feature(&feature(json!({"w":7})))).unwrap();
-    assert_eq!([values.opacity, values.width, values.gap, values.offset, values.blur], [0.75, 7., 2., -1., 0.5]);
-    assert_eq!(values.color.to_js_string(), "rgba(255,0,0,1)");
-}
-
-#[test]
 fn partial_plan_owns_inputs_and_keeps_scan_colors_independent() {
     fn shareable<T: Send + Sync>() {}
     shareable::<PartialLinePlan>();
@@ -93,7 +68,7 @@ fn partial_scan_passes_tile_to_individual_properties() {
     let mut scan = plan.scan();
     assert_eq!(scan.individual_count(), 1);
     let mut f = feature(json!({"w":3,"alpha":0.5}));
-    f.geom_type = Some("LineString");
+    f.geometry_type = Some(GeometryType::LineString);
     f = f.with_geometry(vec![vec![[4096., 4096.], [4097., 4097.]]]);
     for (z, expected) in [(0, 2.), (1, 0.), (0, 2.)] {
         let tile = CanonicalTileId { z, x: 0, y: 0 };

@@ -49,7 +49,7 @@ impl FilterConstraints {
         self.values.iter().map(|(key, values)| (key.as_str(), values.as_slice()))
     }
 
-    fn unrestricted(zooms: &Range<f64>) -> Self {
+    pub(crate) fn unrestricted(zooms: &Range<f64>) -> Self {
         Self {
             zooms: (zooms.start < zooms.end).then(|| zooms.clone()).into_iter().collect(),
             values: BTreeMap::new(),

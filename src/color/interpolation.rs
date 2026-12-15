@@ -6,6 +6,7 @@ use super::spaces::{
 use super::{Color, ColorSpace};
 
 impl Color {
+    /// Blend from `from` at zero to `to` at one in the selected color space.
     pub fn interpolate(from: &Color, to: &Color, t: f64, space: ColorSpace) -> Color {
         Self::interpolate_components(from.components(space), to.components(space), t, space)
     }

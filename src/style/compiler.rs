@@ -2,7 +2,7 @@ use super::{
     CompiledLayers, Layer, LayerRefs, LayerType, Layout, Paint, inherited,
     programs::{Declaration, ExpressionState, Programs, compile_properties},
 };
-use crate::{Object, ParseError, PropValue, Value, filter::compile_filter_with_state, hash::HashMap};
+use crate::{GlobalState, ParseError, PropValue, Value, filter::compile_filter_with_state, hash::HashMap};
 use serde_json::Value as J;
 use std::sync::Arc;
 
@@ -41,11 +41,9 @@ pub struct LayerDiagnostic {
 
 /// Compile style layers using the document's initial state and inherited declarations.
 ///
-/// The compiler borrows the style and any custom reference. Compiled layers own
-/// their data and can outlive both inputs.
+/// The compiler borrows the style. Compiled layers own their data and can outlive it.
 ///
 /// The built-in reference supplies property types and defaults for supported layers.
-/// Use [`StyleCompiler::with_spec`] to supply an alternative reference.
 ///
 /// ```
 /// use ml_style_eval::{Value, style::{Paint, StyleCompiler}};
@@ -64,7 +62,7 @@ pub struct StyleCompiler<'a> {
     spec: Option<&'a J>,
     layers: &'a [J],
     pub(super) parents: LayerRefs<'a>,
-    state: Arc<Object>,
+    state: GlobalState,
     separate_state: Option<J>,
     dynamic: bool,
 }
@@ -77,7 +75,8 @@ impl<'a> StyleCompiler<'a> {
 
     /// Read property declarations from the supplied MapLibre v8 layout and paint sections.
     /// Expressions still use this crate's operator and value implementations.
-    pub fn with_spec(style: &'a J, spec: &'a J) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_spec(style: &'a J, spec: &'a J) -> Self {
         Self::build(style, Some(spec))
     }
 
@@ -91,7 +90,7 @@ impl<'a> StyleCompiler<'a> {
             .values()
             .any(|v| matches!(v, Value::Array(_) | Value::Object(_)))
             .then(|| J::Object(state.iter().map(|(key, value)| (key.to_string(), value.to_json())).collect()));
-        Self { spec, layers, parents, state: Arc::new(state), separate_state, dynamic: false }
+        Self { spec, layers, parents, state: GlobalState(Arc::new(state)), separate_state, dynamic: false }
     }
 
     /// Leave global state reads dynamic in layer properties and filters.
@@ -104,17 +103,17 @@ impl<'a> StyleCompiler<'a> {
     }
 
     /// The initial values declared by the style.
-    pub fn global_state(&self) -> &Arc<Object> {
+    pub fn global_state(&self) -> &GlobalState {
         &self.state
     }
 
     fn expression_state(&self) -> ExpressionState<'_> {
         if self.dynamic {
-            return ExpressionState::Dynamic(&self.state);
+            return ExpressionState::Dynamic(&self.state.0);
         }
         match &self.separate_state {
             Some(state) => ExpressionState::Separate(state),
-            None => ExpressionState::Shared(&self.state),
+            None => ExpressionState::Shared(&self.state.0),
         }
     }
 
@@ -294,13 +293,13 @@ fn compile_layer_as<'a>(
             .get(Declaration::Filter, f, || state.compile(|bound| compile_filter_with_state(f, bound)))
             .and_then(|e| {
                 if !accepts_filter(&ty, &e) {
-                    return Err(vec![ParseError { key: String::new(), message: crate::ANGLE_ERROR.into() }]);
+                    return Err(vec![ParseError { path: String::new(), message: crate::ANGLE_ERROR.into() }]);
                 }
                 Ok(e)
             })
             .map_err(|errors| {
                 for error in errors {
-                    report(format!("filter{}", error.key), error.message);
+                    report(format!("filter{}", error.path), error.message);
                 }
             })
             .ok()
@@ -325,3 +324,7 @@ fn compile_layer_as<'a>(
         same_ref: 0,
     }
 }
+
+#[cfg(test)]
+#[path = "custom_reference_tests.rs"]
+mod custom_reference_tests;

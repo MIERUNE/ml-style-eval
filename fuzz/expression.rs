@@ -1,6 +1,6 @@
 #![no_main]
 
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, GeometryType, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::time::{Duration, Instant};
 
@@ -12,18 +12,18 @@ fn features() -> Vec<Feature> {
     let Value::Object(props) = Value::from_json(&json!({"x": 2, "y": -0.0, "class": "road", "name": "ab"})) else {
         unreachable!()
     };
-    let shapes: [(&'static str, Vec<Vec<[f64; 2]>>); 4] = [
-        ("Point", vec![vec![[4096.0, 4096.0]]]),
-        ("LineString", vec![vec![[0.0, 0.0], [8192.0, 8192.0], [100.0, 8000.0]]]),
-        ("Polygon", vec![vec![[0.0, 0.0], [8192.0, 0.0], [8192.0, 8192.0], [0.0, 0.0]]]),
+    let shapes: [(GeometryType, Vec<Vec<[f64; 2]>>); 4] = [
+        (GeometryType::Point, vec![vec![[4096.0, 4096.0]]]),
+        (GeometryType::LineString, vec![vec![[0.0, 0.0], [8192.0, 8192.0], [100.0, 8000.0]]]),
+        (GeometryType::Polygon, vec![vec![[0.0, 0.0], [8192.0, 0.0], [8192.0, 8192.0], [0.0, 0.0]]]),
         // Rings without area, which classify into no polygon.
-        ("Polygon", vec![vec![[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]], vec![[2.0, 2.0], [2.0, 2.0], [2.0, 2.0]]]),
+        (GeometryType::Polygon, vec![vec![[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]], vec![[2.0, 2.0], [2.0, 2.0], [2.0, 2.0]]]),
     ];
     shapes
         .into_iter()
         .map(|(ty, geometry)| {
             let mut input = Feature::new(Properties::Object(props.clone()));
-            input.geom_type = Some(ty);
+            input.geometry_type = Some(ty);
             input = input.with_geometry(geometry);
             input
         })

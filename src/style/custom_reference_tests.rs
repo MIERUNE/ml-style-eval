@@ -1,0 +1,109 @@
+use crate::{
+    EvalCtx, Feature, LineProgram, PartialLinePlan, Properties, Value,
+    analysis::PropertyKeys,
+    style::{Document, Paint, StyleCompiler},
+};
+use serde_json::{Value as Json, json};
+
+#[test]
+fn incomplete_line_reference_declines_all_fast_paths() {
+    let style = json!({"layers":[{"type":"line","id":"road"}]});
+    let spec = json!({"paint_line":{"line-width":{"type":"number","default":1}}});
+    let (layers, issues) = StyleCompiler::with_spec(&style, &spec).compile_with_diagnostics();
+    assert!(issues.is_empty(), "{issues:?}");
+    let layer = &layers[0];
+    assert!(!LineProgram::is_shared(layer));
+    assert!(LineProgram::build(layer).is_none());
+    assert!(LineProgram::build_at_zoom(layer, 4.).is_none());
+    assert!(LineProgram::build_partial(layer).is_none());
+    assert!(PartialLinePlan::build(layer).is_none());
+}
+
+#[test]
+fn every_subset_of_line_properties_is_safe_for_planning() {
+    use crate::{plan::LayerPlan, style::Key};
+    use Paint::*;
+    let keys = [LineWidth, LineOpacity, LineColor, LineGapWidth, LineOffset, LineBlur];
+    let reference: Json = serde_json::from_str(include_str!("../../reference/v8.json")).unwrap();
+    let complete = (1 << keys.len()) - 1;
+    for mask in 0..=complete {
+        let mut spec = json!({"paint_line":{}});
+        let mut paint = json!({});
+        for (i, key) in keys.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                spec["paint_line"][key.name()] = reference["paint_line"][key.name()].clone();
+                if *key == LineWidth {
+                    paint[key.name()] = json!(["number", ["get", "width"]]);
+                }
+            }
+        }
+        let style = json!({"layers":[{"type":"line", "id":"road","paint":paint}]});
+        let compiler = StyleCompiler::with_spec(&style, &spec);
+        let (layers, diagnostics) = compiler.compile_with_diagnostics();
+        assert!(diagnostics.is_empty(), "{mask}: {diagnostics:?}");
+        let layer = &layers[0];
+        let all = mask == complete;
+        assert!(!LineProgram::is_shared(layer));
+        assert_eq!(LineProgram::build(layer).is_some(), all);
+        assert_eq!(LineProgram::build_at_zoom(layer, 4.).is_some(), all);
+        assert_eq!(LineProgram::build_partial(layer).is_some(), all);
+        assert_eq!(PartialLinePlan::build(layer).is_some(), all);
+        assert_eq!(layer.prepare_properties(keys).is_some(), all);
+        assert_eq!(LayerPlan::from_layers(&layers, keys, 4.).is_some(), all);
+        let filtered = compiler.compile_filtered();
+        assert_eq!(LayerPlan::new(&filtered, keys, 4.).is_some(), all);
+        let ctx = EvalCtx::at_zoom(4.);
+        let selected = filtered[0].select(&ctx).unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(selected.evaluate(*key).is_some(), mask & (1 << i) != 0);
+        }
+    }
+}
+
+#[test]
+fn fused_line_uses_custom_defaults_for_null_declarations() {
+    use crate::style::Declared;
+    let spec = json!({"paint_line": {
+        "line-opacity": {"type":"number", "default":0.75},
+        "line-width": {"type":"number", "property-type":"data-driven", "default":3},
+        "line-gap-width": {"type":"number", "default":2},
+        "line-offset": {"type":"number", "default":-1},
+        "line-blur": {"type":"number", "default":0.5},
+        "line-color": {"type":"color", "default":"red"}
+    }});
+    let style = json!({"layers":[{"id":"road","type":"line","paint":{
+        "line-width":["number",["get","w"]], "line-gap-width":null, "line-color":null
+    }}]});
+    let compiler = StyleCompiler::with_spec(&style, &spec);
+    let (layers, diagnostics) = compiler.compile_with_diagnostics();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let layer = &layers[0];
+    assert_eq!(layer.paint_properties().declared(Paint::LineGapWidth), Some(Declared::Null));
+    assert!(!layer.paint_properties().is_set(Paint::LineGapWidth));
+    let feature = |props| {
+        let Value::Object(o) = Value::from_json(&props) else { unreachable!() };
+        Feature::new(Properties::Object(o))
+    };
+    let program = LineProgram::build(layer).unwrap();
+    let values = program.evaluate(&EvalCtx::at_zoom(5.).with_feature(&feature(json!({"w":7})))).unwrap();
+    assert_eq!([values.opacity, values.width, values.gap, values.offset, values.blur], [0.75, 7., 2., -1., 0.5]);
+    assert_eq!(values.color.to_js_string(), "rgba(255,0,0,1)");
+}
+
+#[test]
+fn incomplete_compilation_never_produces_a_partial_allowlist() {
+    let style = json!({"layers":[
+        {"type":"line","paint":{"unknown":["get","more"]}},
+        {"type":"line","filter":["==",["get","x"]]},
+        {"type":"unknown","layout":{"label":"{key}"}},
+        {"type":"line","paint":{"line-width":["get","width"]}}
+    ]});
+    let doc = Document::parse_lenient(style.clone());
+    assert!(doc.layers()[..3].iter().all(|l| l.property_keys() == PropertyKeys::All));
+    let spec = json!({"paint_line":{"unknown":{"type":"number","property-type":"data-driven",
+        "expression":{"parameters":["zoom","feature"]}}}});
+    let layers = StyleCompiler::with_spec(&style, &spec).compile();
+    assert_eq!(layers[0].property_keys(), PropertyKeys::Known(["more".to_owned()].into_iter().collect()));
+    assert_eq!(layers[2].property_keys(), PropertyKeys::All);
+    assert_eq!(layers[3].property_keys(), PropertyKeys::All);
+}

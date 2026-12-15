@@ -137,7 +137,7 @@ pub struct Document {
     /// Layer programs in document order.
     pub(crate) layers: CompiledLayers,
     /// Initial values declared in the style's global state.
-    pub(crate) global_state: Arc<Object>,
+    pub(crate) global_state: crate::GlobalState,
 }
 
 /// Owned contents of a consumed [`Document`]. Moving the resources avoids
@@ -162,13 +162,35 @@ pub struct DocumentParts {
     /// Layer programs in document order.
     pub layers: CompiledLayers,
     /// Initial values declared in the style's global state.
-    pub global_state: Arc<Object>,
+    pub global_state: crate::GlobalState,
+}
+
+// Compile expressions from borrowed source declarations before moving inline
+// GeoJSON data into the document. Validation and assembly share the programs.
+fn geojson_options(
+    style: &J,
+    state: &Arc<Object>,
+    mut report: impl FnMut(&str, String, String),
+) -> HashMap<String, crate::source::GeoJsonOptions> {
+    style["sources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, source)| source["type"] == "geojson")
+        .map(|(id, source)| {
+            let options = crate::source::GeoJsonOptions::compile(source, Some(state), &mut |path, message| {
+                report(id, path, message)
+            });
+            (id.clone(), options)
+        })
+        .collect()
 }
 
 struct CompiledStyle {
+    geojson: HashMap<String, crate::source::GeoJsonOptions>,
     sections: root::Sections,
     layers: CompiledLayers,
-    global_state: Arc<Object>,
+    global_state: crate::GlobalState,
 }
 
 impl Document {
@@ -213,7 +235,7 @@ impl Document {
     }
 
     /// State bound at compilation. Use [`IncrementalCompiler::update`] to change it.
-    pub fn global_state(&self) -> &Arc<Object> {
+    pub fn global_state(&self) -> &crate::GlobalState {
         &self.global_state
     }
 
@@ -237,7 +259,8 @@ impl Document {
     pub fn parse_lenient(style: J) -> Document {
         let compiler = StyleCompiler::new(&style);
         let compiled = CompiledStyle {
-            sections: root::sections(&style, compiler.global_state(), &mut |_, _, _| {}),
+            geojson: geojson_options(&style, &compiler.global_state().0, |_, _, _| {}),
+            sections: root::sections(&style, &compiler.global_state().0, &mut |_, _, _| {}),
             layers: compiler.compile(),
             global_state: compiler.global_state().clone(),
         };
@@ -261,9 +284,21 @@ impl Document {
         (Self::assemble(style, compiled), diagnostics)
     }
 
-    fn assemble(mut style: J, compiled: CompiledStyle) -> Document {
+    fn assemble(mut style: J, mut compiled: CompiledStyle) -> Document {
         let sources = match style.get_mut("sources").map(J::take) {
-            Some(J::Object(o)) => o.into_iter().map(|(id, src)| (id, Source::parse(src))).collect(),
+            Some(J::Object(o)) => o
+                .into_iter()
+                .map(|(id, mut src)| {
+                    let source = match compiled.geojson.remove(&id) {
+                        Some(options) => Source::GeoJson(crate::source::GeoJsonSource {
+                            data: src.get_mut("data").map(J::take).unwrap_or_default(),
+                            options,
+                        }),
+                        None => Source::parse(src),
+                    };
+                    (id, source)
+                })
+                .collect(),
             _ => Vec::new(),
         };
         let root::Sections { light, sky, terrain, projection } = compiled.sections;
@@ -284,7 +319,9 @@ impl Document {
 /// Base URL and identifier for a sprite atlas. A bare URL declares the default atlas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sprite {
+    /// Atlas identifier used to qualify image names.
     pub id: String,
+    /// Sprite base URL without a file extension.
     pub url: String,
 }
 

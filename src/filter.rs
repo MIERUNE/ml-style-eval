@@ -12,7 +12,7 @@ use std::{cmp::Ordering, mem::discriminant, sync::Arc};
 ///
 /// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
 pub fn compile_filter(filter: &Json, global_state: Option<&GlobalState>) -> Result<Expression, crate::ParseErrors> {
-    compile_filter_with_state(filter, global_state.cloned().map(Into::into)).map_err(Into::into)
+    compile_filter_with_state(filter, global_state.map(|s| s.0.clone())).map_err(Into::into)
 }
 
 pub(crate) fn compile_filter_with_state(

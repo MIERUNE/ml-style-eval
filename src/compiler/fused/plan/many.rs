@@ -1,6 +1,7 @@
 //! A row in the caller's output is the storage for an already evaluated
 //! combination of tag values. Its offset is only valid during this call.
 use super::FilterPlan;
+use crate::GeometryType;
 use crate::{EvalCtx, Feature, Properties, hash::HashMap};
 use std::{collections::hash_map::Entry, sync::Arc};
 
@@ -23,9 +24,9 @@ impl Inputs {
         for f in &plan.filters {
             // Reject dynamic property names, feature IDs, geometry coordinates
             // and other per-feature inputs we cannot represent by tag indices.
-            let (names, uses_type) = f.filter_inputs()?;
-            geometry |= uses_type;
-            for key in names {
+            let inputs = f.filter_inputs()?;
+            geometry |= inputs.geometry_type;
+            for key in inputs.properties {
                 if !keys.contains(&key) {
                     if keys.len() == MAX_KEYS {
                         return None;
@@ -136,13 +137,13 @@ impl FilterPlan {
     /// use the same evaluation path as [`Self::evaluate`].
     ///
     /// ```
-    /// use ml_style_eval::{EvalCtx, Feature, plan::FilterPlan, compile_filter};
+    /// use ml_style_eval::{EvalCtx, Feature, GeometryType, plan::FilterPlan, compile_filter};
     /// use serde_json::json;
     /// use std::sync::Arc;
     ///
     /// let points = compile_filter(&json!(["==", ["geometry-type"], "Point"]), None).unwrap();
     /// let plan = FilterPlan::compile(&[Arc::new(points)], 0.);
-    /// let features = ["Point", "LineString"].map(|ty| Feature::default().with_geometry_type(ty));
+    /// let features = [GeometryType::Point, GeometryType::LineString].map(|ty| Feature::default().with_geometry_type(ty));
     /// let mut rows = [false; 2];
     /// plan.evaluate_many(&EvalCtx::default(), &features, &mut rows);
     /// assert_eq!(rows, [true, false]);
@@ -238,11 +239,12 @@ impl FilterPlan {
                             },
                             |f, tags| {
                                 let mut key = if inputs.geometry {
-                                    match f.geom_type {
+                                    match f.geometry_type {
                                         None => 0u64,
-                                        Some("Point") => 1,
-                                        Some("LineString") => 2,
-                                        Some("Polygon") => 3,
+                                        Some(GeometryType::Point) => 1,
+                                        Some(GeometryType::LineString) => 2,
+                                        Some(GeometryType::Polygon) => 3,
+                                        // The key has two bits for the type.
                                         Some(_) => return None,
                                     }
                                 } else {
@@ -271,7 +273,7 @@ impl FilterPlan {
                                     values[slot] = pair[1];
                                 }
                             }
-                            Some((values, if inputs.geometry { f.geom_type } else { None }))
+                            Some((values, if inputs.geometry { f.geometry_type } else { None }))
                         })
                     };
                     done = written;

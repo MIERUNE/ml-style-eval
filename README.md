@@ -76,11 +76,18 @@ The compiler folds constant expressions and shares repeated filters across layer
 | Line paint properties | [`LineProgram`](docs/usage.md#evaluate-line-properties) evaluates opacity, width, gap width, offset, blur, and color together. |
 | One numeric property across a tile | [`number_evaluator`](docs/usage.md#evaluate-a-numeric-property) reuses results for matching inputs. |
 
-## Limitations
+## Compatibility and limits
 
-- The default property table covers all layer types in the [bundled v8 specification](reference/v8.json). Use `StyleCompiler::with_spec` to supply a different table.
+The compatibility baseline is MapLibre Style Spec v8. The [bundled reference](reference/v8.json) and expression fixtures come from [Style Spec commit 979879f](https://github.com/maplibre/maplibre-style-spec/tree/979879f16c894270eb26bf913ab5711914dc28a1). Filter syntax tests use `@maplibre/maplibre-gl-style-spec` 26.4.4 and cases from [MapLibre GL JS commit 99db4c8](https://github.com/maplibre/maplibre-gl-js/tree/99db4c8b80c0c2edd160fb753468cc6c2d7987a8). See [compatibility cases](docs/development.md#compatibility-cases) for how to reproduce the checks.
+
+Where v8 leaves behavior unspecified, we follow the Style Spec implementation and its tests. For rendering conventions such as symbol sizing and line gradients, we follow MapLibre GL JS 6.15.0. MapLibre Native may differ. See [compatibility](docs/compatibility.md) for examples.
+
+Use `Document::parse` for checked loading. Invalid input detected by the validator or expression compiler produces diagnostics. Validation covers a subset of the specification. The crate does not guarantee panic-free execution for every input. For example, use `layer.paint_properties().get(name)` when a property may be absent, since `layer.paint(name)` panics on an unknown key.
+
+- Expressions accept up to 128 nested JSON containers. Generated strings are limited to 64 KiB for `concat`, `join` and `to-string`. A single `split` can return up to 65,536 parts. Active `let` bindings have a combined estimated size limit of 16 MiB. See [evaluation limits](docs/usage.md#expression-evaluation-limits) for details.
+- Legacy composite functions report linear zoom blending for symbol rendering. Direct evaluation honors the exponential base. See [zoom curves](docs/usage.md#zoom-curves-and-legacy-functions).
 - String comparison approximates search collation. Number formatting uses US grouping and decimal separators for all locales.
-- Compiled expressions and layers implement `Send + Sync`. Each worker owns its evaluation context. See [evaluation limits](docs/usage.md#compatibility-and-limits) for bounds on nesting and generated values.
+- Compiled expressions and layers implement `Send + Sync`. Each worker owns its evaluation context.
 - The `internal-testing` and `internal-verify-vm` features and their APIs are outside the crate’s SemVer guarantees.
 
 ## Documentation

@@ -11,7 +11,7 @@ fn match_reports_the_first_invalid_branch() {
     ] {
         let errors = compile_expression(&expression, &Json::Null, None).unwrap_err();
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].key, path);
+        assert_eq!(errors[0].path, path);
         assert_eq!(errors[0].message, message);
     }
 }

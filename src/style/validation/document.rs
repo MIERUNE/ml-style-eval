@@ -19,12 +19,12 @@ fn wrong(out: &mut Report, path: &str, expected: &str, v: &J) {
 
 // A consumer can enable serde_json's arbitrary_precision feature, so a JSON
 // number need not fit in the evaluator's double-precision representation.
-fn number(out: &mut Report, value: &J, path: impl FnOnce() -> String) -> Option<f64> {
+pub(super) fn number(out: &mut Report, value: &J, path: impl FnOnce() -> String) -> Option<f64> {
     if let Some(n) = value.as_f64() {
         return Some(n);
     }
     if value.is_number() {
-        out.error(PropertyRange, path(), "Number exceeds the finite range of a double-precision value.");
+        out.error(PropertyRange, path(), crate::parse::NUMBER_RANGE);
     } else {
         wrong(out, &path(), "number", value);
     }
@@ -83,7 +83,7 @@ pub(super) fn root(out: &mut Report, style: &J) {
     {
         if state.is_object() {
             for error in errors {
-                out.error(Structure, format!("state{}", error.key), error.message);
+                out.error(Structure, format!("state{}", error.path), error.message);
             }
         } else {
             wrong(out, "state", "object", state);

@@ -17,7 +17,8 @@ pub(crate) fn json_truthy(v: &Json) -> bool {
 }
 
 fn color_json(color: &Color) -> Json {
-    json!({"r": color.r, "g": color.g, "b": color.b, "a": color.a})
+    let [r, g, b, a] = color.premultiplied_rgba();
+    json!({"r": r, "g": g, "b": b, "a": a})
 }
 
 fn image_json(image: &ResolvedImage) -> Json {

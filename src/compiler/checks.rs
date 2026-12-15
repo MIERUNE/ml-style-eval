@@ -1,4 +1,5 @@
 use super::*;
+use crate::GeometryType;
 use crate::{Expression, Feature, Globals, Properties, compile_expression};
 use serde_json::{Value as Json, json};
 
@@ -207,10 +208,10 @@ fn differential() {
             json!({"class":"road","x":3}),
             json!({"x":4}),
         ] {
-            for (mut f, geom_type) in
-                [feature(f.clone()), object_feature(f)].into_iter().zip([Some("LineString"), None])
+            for (mut f, geometry_type) in
+                [feature(f.clone()), object_feature(f)].into_iter().zip([Some(GeometryType::LineString), None])
             {
-                f.geom_type = geom_type;
+                f.geometry_type = geometry_type;
                 for zoom in [0., 1., 2.0_f64.next_down(), 2., 2.0_f64.next_up(), 4., f64::NAN] {
                     let ctx = EvalCtx {
                         feature: Some(&f),
@@ -256,7 +257,7 @@ fn global_inputs_follow_the_context_and_do_not_cache_previous_results() {
                 ] {
                     let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
                     if let Value::Object(o) = Value::from_json(&state) {
-                        ctx.globals.global_state = Some(o);
+                        ctx.globals.global_state = Some(crate::GlobalState(o));
                     }
                     let expected = programs[0].expr.evaluate(&ctx);
                     for e in &programs[1..] {
@@ -290,7 +291,7 @@ fn global_and_feature_slots_share_the_frame_budget() {
     let f = feature(json!({"rank": 10}));
     let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
     let Value::Object(o) = Value::from_json(&state) else { unreachable!() };
-    ctx.globals.global_state = Some(o);
+    ctx.globals.global_state = Some(crate::GlobalState(o));
     let e = compile_expression(&Json::Array(args.clone()), &spec, None).unwrap();
     let vm = e.compiled.unwrap();
     assert_eq!(vm.eval(&ctx).unwrap().as_f64(), Some((11 + CAP * (CAP - 1) / 2) as f64));
@@ -318,7 +319,7 @@ fn bound_globals_are_local_to_each_filter_in_a_batch() {
     let [(_, batch)] = &batches[..] else { panic!() };
     for (props, hit) in [(json!({"class":"road"}), 0), (json!({"class":"water"}), 1), (json!({}), 2)] {
         let f = feature(props);
-        let mask = batch.evaluate(9., "Point", &f.properties);
+        let mask = batch.evaluate(9., GeometryType::Point, &f.properties);
         for (i, slot) in batch.slots().enumerate() {
             assert_eq!(mask.get(slot), Some(i == hit));
             let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
@@ -370,7 +371,7 @@ fn bound_global_errors_are_lazy_and_keep_their_original_paths() {
     ctx.set_feature(&f);
     assert!(program.eval(&ctx).is_none());
     let mut reference = EvalCtx { feature: Some(&f), ..Default::default() };
-    reference.globals.global_state = e.global_state.clone();
+    reference.globals.global_state = e.global_state.clone().map(crate::GlobalState);
     assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.expr.evaluate(&reference).unwrap_err());
     assert_eq!(e.evaluate(&ctx).as_f64(), Some(-1.));
 }
@@ -447,7 +448,7 @@ fn filter_batches_reject_type_errors_that_end_the_predicate() {
                 for f in [feature(f.clone()), object_feature(f)] {
                     let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
                     let reference = e.try_evaluate(&ctx);
-                    let actual = batch.evaluate(0., "Point", &f.properties).get(slot);
+                    let actual = batch.evaluate(0., GeometryType::Point, &f.properties).get(slot);
                     match reference {
                         Err(_) if !resolved => assert_eq!(actual, None, "{s}, {f:?}"),
                         _ => assert_eq!(actual, Some(reference.is_ok_and(|v| v.truthy())), "{s}, {f:?}"),

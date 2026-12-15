@@ -1,6 +1,7 @@
 #[path = "../benches/support/mvt.rs"]
 mod mvt;
 
+use ml_style_eval::GeometryType;
 use ml_style_eval::{EvalCtx, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
@@ -18,8 +19,8 @@ fn mvt_benchmark_keeps_ids_types_and_per_feature_tag_ranges() {
     assert_eq!(input.zoom, 14.);
     let rows = &input.layers["r"];
     assert_eq!(rows[0].id.as_ref().and_then(Value::as_f64), Some(7.));
-    assert_eq!(rows[0].geom_type, Some("LineString"));
-    assert_eq!(rows[1].geom_type, Some("Point"));
+    assert_eq!(rows[0].geometry_type, Some(GeometryType::LineString));
+    assert_eq!(rows[1].geometry_type, Some(GeometryType::Point));
     assert!(rows[1].id.is_none());
     let (Properties::Tags(a, 0, 2), Properties::Tags(b, 2, 2)) = (&rows[0].properties, &rows[1].properties) else {
         panic!("lost tag ranges")

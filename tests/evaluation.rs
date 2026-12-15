@@ -1,6 +1,5 @@
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, Value, compile_expression};
+use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, GeometryType, Value, compile_expression};
 use serde_json::json;
-use std::sync::Arc;
 
 const WORLD: CanonicalTileId = CanonicalTileId { z: 0, x: 0, y: 0 };
 
@@ -119,7 +118,7 @@ fn within_tracks_the_canonical_zoom_and_tile_across_calls() {
     .unwrap();
     let contains = |tile, point| {
         let mut feature = Feature::default();
-        feature.geom_type = Some("Point");
+        feature.geometry_type = Some(GeometryType::Point);
         feature = feature.with_geometry(vec![vec![point]]);
 
         expr.evaluate(&{
@@ -150,7 +149,7 @@ fn within_wraps_short_lines_and_rejects_lines_crossing_a_hole() {
     .unwrap();
     let contains = |a, b| {
         let mut feature = Feature::default();
-        feature.geom_type = Some("LineString");
+        feature.geometry_type = Some(GeometryType::LineString);
         feature = feature.with_geometry(vec![vec![[a, 4096.], [b, 4096.]]]);
 
         expr.evaluate(&{
@@ -189,14 +188,14 @@ fn spatial_expressions_accept_different_layer_extents_on_the_same_tile() {
         (inside, meters.to_bits())
     };
     for (kind, points) in [
-        ("Point", vec![[8., 8.]]),
-        ("LineString", vec![[8., 8.], [8.5, 8.]]),
-        ("Polygon", vec![[8., 8.], [9., 8.], [9., 9.], [8., 9.], [8., 8.]]),
+        (GeometryType::Point, vec![[8., 8.]]),
+        (GeometryType::LineString, vec![[8., 8.], [8.5, 8.]]),
+        (GeometryType::Polygon, vec![[8., 8.], [9., 8.], [9., 9.], [8., 9.], [8., 8.]]),
     ] {
         let coords = |unit: f64| vec![points.iter().map(|[x, y]| [x * unit, y * unit]).collect()];
         let feature = Feature::default().with_geometry_type(kind);
         let expected = evaluate(&feature.clone().with_geometry(coords(512.)));
-        assert_eq!(expected.0, kind != "Polygon");
+        assert_eq!(expected.0, kind != GeometryType::Polygon);
         for extent in [4096, 8192, 1000, 16384, 4096] {
             let input = feature.clone().with_tile_geometry(
                 coords(f64::from(extent) / 16.),
@@ -222,7 +221,7 @@ fn normalizing_tile_geometry_keeps_fractional_and_buffered_coordinates() {
 fn origin() -> Feature {
     {
         let mut input = Feature::default();
-        input.geom_type = Some("Point");
+        input.geometry_type = Some(GeometryType::Point);
         input = input.with_geometry(vec![vec![[4096., 4096.]]]);
         input
     }
@@ -299,7 +298,7 @@ fn distance_to_polygon_does_not_index_an_empty_interior_ring() {
 #[test]
 fn distance_from_polygon_to_empty_line_is_an_error() {
     let mut feature = Feature::default();
-    feature.geom_type = Some("Polygon");
+    feature.geometry_type = Some(GeometryType::Polygon);
     feature = feature.with_geometry(vec![vec![[0., 0.], [10., 0.], [10., 10.], [0., 0.]]]);
 
     let mut ctx = EvalCtx::default().with_feature(&feature);
@@ -322,7 +321,7 @@ fn distance_with_only_zero_area_rings_uses_the_property_fallback() {
     let expr = distance_to(json!({"type": "Point", "coordinates": [0, 0]}));
     let ring = vec![[0., 0.], [1., 0.], [2., 0.], [0., 0.]];
     let mut feature = Feature::default();
-    feature.geom_type = Some("Polygon");
+    feature.geometry_type = Some(GeometryType::Polygon);
     feature = feature.with_geometry(vec![ring.clone(), ring]);
 
     let mut ctx = EvalCtx::default().with_feature(&feature);
@@ -342,10 +341,10 @@ fn bound_state_does_not_leak_to_the_next_expression() {
     let runtime = compile_expression(&input, &spec, None).unwrap();
     let Value::Object(state) = Value::from_json(&json!({"n": 7})) else { unreachable!() };
     let mut ctx = EvalCtx::default();
-    ctx.globals.global_state = Some(state.clone());
+    ctx.globals.global_state = Some(state.clone().into());
     assert_eq!(bound.evaluate(&ctx).as_f64(), Some(42.));
     assert_eq!(runtime.evaluate(&ctx).as_f64(), Some(7.));
-    assert!(Arc::ptr_eq(ctx.globals.global_state.as_ref().unwrap(), &state));
+    assert!(std::ptr::eq(ctx.globals.global_state.as_ref().unwrap().values(), state.as_ref()));
 }
 
 #[test]
@@ -396,22 +395,13 @@ fn array_conversion_identifies_the_first_invalid_item() {
 }
 
 #[test]
-fn property_accessors_borrow_programs_and_distinguish_literals_from_constant_expressions() {
-    use ml_style_eval::{LegacyFunction, PropValue};
-    let spec = json!({"type":"number"});
-    let expr = Arc::new(compile_expression(&json!(["+", 1, 2]), &spec, None).unwrap());
-    let legacy = Arc::new(LegacyFunction::new(&json!({"stops":[[0,3],[10,5]]}), &spec).unwrap());
-    let computed = PropValue::from(expr.clone());
-    let stops = PropValue::from(legacy.clone());
-    let literal = PropValue::from(Value::Number(3.));
-
-    assert!(computed.is_constant() && computed.as_literal().is_none());
-    assert!(std::ptr::eq(computed.as_expression().unwrap(), expr.as_ref()));
-    assert!(std::ptr::eq(stops.as_legacy_function().unwrap(), legacy.as_ref()));
-    assert!(stops.as_expression().is_none() && stops.as_literal().is_none());
-    assert!(literal.as_expression().is_none() && literal.as_legacy_function().is_none());
-    assert_eq!(literal.as_literal().unwrap().as_f64(), Some(3.));
-    for p in [computed, stops, literal] {
-        assert_eq!(p.evaluate(&EvalCtx::at_zoom(0.)).as_f64(), Some(3.));
+fn mvt_geometry_codes_distinguish_unknown_and_missing() {
+    let expr = compile_expression(&json!(["geometry-type"]), &json!(null), None).unwrap();
+    assert!(expr.try_evaluate(&EvalCtx::new(&Feature::default())).unwrap().is_null());
+    for (code, name) in [(0, "Unknown"), (1, "Point"), (2, "LineString"), (3, "Polygon")] {
+        let kind = GeometryType::from_mvt(code).unwrap();
+        let feature = Feature::default().with_geometry_type(kind);
+        assert_eq!(expr.evaluate(&EvalCtx::new(&feature)).as_str(), Some(name));
     }
+    assert_eq!(GeometryType::from_mvt(4), None);
 }

@@ -14,60 +14,94 @@ use super::color::Color;
 use super::types::Type;
 use std::sync::Arc;
 
+/// Runtime result of evaluating a style expression.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Value {
+    /// Missing or explicitly null value.
     Null,
+    /// Boolean result.
     Bool(bool),
+    /// Double-precision number.
     Number(f64),
+    /// Shared UTF-8 text.
     String(Arc<str>),
+    /// Style color.
     Color(Color),
+    /// Text comparison settings.
     Collator(Arc<super::intl::Collator>),
+    /// Text and inline images with per-section styling.
     Formatted(Arc<Formatted>),
+    /// Insets in top, right, bottom, left order.
     Padding([f64; 4]),
+    /// Numeric property array.
     NumberArray(Arc<[f64]>),
+    /// Color property array.
     ColorArray(Arc<[Color]>),
     /// Pairs of anchor names and corresponding horizontal and vertical offsets.
     VariableAnchorOffsetCollection(Arc<[Value]>),
+    /// Image name and lookup result.
     ResolvedImage(Arc<ResolvedImage>),
+    /// Transition between projections.
     ProjectionDefinition(Arc<ProjectionDefinition>),
+    /// Array of expression values.
     Array(Arc<[Value]>),
+    /// String-keyed dictionary.
     Object(Arc<Object>),
 }
 
+/// Image reference resolved against the current evaluation inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedImage {
+    /// Requested image name.
     pub name: String,
+    /// Whether the image was registered at evaluation time.
     pub available: bool,
 }
 
+/// Blend between two named projections.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectionDefinition {
+    /// Initial projection name.
     pub from: String,
+    /// Target projection name.
     pub to: String,
+    /// Weight of the target projection.
     pub transition: f64,
 }
 
+/// One run of text or an inline image in a formatted label.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct FormattedSection {
+    /// Text for this run.
     pub text: String,
+    /// Image for an inline image section.
     pub image: Option<Arc<ResolvedImage>>,
+    /// Font size multiplier.
     pub scale: Option<f64>,
+    /// Font family list for this run.
     pub font_stack: Option<String>,
+    /// Override for the label color.
     pub text_color: Option<Color>,
+    /// Vertical alignment for this run.
     pub vertical_align: Option<String>,
 }
 
+/// Rich label produced by a format expression.
 #[derive(Debug, Clone)]
 pub struct Formatted {
+    /// Runs in display order.
     pub sections: Vec<FormattedSection>,
 }
 
 impl Formatted {
+    /// Create a single unstyled text section.
     pub fn from_string(text: String) -> Self {
         Self { sections: vec![FormattedSection { text, ..Default::default() }] }
     }
 
+    /// Whether every section has empty text and no named image.
     pub fn is_empty(&self) -> bool {
         self.sections
             .iter()
@@ -83,18 +117,22 @@ impl Value {
         Self::ResolvedImage(Arc::new(ResolvedImage { name, available }))
     }
 
+    /// Copy a string slice into a shared string value.
     pub fn str(s: &str) -> Value {
         Value::String(Arc::from(s))
     }
 
+    /// Read a number without coercion.
     pub fn as_f64(&self) -> Option<f64> {
         if let Value::Number(n) = self { Some(*n) } else { None }
     }
 
+    /// Borrow string contents without coercion.
     pub fn as_str(&self) -> Option<&str> {
         if let Value::String(s) = self { Some(s) } else { None }
     }
 
+    /// Whether the value is null.
     pub fn is_null(&self) -> bool {
         matches!(self, Value::Null)
     }

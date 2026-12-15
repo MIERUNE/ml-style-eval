@@ -6,6 +6,7 @@ mod mvt;
 #[path = "support/timing.rs"]
 mod timing;
 
+use ml_style_eval::GeometryType;
 use ml_style_eval::{
     EvalCtx, Expression, Feature, FilterBatch, LineProgram, Properties, Value,
     plan::FilterPlan,
@@ -27,7 +28,7 @@ fn features() -> Vec<Feature> {
             })) else {
                 unreachable!()
             };
-            Feature::new(Properties::Object(props)).with_geometry_type("LineString")
+            Feature::new(Properties::Object(props)).with_geometry_type(GeometryType::LineString)
         })
         .collect()
 }
@@ -132,7 +133,7 @@ fn compare_filters<'a>(
                 if mode == 1 {
                     for (range, batch) in batches {
                         out.extend(filters[next..range.start].iter().map(|f| predicate(f, &mut ctx)));
-                        let result = batch.evaluate(zoom, feature.geom_type.unwrap(), &feature.properties);
+                        let result = batch.evaluate(zoom, feature.geometry_type.unwrap(), &feature.properties);
                         for (slot, f) in batch.slots().zip(&filters[range.clone()]) {
                             let b = result.get(slot);
                             hits += usize::from(b.is_some());
@@ -242,7 +243,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         .into_iter()
         .map(|(name, programs)| {
             let mut inputs = contexts(name);
-            inputs.retain(|(_, f)| f.geom_type == Some("LineString"));
+            inputs.retain(|(_, f)| f.geometry_type == Some(GeometryType::LineString));
             (inputs, programs)
         })
         .collect();

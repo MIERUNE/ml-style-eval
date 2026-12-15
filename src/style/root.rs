@@ -132,6 +132,12 @@ impl Field {
     fn compile(&self, input: &J, state: &Arc<Object>, path: &str, report: Report<'_>) -> Option<PropValue> {
         use DiagnosticCode::*;
         let spec = self.spec;
+        if !crate::is_expression(input)
+            && let Err(error) = crate::parse::check_literal(input)
+        {
+            report(PropertyRange, format!("{path}{}", error.path), error.message);
+            return None;
+        }
         if spec.zoom && input.get("stops").is_some() {
             return self.zoom_function(input, path, report);
         }
@@ -144,7 +150,7 @@ impl Field {
                 Ok(e) => e,
                 Err(errors) => {
                     for e in errors {
-                        report(Compilation, format!("{path}{}", e.key), e.message);
+                        report(Compilation, format!("{path}{}", e.path), e.message);
                     }
                     return None;
                 }
@@ -158,10 +164,6 @@ impl Field {
                 _ => return Some(PropValue::from(expr)),
             }
         } else {
-            if crate::check_expression_depth(input).is_err() {
-                report(PropertyType, path.into(), "Invalid property value.".into());
-                return None;
-            }
             // A projection transition can itself be an object. Layer property
             // compilation would interpret that object as a legacy function.
             let Some(p) = crate::decode_property_value(input, spec.ty) else {
@@ -183,20 +185,27 @@ impl Field {
             None
         };
         let Some(stops) = input["stops"].as_array().filter(|s| !s.is_empty()) else { return invalid(report) };
-        if crate::check_expression_depth(input).is_err()
-            || input.get("property").is_some()
+        if input.get("property").is_some()
             || input.get("base").is_some_and(|n| n.as_f64().is_none_or(|b| b <= 0.))
             || input.get("type").is_some_and(|t| t != "interval" && (t != "exponential" || !self.spec.interpolated))
         {
             return invalid(report);
         }
-        let mut previous = f64::NEG_INFINITY;
+        let mut previous = None;
         for (i, stop) in stops.iter().enumerate() {
-            let Some(zoom) = stop[0].as_f64().filter(|z| *z > previous) else { return invalid(report) };
+            let Some(zoom) = stop[0].as_f64() else { return invalid(report) };
+            if super::validation::descending_stop(previous, zoom) {
+                report(
+                    DiagnosticCode::PropertyRange,
+                    format!("{path}.stops[{i}][0]"),
+                    "Zoom stops must be in ascending order.".into(),
+                );
+                return None;
+            }
             if stop.as_array().is_none_or(|pair| pair.len() != 2) {
                 return invalid(report);
             }
-            previous = zoom;
+            previous = Some(zoom);
             let at = format!("{path}.stops[{i}][1]");
             let Some(value) = crate::decode_property_value(&stop[1], self.spec.ty) else {
                 report(DiagnosticCode::PropertyType, at, format!("Invalid {}.", self.spec.ty));
@@ -204,7 +213,9 @@ impl Field {
             };
             self.checked_value(value, &at, report)?;
         }
-        crate::LegacyFunction::compile(input, self.spec).map(PropValue::from).or_else(|| invalid(report))
+        crate::LegacyFunction::compile(input, self.spec)
+            .map(|f| PropValue::from_legacy(f.into()))
+            .or_else(|| invalid(report))
     }
 
     fn checked_value(&self, value: Value, path: &str, report: Report<'_>) -> Option<PropValue> {

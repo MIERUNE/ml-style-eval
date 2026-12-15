@@ -1,5 +1,5 @@
 use ml_style_eval::{
-    EvalCtx, Feature, LegacyFunction, Properties, Value, compile_filter, compile_property_expression,
+    EvalCtx, Feature, GeometryType, Properties, Value, compile_filter, compile_property_expression,
     style::{DiagnosticCode, Severity, migrate},
 };
 use serde_json::{Value as J, json};
@@ -22,9 +22,10 @@ fn functions_keep_zoom_values_and_missing_property_defaults() {
     ] {
         let mut style =
             json!({"layers":[{"id":"child","ref":"base","paint":{"line-width":function}},{"id":"base","type":"line"}]});
+        let original = ml_style_eval::style::StyleCompiler::new(&style).compile();
         let report = migrate(&mut style);
         assert_eq!(report.converted_functions, 1, "{report:?}");
-        let old = LegacyFunction::new(&function, &spec).unwrap();
+        let old = original[0].paint("line-width");
         let new = compile_property_expression(&style["layers"][0]["paint"]["line-width"], &spec, None).unwrap();
         for props in [json!({}), json!({"k":"road"}), json!({"k":2}), json!({"k":true}), json!({"k":null})] {
             let f = feature(props);
@@ -58,7 +59,7 @@ fn filter_groups_preserve_missing_mistyped_and_metadata_inputs() {
         {
             let mut f = feature(props);
             for id in [None, Some(Value::Number(7.))] {
-                f.geom_type = Some(if id.is_some() { "Point" } else { "Polygon" });
+                f.geometry_type = Some(if id.is_some() { GeometryType::Point } else { GeometryType::Polygon });
                 f.id = id;
                 let ctx = EvalCtx::default().with_feature(&f);
                 assert_eq!(old.evaluate(&ctx).to_json(), new.try_evaluate(&ctx).unwrap().to_json(), "{style}");

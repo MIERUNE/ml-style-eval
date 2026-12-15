@@ -2,6 +2,7 @@
 //! Single and multi geometries expose the same sequence of components.
 
 use super::{P as Position, SimpleGeometry};
+use crate::GeometryType;
 use serde_json::Value as Json;
 use std::slice;
 
@@ -159,10 +160,11 @@ impl crate::Feature {
         };
         let path = |input: &Json| input.as_array()?.iter().map(project).collect::<Option<Vec<_>>>();
         let (kind, parts) = match components(geometry)? {
-            Components::Points(items) => {
-                ("Point", items.iter().map(|point| Some(vec![project(point)?])).collect::<Option<Vec<_>>>()?)
-            }
-            Components::Lines(items) => ("LineString", items.iter().map(path).collect::<Option<Vec<_>>>()?),
+            Components::Points(items) => (
+                GeometryType::Point,
+                items.iter().map(|point| Some(vec![project(point)?])).collect::<Option<Vec<_>>>()?,
+            ),
+            Components::Lines(items) => (GeometryType::LineString, items.iter().map(path).collect::<Option<Vec<_>>>()?),
             Components::Polygons(items) => {
                 let mut parts = Vec::new();
                 for polygon in items {
@@ -174,7 +176,7 @@ impl crate::Feature {
                         parts.push(path(ring)?);
                     }
                 }
-                ("Polygon", parts)
+                (GeometryType::Polygon, parts)
             }
         };
         if parts.is_empty() || parts.iter().any(Vec::is_empty) {

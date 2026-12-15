@@ -140,6 +140,7 @@ dependencies = [
  "prost",
  "serde_json",
  "unicode-normalization",
+ "zmij",
 ]
 
 [[package]]

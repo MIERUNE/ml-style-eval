@@ -7,10 +7,25 @@ use std::{borrow::Cow, sync::Arc};
 const INITIAL_NUMBER_BUCKETS: usize = 8;
 const MAX_NUMBER_BUCKETS: usize = 128;
 
+/// Zoom metadata for a compiled property. The stops describe the zoom axis,
+/// independently of any feature lookup performed at each stop.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ZoomCurve<'a> {
+    /// Classification by feature and zoom dependence.
+    pub kind: Kind,
+    /// Zoom thresholds, borrowed from expressions or extracted from legacy functions.
+    pub stops: Cow<'a, [f64]>,
+    /// GL JS interpolation metadata for blending values sampled at zoom stops.
+    /// Legacy composite functions report linear blending even when direct
+    /// evaluation between the stops uses an exponential base.
+    pub interpolation: Option<Interpolation>,
+}
+
 /// A compiled property. Use [`Self::evaluate`] for the effective value and
 /// [`Self::as_expression`] to inspect an expression without cloning it.
 ///
-/// Constants, expressions and legacy functions can be supplied via [`From`].
+/// Constants and expressions can be supplied via [`From`].
 #[derive(Debug, Clone)]
 pub struct PropValue(pub(crate) PropertyRepr);
 
@@ -40,19 +55,16 @@ impl From<Arc<Expression>> for PropValue {
     }
 }
 
-impl From<LegacyFunction> for PropValue {
-    fn from(function: LegacyFunction) -> Self {
-        Self::from(Arc::new(function))
-    }
-}
-
-impl From<Arc<LegacyFunction>> for PropValue {
-    fn from(function: Arc<LegacyFunction>) -> Self {
+impl PropValue {
+    pub(crate) fn from_legacy(function: Arc<LegacyFunction>) -> Self {
+        // Empty camera tables always evaluate to their fallback. Exposing one
+        // as a curve would leave size interpolation without a single endpoint.
+        if let Some(value) = function.empty_camera_default() {
+            return Self::from(value.clone());
+        }
         Self(PropertyRepr::Function(function))
     }
-}
 
-impl PropValue {
     /// Borrow a stored value, including a literal default. An expression can
     /// be [`constant`](Self::is_constant) without storing a literal.
     pub fn as_literal(&self) -> Option<&Value> {
@@ -71,7 +83,8 @@ impl PropValue {
     }
 
     /// Borrow a function written in legacy stop-table syntax, if present.
-    pub fn as_legacy_function(&self) -> Option<&LegacyFunction> {
+    #[cfg(test)]
+    pub(crate) fn as_legacy_function(&self) -> Option<&LegacyFunction> {
         match &self.0 {
             PropertyRepr::Function(function) => Some(function),
             _ => None,
@@ -118,8 +131,13 @@ impl PropValue {
 
     /// Describe the zoom dependency and thresholds of the outer camera curve.
     /// Expressions borrow the compiled stops. Legacy functions extract them from the stop table.
-    pub fn curve(&self) -> (Kind, Cow<'_, [f64]>, Option<Interpolation>) {
-        match &self.0 {
+    ///
+    /// For legacy composite functions, the curve describes linear blending of
+    /// stop samples for GL JS symbol sizing. [`Self::evaluate`] uses the declared
+    /// base directly. With base 2 and stops at zooms 0 and 2, the upper stop
+    /// has weight 1/2 at zoom 1 for rendering and 1/3 for direct evaluation.
+    pub fn curve(&self) -> ZoomCurve<'_> {
+        let (kind, stops, interpolation): (_, Cow<'_, [f64]>, _) = match &self.0 {
             PropertyRepr::Constant(_) => (Kind::Constant, Cow::Borrowed(&[]), None),
             PropertyRepr::Expr(e) => (e.kind(), Cow::Borrowed(e.zoom_stops()), e.interpolation()),
             PropertyRepr::Function(f) => {
@@ -131,9 +149,11 @@ impl PropValue {
                 let (stops, interp) = f.zoom_curve();
                 (kind, Cow::Owned(stops), interp)
             }
-        }
+        };
+        ZoomCurve { kind, stops, interpolation }
     }
 
+    /// Whether the property can be evaluated independently of the feature.
     pub fn is_feature_constant(&self) -> bool {
         match &self.0 {
             PropertyRepr::Constant(_) => true,

@@ -8,10 +8,15 @@ use crate::{
 };
 use std::sync::Arc;
 
+/// Curve mapping an input between two stops to a blending weight.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Interpolation {
+    /// Uniform change across the interval.
     Linear,
+    /// Exponential change with the supplied base, linear for base one.
     Exponential(f64),
+    /// Cubic Bézier control points in `[x1, y1, x2, y2]` order.
     CubicBezier([f64; 4]),
 }
 
@@ -25,6 +30,7 @@ impl Interpolation {
         Some(labels.windows(2).map(|pair| base.powf(pair[1] - pair[0]) - 1.0).collect())
     }
 
+    /// Compute the upper stop weight for an input between the given bounds.
     pub fn factor(&self, input: f64, lower: f64, upper: f64) -> f64 {
         match *self {
             Interpolation::Linear => exponential_interpolation(input, 1.0, lower, upper),

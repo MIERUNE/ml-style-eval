@@ -78,10 +78,10 @@ fn widths(width: &PreparedProperty<'_>, features: &[Feature], zoom: f64) -> Vec<
 
 ## Inspect evaluation inputs
 
-Use `PropValue::from` to wrap a `Value`, `Expression` or `LegacyFunction`.
-Wrapping an existing `Arc<Expression>` or `Arc<LegacyFunction>` shares its program.
-To inspect a property, use `as_literal()`, `as_expression()` or
-`as_legacy_function()`. Each returns a borrowed value when available.
+Use `PropValue::from` to wrap a `Value` or `Expression`. Passing an
+`Arc<Expression>` shares the compiled program. The accessors `as_literal()`
+and `as_expression()` borrow the underlying value when available. Both can
+return `None` for a legacy function. Use `evaluate()` for all three forms.
 Use `is_constant()` to check zoom and feature dependence even when the
 property is an expression. Use `PropertyMap::declared` to check how a
 property was written in the original JSON.
@@ -112,14 +112,17 @@ For `within` and `distance`, pass the source layer's extent and canonical tile I
 An extent of zero is invalid. The builder scales each point in place to an
 extent of 8192, preserving fractional values and coordinates outside the tile.
 Use `Feature::with_geometry` for coordinates already in those units.
+Use `GeometryType::from_mvt(code)` for a tile geometry code. Code zero maps to
+`GeometryType::Unknown`. An absent geometry type yields null. GeoJSON input
+maps multi-part geometries to the type of their parts.
 
 ```rust
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, compile_expression};
+use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, GeometryType, compile_expression};
 use serde_json::json;
 use std::num::NonZeroU32;
 
 let feature = Feature::default()
-    .with_geometry_type("Point")
+    .with_geometry_type(GeometryType::Point)
     .with_tile_geometry(vec![vec![[2048., 2048.]]], NonZeroU32::new(4096).unwrap(), CanonicalTileId { z: 0, x: 0, y: 0 });
 let ctx = EvalCtx::new(&feature);
 let distance = compile_expression(
@@ -393,7 +396,7 @@ Light, sky and projection properties accept zoom expressions, legacy zoom functi
 
 An omitted paint or layout property and an explicit `null` both evaluate to the property's default. Use `layer.paint_properties().declared(key)` or `layer.layout_properties().declared(key)` to distinguish omission (`None`) from explicit `null` (`Some(Declared::Null)`). The `is_set` method returns false for both and true for an explicit value, even when that value equals the default.
 
-`StyleCompiler::new` borrows the style JSON. `StyleCompiler::with_spec` also borrows the custom property reference. Keep those inputs alive while using the compiler. The compiled layers own their data and can outlive both inputs. Legacy `ref` layers read inherited fields directly from their immediate parent and keep their own paint declarations.
+`StyleCompiler::new` borrows the style JSON. Compiled layers own their data and can outlive the style. Legacy `ref` layers read inherited fields directly from their immediate parent and keep their own paint declarations.
 
 A single call to `StyleCompiler::compile` shares repeated filters and property expressions across layers. Property declarations must also match, since they control type checks, allowed inputs and fallback values. The temporary lookup table is dropped at the end of compilation. Keep the returned layers to reuse them across features and zoom levels.
 
@@ -426,7 +429,27 @@ assert_eq!(width.evaluate(&ctx.with_global_state(overrides)).as_f64(), Some(6.))
 
 Standalone compilers bind a snapshot with `Some(&state)` and read the context at evaluation time with `None`. Choose `GlobalState::from_declarations(&style["state"])` for style defaults or `GlobalState::from_values(&values)` for a flat map. The latter preserves object values, including any field named `default`. Use `layer.is_hidden(&ctx)` to check visibility with the same inputs as the layer properties. Use `FilterPlan` for dynamic filters because `FilterBatch` has no context input.
 
+### Zoom curves and legacy functions
+
+`PropValue::curve()` returns an `analysis::ZoomCurve`. For legacy composite functions, it reports linear interpolation between zoom stops to match how GL JS blends sampled symbol sizes. This applies regardless of how the function selects a value within each zoom table. Use `PropValue::evaluate()` for the property value at a particular zoom. It uses the function's declared `base`.
+
+`compile_property_expression` converts legacy functions to expressions first.
+For composite functions, `convert_function` uses linear zoom interpolation for
+interpolated properties and steps otherwise. As in GL JS, this can change the
+value when `base` differs from one. `style::migrate` skips composite functions.
+
+For example, suppose a feature has size 1 at zoom 0 and size 10 at zoom 2. With `base: 2`, the two calculations at zoom 1 give different results.
+
+| Calculation | Weight of the upper stop | Size |
+|---|---:|---:|
+| Linear blending with `curve().interpolation` | 1/2 | 5.5 |
+| Direct evaluation with `evaluate()` | 1/3 | 4 |
+
+Lenient loading represents an empty camera function by its constant fallback.
+
 ## Validate a style document
+
+Validation checks legacy function stops, output types and property limits. GeoJSON source filters use expression syntax such as `["==", ["get", "class"], "road"]`. Diagnostics include the source ID and expression path. The compiler checks `clusterProperties` only when clustering is enabled. Neither the reducer at index `[0]` nor the mapper at index `[1]` may read `zoom` or `feature-state`. Lenient loading skips invalid filters and retains successfully compiled cluster properties.
 
 Use `Document::parse(style)` to reject styles with validation errors. A successful result accepts warnings. Use `Document::parse_with_diagnostics(style)` to inspect warnings or recover a document with fallback values. Both reuse the compiled layers and root properties.
 
@@ -486,8 +509,9 @@ The export pass folds numeric and boolean paint expressions that compile to fini
 
 ## Compatibility and limits
 
-- The built-in property table covers every layer kind in the [bundled v8 reference](../reference/v8.json), including `fill-extrusion`. `StyleCompiler::with_spec` accepts other layout and paint tables within the supported expression and type system.
-- Document compilation is permissive. Unknown properties are skipped, invalid filters can become absent, and invalid property expressions can fall back to defaults. Use the individual compilation functions for diagnostics. A compiled document cannot round-trip the input or certify a style as valid.
+- The built-in property table covers every layer kind in the [bundled v8 reference](../reference/v8.json), including `fill-extrusion`.
+- `Document::parse` rejects validation errors and accepts warnings. `Document::parse_with_diagnostics` returns a document and the findings. `Document::parse_lenient` skips validation. In both fallback modes, an invalid filter can leave a layer unfiltered and an invalid property expression can use its default. Validation covers a subset of v8 and does not fetch resources or inspect tile schemas.
+- GeoJSON source filters require expression syntax. For example, use `["==", ["get", "class"], "road"]` instead of the legacy layer filter `["==", "class", "road"]`. A background layer ignores string source references but still checks their types.
 - Compiled expressions and filter plans can be shared across threads. Each worker needs its own evaluation context and output buffer. Callers supply feature geometry, tile coordinates and resources when an expression requires them.
 - String comparison approximates search collation, with specific rules for German umlauts and Swedish letter order. Results can differ from the full locale data used by `Intl.Collator`.
 

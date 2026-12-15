@@ -161,7 +161,7 @@ proptest! {
         prop_assert!(result.is_err(), "accepted duplicate stop at {}", bad);
         let errors = result.err().unwrap();
         prop_assert_eq!(errors.len(), 1);
-        prop_assert_eq!(&errors[0].key, &format!("{}[{bad}]", "[1]".repeat(depth)));
+        prop_assert_eq!(&errors[0].path, &format!("{}[{bad}]", "[1]".repeat(depth)));
     }
 
     #[test]

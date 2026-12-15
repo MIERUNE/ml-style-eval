@@ -1,3 +1,4 @@
+use ml_style_eval::GeometryType;
 use ml_style_eval::{
     EvalCtx, Feature, LineProgram, Properties, Value,
     plan::FilterPlan,
@@ -19,7 +20,7 @@ fn prepared_properties_and_filters_agree_with_fixed_zoom_batches() {
     let layer = &doc.layers()[0];
     let features = [json!({"class":"primary","width":7}), json!({"class":"path","width":4}), json!({})].map(|props| {
         let Value::Object(properties) = Value::from_json(&props) else { unreachable!() };
-        Feature::new(Properties::Object(properties)).with_geometry_type("LineString")
+        Feature::new(Properties::Object(properties)).with_geometry_type(GeometryType::LineString)
     });
     let filters = doc.layers().iter().map(|l| l.filter().cloned().unwrap()).collect::<Vec<_>>();
     for zoom in [11.5, 12., 14.25, 16.] {

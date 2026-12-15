@@ -205,3 +205,20 @@ fn root_zoom_functions_reject_invalid_stops_and_feature_inputs() {
         assert!(Document::parse(style).is_err(), "{intensity}");
     }
 }
+
+#[test]
+fn legacy_zoom_stops_follow_the_same_ordering_at_root_and_layer_level() {
+    for (stops, valid) in [
+        (json!([[0, 0.1], [0, 0.9], [5, 1]]), true),
+        (json!([[0, 1], [5, 0.5], [5, 0.75], [10, 1]]), true),
+        (json!([[1, 1], [0, 0]]), false),
+        (json!([]), false),
+    ] {
+        let root = json!({"version":8,"sources":{},"layers":[],"light":{"intensity":{"stops":stops}}});
+        let layer = json!({"version":8,"sources":{},"layers":[{"id":"bg","type":"background",
+            "paint":{"background-opacity":{"stops":stops}}}]});
+        for style in [root, layer] {
+            assert_eq!(Document::parse(style.clone()).is_ok(), valid, "{style}");
+        }
+    }
+}

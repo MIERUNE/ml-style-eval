@@ -12,8 +12,7 @@ const MAX_VALUES: usize = 2048;
 
 #[cfg(any(test, feature = "internal-testing"))]
 thread_local! {
-    // Captured by each program when it is built, so programs built with different
-    // strategies can run side by side.
+    /// Tile input strategy captured when a program is built. Existing programs keep their strategy.
     pub static STRATEGY: std::cell::Cell<u8> = const { std::cell::Cell::new(3) };
 }
 
@@ -228,7 +227,7 @@ mod tests {
     fn feature(table: &Arc<TagTable>, start: u32, end: u32) -> Feature {
         Feature {
             properties: Properties::Tags(Arc::clone(table), start, end),
-            geom_type: Some("LineString"),
+            geometry_type: Some(crate::GeometryType::LineString),
             ..Default::default()
         }
     }
@@ -439,7 +438,7 @@ mod tests {
         assert_eq!(eval(&e, &feature(&single, 0, 8), 2.), 21.);
         assert_eq!(binding.current.lock().unwrap().table.as_ptr(), Arc::as_ptr(&shared));
         let mut point = feature(&shared, 4, 8);
-        point.geom_type = Some("Point");
+        point.geometry_type = Some(crate::GeometryType::Point);
         assert_eq!(eval(&e, &point, 3.), 27.);
         assert_eq!(eval(&e, &feature(&shared, 2, 4), 4.), 14.);
     }

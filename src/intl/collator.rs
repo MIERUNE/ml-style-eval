@@ -7,8 +7,11 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 /// weights for German umlauts and the Swedish alphabet.
 #[derive(Debug, Clone)]
 pub struct Collator {
+    /// Whether letter case affects comparison.
     pub case_sensitive: bool,
+    /// Whether accents affect comparison.
     pub diacritic_sensitive: bool,
+    /// Requested locale for language-specific comparisons.
     pub locale: Option<String>,
 }
 

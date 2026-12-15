@@ -20,19 +20,29 @@ use crate::{Expr, Node};
 pub struct Dependencies(u16);
 
 impl Dependencies {
+    /// Feature property values.
     pub const FEATURE_PROPERTIES: Self = Self(1 << 0);
+    /// Feature identifier.
     pub const FEATURE_ID: Self = Self(1 << 1);
+    /// State associated with the current feature.
     pub const FEATURE_STATE: Self = Self(1 << 2);
+    /// Geometry kind without coordinate access.
     pub const GEOMETRY_TYPE: Self = Self(1 << 3);
     /// Feature coordinates and the canonical tile ID for spatial predicates.
     pub const GEOMETRY: Self = Self(1 << 4);
+    /// Evaluation zoom.
     pub const ZOOM: Self = Self(1 << 5);
     /// Global state supplied through the evaluation context.
     pub const GLOBAL_STATE: Self = Self(1 << 6);
+    /// Fractional position along a line.
     pub const LINE_PROGRESS: Self = Self(1 << 7);
+    /// Density at the current heatmap sample.
     pub const HEATMAP_DENSITY: Self = Self(1 << 8);
+    /// Elevation at the current sample.
     pub const ELEVATION: Self = Self(1 << 9);
+    /// Running value of a cluster reduction.
     pub const ACCUMULATED: Self = Self(1 << 10);
+    /// Image availability in the current sprite set.
     pub const AVAILABLE_IMAGES: Self = Self(1 << 11);
     /// Host script support. The current evaluator assumes all scripts are supported.
     pub const SUPPORTED_SCRIPT: Self = Self(1 << 12);
@@ -41,6 +51,7 @@ impl Dependencies {
     /// Camera bearing in degrees.
     pub const BEARING: Self = Self(1 << 14);
 
+    /// Whether evaluation requires no external inputs.
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
@@ -93,18 +104,18 @@ impl Dependencies {
         }
     }
 
-    pub(crate) fn collect(root: &Expr, bound: bool) -> Self {
+    pub(crate) fn collect(root: &Expr) -> Self {
         fn visit(e: &Expr) -> Dependencies {
             let mut inputs = Dependencies::direct(e);
             // each_child visits bindings at the let, skipping references through var.
             e.each_child(|child| inputs = inputs | visit(child));
             inputs
         }
-        let mut inputs = visit(root);
-        if bound {
-            inputs.0 &= !Self::GLOBAL_STATE.0;
-        }
-        inputs
+        visit(root)
+    }
+
+    pub(crate) fn without_global_state(self) -> Self {
+        Self(self.0 & !Self::GLOBAL_STATE.0)
     }
 }
 
