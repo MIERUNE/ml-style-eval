@@ -243,6 +243,8 @@ impl Feature {
         self
     }
 
+    /// Set the type used by `geometry-type` expressions and legacy `$type` filters.
+    /// This leaves the coordinates unchanged. Supply them separately with [Self::with_geometry].
     pub fn with_geometry_type(mut self, geometry_type: GeometryType) -> Self {
         self.geometry_type = Some(geometry_type);
         self
