@@ -1,10 +1,11 @@
 //! Properties evaluated once per camera position, without a feature.
 use super::{DiagnosticCode, Light, Projection, PropertyName, Sky, Terrain};
-use crate::{Dependencies, Globals, Node, PropValue, Spec, Value};
+use crate::Object;
+use crate::{Dependencies, Node, PropValue, Spec, Value};
 use serde_json::Value as J;
 use std::{marker::PhantomData, sync::Arc};
 
-pub struct Field {
+pub(crate) struct Field {
     pub(crate) name: &'static str,
     pub(crate) spec: &'static Spec<'static>,
     pub(crate) required: bool,
@@ -14,12 +15,18 @@ pub struct Field {
 }
 
 // Only generated section keys can provide the reference metadata.
-pub trait Section {
+pub(crate) trait Section {
     const NAME: &'static str;
     const FIELDS: &'static [Field];
+    fn slot(self) -> usize;
 }
 
 /// A key from one root section of the bundled style reference.
+///
+/// ```compile_fail
+/// fn fields<K: ml_style_eval::style::RootKey>() { let _ = K::FIELDS; }
+/// ```
+#[expect(private_bounds, reason = "Only generated keys may access section metadata")]
 pub trait RootKey: Section + Copy + Eq + std::fmt::Debug + for<'a> PropertyName<'a, Self> {
     /// JSON spelling of the property.
     fn name(self) -> &'static str {
@@ -28,9 +35,6 @@ pub trait RootKey: Section + Copy + Eq + std::fmt::Debug + for<'a> PropertyName<
 
     /// Look up a key by its JSON spelling.
     fn from_name(name: &str) -> Option<Self>;
-
-    #[doc(hidden)]
-    fn slot(self) -> usize;
 }
 
 /// Properties of a declared light, sky, terrain or projection section.
@@ -58,12 +62,12 @@ pub(super) struct Sections {
     pub projection: Option<RootProperties<Projection>>,
 }
 
-pub(super) fn sections(style: &J, report: Report<'_>) -> Sections {
+pub(super) fn sections(style: &J, state: &Arc<Object>, report: Report<'_>) -> Sections {
     Sections {
-        light: RootProperties::compile(style, report),
-        sky: RootProperties::compile(style, report),
-        terrain: RootProperties::compile(style, report),
-        projection: RootProperties::compile(style, report),
+        light: RootProperties::compile(style, state, report),
+        sky: RootProperties::compile(style, state, report),
+        terrain: RootProperties::compile(style, state, report),
+        projection: RootProperties::compile(style, state, report),
     }
 }
 
@@ -79,10 +83,10 @@ impl<K: RootKey> RootProperties<K> {
 
     /// Evaluate at a fractional zoom. An unknown or missing required property returns None.
     pub fn evaluate<'a>(&self, name: impl PropertyName<'a, K>, zoom: f64) -> Option<Value> {
-        Some(self.get(name)?.eval_globals(Globals { zoom, ..Default::default() }))
+        Some(self.get(name)?.evaluate(&crate::EvalCtx::at_zoom(zoom)))
     }
 
-    fn compile(style: &J, report: Report<'_>) -> Option<Self> {
+    fn compile(style: &J, state: &Arc<Object>, report: Report<'_>) -> Option<Self> {
         let (name, fields) = (K::NAME, K::FIELDS);
         let value = style.get(name)?;
         let Some(input) = value.as_object() else {
@@ -103,7 +107,7 @@ impl<K: RootKey> RootProperties<K> {
         let mut values = Vec::with_capacity(fields.len());
         for field in fields {
             let property = match input.get(field.name) {
-                Some(v) => field.compile(v, &format!("{name}.{}", field.name), report),
+                Some(v) => field.compile(v, state, &format!("{name}.{}", field.name), report),
                 None => {
                     if field.required {
                         report(
@@ -116,9 +120,8 @@ impl<K: RootKey> RootProperties<K> {
                 }
             };
             values.push(
-                property.or_else(|| {
-                    field.spec.default_json().map(|_| PropValue::Constant(crate::spec_default(field.spec)))
-                }),
+                property
+                    .or_else(|| field.spec.default_json().map(|_| PropValue::from(crate::spec_default(field.spec)))),
             );
         }
         Some(Self { values: values.into_boxed_slice(), key: PhantomData })
@@ -126,15 +129,18 @@ impl<K: RootKey> RootProperties<K> {
 }
 
 impl Field {
-    fn compile(&self, input: &J, path: &str, report: Report<'_>) -> Option<PropValue> {
+    fn compile(&self, input: &J, state: &Arc<Object>, path: &str, report: Report<'_>) -> Option<PropValue> {
         use DiagnosticCode::*;
         let spec = self.spec;
+        if spec.zoom && input.get("stops").is_some() {
+            return self.zoom_function(input, path, report);
+        }
         let value = if crate::is_expression(input) {
             if !spec.zoom {
                 report(PropertyType, path.into(), "Expected a literal value.".into());
                 return None;
             }
-            let expr = match crate::compile_expression(input, spec, None, true) {
+            let expr = match crate::compile_with_spec(input, spec, Some(state.clone()), true) {
                 Ok(e) => e,
                 Err(errors) => {
                     for e in errors {
@@ -149,7 +155,7 @@ impl Field {
             }
             match &expr.expr.node {
                 Node::Literal(v) => v.clone(),
-                _ => return Some(PropValue::Expr(Arc::new(expr))),
+                _ => return Some(PropValue::from(expr)),
             }
         } else {
             if crate::check_expression_depth(input).is_err() {
@@ -164,6 +170,46 @@ impl Field {
             };
             p
         };
+        self.checked_value(value, path, report)
+    }
+
+    fn zoom_function(&self, input: &J, path: &str, report: Report<'_>) -> Option<PropValue> {
+        let invalid = |report: Report<'_>| {
+            report(
+                DiagnosticCode::PropertyType,
+                path.into(),
+                "Expected a zoom function with ordered numeric stops.".into(),
+            );
+            None
+        };
+        let Some(stops) = input["stops"].as_array().filter(|s| !s.is_empty()) else { return invalid(report) };
+        if crate::check_expression_depth(input).is_err()
+            || input.get("property").is_some()
+            || input.get("base").is_some_and(|n| n.as_f64().is_none_or(|b| b <= 0.))
+            || input.get("type").is_some_and(|t| t != "interval" && (t != "exponential" || !self.spec.interpolated))
+        {
+            return invalid(report);
+        }
+        let mut previous = f64::NEG_INFINITY;
+        for (i, stop) in stops.iter().enumerate() {
+            let Some(zoom) = stop[0].as_f64().filter(|z| *z > previous) else { return invalid(report) };
+            if stop.as_array().is_none_or(|pair| pair.len() != 2) {
+                return invalid(report);
+            }
+            previous = zoom;
+            let at = format!("{path}.stops[{i}][1]");
+            let Some(value) = crate::decode_property_value(&stop[1], self.spec.ty) else {
+                report(DiagnosticCode::PropertyType, at, format!("Invalid {}.", self.spec.ty));
+                return None;
+            };
+            self.checked_value(value, &at, report)?;
+        }
+        crate::LegacyFunction::compile(input, self.spec).map(PropValue::from).or_else(|| invalid(report))
+    }
+
+    fn checked_value(&self, value: Value, path: &str, report: Report<'_>) -> Option<PropValue> {
+        use DiagnosticCode::{PropertyRange, PropertyType};
+        let spec = self.spec;
         let valid = match (spec.ty, &value) {
             ("number", Value::Number(n)) => {
                 if !n.is_finite() || self.min.is_some_and(|min| *n < min) || self.max.is_some_and(|max| *n > max) {
@@ -184,11 +230,11 @@ impl Field {
             report(PropertyType, path.into(), format!("Expected a valid {}.", spec.ty));
             return None;
         }
-        Some(PropValue::Constant(value))
+        Some(PropValue::from(value))
     }
 }
 
-fn check_transition(value: &J, path: &str, report: Report<'_>) {
+pub(super) fn check_transition(value: &J, path: &str, report: Report<'_>) {
     let Some(fields) = value.as_object() else {
         report(DiagnosticCode::Structure, path.into(), "Expected a transition object.".into());
         return;

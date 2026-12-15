@@ -1,5 +1,5 @@
 //! The native and wasm32 runners use the same expressions, features and timing loop.
-use ml_style_eval::{EvalCtx, Expression, Feature, Globals, Properties, TagTable, Value, create_expression};
+use ml_style_eval::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::{hint::black_box, sync::Arc};
 
@@ -134,12 +134,12 @@ fn features(tags: bool) -> Vec<Feature> {
                 // A new dictionary for every feature, so each evaluation binds the program's
                 // strings again.
                 let (keys, values) = o.iter().map(|(k, v)| (k.clone(), v.clone())).unzip();
-                let table = Arc::new(TagTable { keys, values, tags: vec![0, 0, 1, 1] });
+                let table = Arc::new(TagTable::new(keys, values, vec![0, 0, 1, 1]));
                 Properties::Tags(table, 0, 4)
             } else {
                 Properties::Object(o)
             };
-            Feature { properties, ..Default::default() }
+            Feature::new(properties)
         })
         .collect()
 }
@@ -164,14 +164,9 @@ fn shared_features() -> Vec<Feature> {
             tags.extend([key, value]);
         }
     }
-    let table = Arc::new(TagTable { keys: keys.into_iter().map(Into::into).collect(), values, tags });
+    let table = Arc::new(TagTable::new(keys.into_iter().map(Into::into).collect(), values, tags));
     let stride = 2 * keys.len() as u32;
-    (0..4096)
-        .map(|i| Feature {
-            properties: Properties::Tags(table.clone(), i * stride, (i + 1) * stride),
-            ..Default::default()
-        })
-        .collect()
+    (0..4096).map(|i| Feature::new(Properties::Tags(table.clone(), i * stride, (i + 1) * stride))).collect()
 }
 
 fn string_match() -> (Json, Vec<Feature>) {
@@ -181,14 +176,12 @@ fn string_match() -> (Json, Vec<Feature>) {
         args.extend([json!(name), json!(i)]);
     }
     args.push(json!(-1));
-    let table = Arc::new(TagTable {
-        keys: vec!["class".into()],
-        values: names.iter().map(|s| Value::str(s)).collect(),
-        tags: (0..384).flat_map(|i| [0, i % 24]).collect(),
-    });
-    let data = (0..384)
-        .map(|i| Feature { properties: Properties::Tags(table.clone(), 2 * i, 2 * i + 2), ..Default::default() })
-        .collect();
+    let table = Arc::new(TagTable::new(
+        vec!["class".into()],
+        names.iter().map(|s| Value::str(s)).collect(),
+        (0..384).flat_map(|i| [0, i % 24]).collect(),
+    ));
+    let data = (0..384).map(|i| Feature::new(Properties::Tags(table.clone(), 2 * i, 2 * i + 2))).collect();
     (Json::Array(args), data)
 }
 
@@ -227,17 +220,13 @@ impl Backend {
 }
 
 fn context(data: &[Feature], i: usize) -> EvalCtx<'_> {
-    EvalCtx {
-        feature: Some(&data[i % data.len()]),
-        globals: Globals { zoom: 8. + (i % 645) as f64 / 80., ..Default::default() },
-        ..Default::default()
-    }
+    EvalCtx::at_zoom(8. + (i % 645) as f64 / 80.).with_feature(&data[i % data.len()])
 }
 
 fn check(e: &Expression, data: &[Feature], dictionary: bool) {
     for i in 0..data.len() {
-        let mut ctx = context(data, i);
-        let actual = e.evaluate_without_error_handling(&mut ctx).unwrap();
+        let ctx = context(data, i);
+        let actual = e.try_evaluate(&ctx).unwrap();
         if dictionary {
             assert_eq!(actual.as_f64(), Some((i % 24) as f64));
         }
@@ -274,13 +263,14 @@ fn measure(input: &str, name: &str, ty: &str, expr: &Json, data: &[Feature], dic
             let i = (j + round) % modes.len();
             modes[i].select();
             let start = now();
-            let e = create_expression(expr, &spec, state).unwrap();
+            let bound = state.map(ml_style_eval::GlobalState::from_values).transpose().unwrap();
+            let e = compile_expression(expr, &spec, bound.as_ref()).unwrap();
             let init = now() - start;
             #[cfg(feature = "internal-testing")]
             ml_style_eval::internal_testing::counts();
             let start = now();
             for k in 0..CALLS {
-                black_box(e.evaluate(black_box(&mut context(data, k))));
+                black_box(e.evaluate(black_box(&context(data, k))));
             }
             let elapsed = now() - start;
             #[cfg(feature = "internal-testing")]

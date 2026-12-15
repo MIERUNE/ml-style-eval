@@ -1,7 +1,7 @@
 #[path = "../benches/support/mvt.rs"]
 mod mvt;
 
-use ml_style_eval::{EvalCtx, Feature, Properties, TagTable, Value, create_expression};
+use ml_style_eval::{EvalCtx, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -25,31 +25,31 @@ fn mvt_benchmark_keeps_ids_types_and_per_feature_tag_ranges() {
         panic!("lost tag ranges")
     };
     assert!(Arc::ptr_eq(a, b));
-    assert!(a.values[0].strict_eq(&Value::str("v")));
+    assert!(a.values()[0].strict_eq(&Value::str("v")));
 }
 
 #[test]
 fn invalid_tag_ranges_behave_like_empty_properties() {
-    let table = Arc::new(TagTable { keys: vec!["k".into()], values: vec![Value::Number(7.)], tags: vec![0, 0] });
-    let expr = create_expression(&json!(["number", ["get", "k"], 42]), &json!({"type":"number"}), None).unwrap();
+    let table = Arc::new(TagTable::new(vec!["k".into()], vec![Value::Number(7.)], vec![0, 0]));
+    let expr = compile_expression(&json!(["number", ["get", "k"], 42]), &json!({"type":"number"}), None).unwrap();
     for (start, end) in [(2, 1), (0, 3), (3, 3), (0, u32::MAX), (2, 2)] {
         let properties = Properties::Tags(table.clone(), start, end);
         assert!(properties.get("k").is_none());
         assert!(!properties.contains_key("k"));
         assert!(properties.to_object().is_empty());
-        let feature = Feature { properties, ..Default::default() };
-        let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
-        assert_eq!(expr.evaluate_without_error_handling(&mut ctx).unwrap().as_f64(), Some(42.));
+        let feature = Feature::new(properties);
+        let ctx = EvalCtx::default().with_feature(&feature);
+        assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(42.));
     }
 }
 
 #[test]
 fn tag_lookup_and_object_use_the_last_complete_valid_pair() {
-    let table = Arc::new(TagTable {
-        keys: vec!["k".into(), "k".into()],
-        values: vec![Value::Number(1.), Value::Number(2.)],
-        tags: vec![0, 0, 1, 1, 0, 9, 8, 0, 0],
-    });
+    let table = Arc::new(TagTable::new(
+        vec!["k".into(), "k".into()],
+        vec![Value::Number(1.), Value::Number(2.)],
+        vec![0, 0, 1, 1, 0, 9, 8, 0, 0],
+    ));
     let properties = Properties::Tags(table, 0, 9);
     assert_eq!(properties.get("k").and_then(Value::as_f64), Some(2.));
     let object = properties.to_object();

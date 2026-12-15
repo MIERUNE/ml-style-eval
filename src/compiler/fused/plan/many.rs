@@ -125,8 +125,9 @@ fn memoize<'a, K: Copy + Eq + std::hash::Hash>(
 }
 
 impl FilterPlan {
-    /// Evaluate every filter for each feature using the globals, state, tile
-    /// and available images from `ctx`. The feature in `ctx` is ignored.
+    /// Evaluate every filter for each feature using the globals, tile and images from `ctx`.
+    /// The feature and its state in `ctx` are ignored. For per-feature state, use
+    /// [`Self::scan`] with [`EvalCtx::set_feature_with_state`].
     /// Results are in feature order, with one row in filter order per feature.
     /// Returns the number of rows copied from an identical input in this call.
     ///
@@ -135,15 +136,13 @@ impl FilterPlan {
     /// use the same evaluation path as [`Self::evaluate`].
     ///
     /// ```
-    /// use ml_style_eval::{EvalCtx, Feature, FilterPlan, compile_filter};
+    /// use ml_style_eval::{EvalCtx, Feature, plan::FilterPlan, compile_filter};
     /// use serde_json::json;
     /// use std::sync::Arc;
     ///
     /// let points = compile_filter(&json!(["==", ["geometry-type"], "Point"]), None).unwrap();
     /// let plan = FilterPlan::compile(&[Arc::new(points)], 0.);
-    /// let features = ["Point", "LineString"].map(|ty| Feature {
-    ///     geom_type: Some(ty), ..Default::default()
-    /// });
+    /// let features = ["Point", "LineString"].map(|ty| Feature::default().with_geometry_type(ty));
     /// let mut rows = [false; 2];
     /// plan.evaluate_many(&EvalCtx::default(), &features, &mut rows);
     /// assert_eq!(rows, [true, false]);
@@ -160,8 +159,8 @@ impl FilterPlan {
         let mut current = EvalCtx { globals: ctx.globals.clone(), feature: None, ..*ctx };
         let mut scan = self.scan();
         let mut evaluate = |scan: &mut super::FilterScan, f, row: &mut [bool]| {
-            current.feature = Some(f);
-            scan.evaluate(&mut current, row);
+            current.set_feature(f);
+            scan.evaluate(&current, row);
         };
         let mut copied = 0;
         let mut offset = 0;
@@ -230,11 +229,11 @@ impl FilterPlan {
                                     let value = if index == 0 { &crate::Value::Null } else { &table.values[index - 1] };
                                     super::Key::new(value).and_then(|k| groups.get(&k))
                                 });
-                                local.feature = Some(f);
+                                local.set_feature(f);
                                 row.fill(false);
-                                self.common.run(&self.filters, &mut local, f, row, Some(&mut scan.cache));
+                                self.common.run(&self.filters, &local, f, row, Some(&mut scan.cache));
                                 if let Some(g) = group {
-                                    g.run(&self.filters, &mut local, f, row, Some(&mut scan.cache));
+                                    g.run(&self.filters, &local, f, row, Some(&mut scan.cache));
                                 }
                             },
                             |f, tags| {

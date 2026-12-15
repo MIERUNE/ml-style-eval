@@ -10,6 +10,14 @@ use std::{collections::BTreeSet, sync::LazyLock};
 static RULES: LazyLock<J> =
     LazyLock::new(|| serde_json::from_str(include_str!("rules.json")).expect("generated rules"));
 
+fn known_source(kind: &str) -> bool {
+    matches!(kind, "vector" | "raster" | "raster-dem" | "geojson" | "image" | "video")
+}
+
+pub(super) fn paint_transition(ty: &str, name: &str) -> bool {
+    name.strip_suffix("-transition").is_some_and(|base| RULES[format!("paint_{ty}")][base]["transition"] == true)
+}
+
 fn violated_limit(rule: &J, n: f64) -> Option<(&'static str, f64)> {
     if let Some(min) = rule["minimum"].as_f64().filter(|min| n < *min) {
         return Some(("minimum", min));
@@ -54,6 +62,7 @@ pub enum DiagnosticCode {
 
 /// One finding in the original style JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Diagnostic {
     pub severity: Severity,
     pub code: DiagnosticCode,
@@ -83,7 +92,7 @@ pub fn validate(style: &J) -> Vec<Diagnostic> {
 }
 
 /// Run validation and add warnings about unused sources
-/// and constant or impossible filters. Assumes equal display and filter zoom.
+/// and constant or impossible filters. Checks filter feasibility across all zooms.
 pub fn lint(style: &J) -> Vec<Diagnostic> {
     check(style, true).1
 }
@@ -106,6 +115,10 @@ impl Report {
             self.error(SourceType, format!("{path}.type"), "Expected a source type.");
             return;
         };
+        // Host-defined sources have their own schema and layer compatibility rules.
+        if !known_source(ty) {
+            return;
+        }
         document::fields(self, source, &format!("source_{}", ty.replace('-', "_")), &path);
         if matches!(ty, "vector" | "raster" | "raster-dem" | "geojson") {
             for field in ["minzoom", "maxzoom"] {
@@ -154,7 +167,7 @@ impl Report {
                     self.error(Structure, format!("{path}.coordinates"), "Expected four coordinate pairs.");
                 }
             }
-            _ => self.error(SourceType, format!("{path}.type"), format!("Unknown source type {ty:?}.")),
+            _ => {}
         }
     }
 
@@ -165,6 +178,11 @@ impl Report {
         };
         let rules = &RULES[format!("{section}_{}", context.ty)];
         for (key, v) in map {
+            if section == "paint" && paint_transition(context.ty, key) {
+                let path = format!("{}.paint[{key:?}]", context.path);
+                super::root::check_transition(v, &path, &mut |code, path, message| self.error(code, path, message));
+                continue;
+            }
             if v.is_null() {
                 continue;
             }
@@ -254,14 +272,16 @@ pub(super) fn check_with_cache<'a>(
     let mut out = Report::default();
     let compiler = StyleCompiler::new(style);
     let mut unused = check_sources(style, lint, &mut out);
-    let sections = super::root::sections(style, &mut |code, path, message| out.error(code, path, message));
+    let sections = super::root::sections(style, compiler.global_state(), &mut |code, path, message| {
+        out.error(code, path, message)
+    });
     let (layers, issues) = compiler.compile_cached(reuse);
     let compiled = CompiledStyle { sections, layers, global_state: compiler.global_state().clone() };
     if let Some(id) = style["terrain"]["source"].as_str() {
         unused.remove(id);
         if style["sources"].get(id).is_none() {
             out.error(UnknownSource, "terrain.source", format!("Unknown source {id:?}."));
-        } else if style["sources"][id]["type"] != "raster-dem" {
+        } else if style["sources"][id]["type"].as_str().is_some_and(|t| known_source(t) && t != "raster-dem") {
             out.error(SourceType, "terrain.source", "Expected a raster-dem source.");
         }
     }
@@ -333,7 +353,7 @@ pub(super) fn check_with_cache<'a>(
             let source = &style["sources"][id];
             if source.is_null() {
                 out.error(UnknownSource, format!("{path}.source"), format!("Source {id:?} is not declared."));
-            } else if let Some(kind) = source["type"].as_str() {
+            } else if let Some(kind) = source["type"].as_str().filter(|t| known_source(t)) {
                 let allowed = match ty {
                     "raster" => matches!(kind, "raster" | "video" | "image"),
                     "hillshade" | "color-relief" => kind == "raster-dem",
@@ -406,11 +426,10 @@ fn check_filter(out: &mut Report, layer: &Layer, path: &str) {
     let Some(filter) = &layer.filter else { return };
     if matches!(filter.expr.node, Node::Literal(Value::Bool(true))) {
         out.warn(RedundantFilter, format!("{path}.filter"), "This filter always passes.");
-    } else if layer.minzoom < layer.maxzoom && filter.filter_constraints(layer.minzoom..layer.maxzoom).is_impossible() {
-        out.warn(
-            ImpossibleFilter,
-            format!("{path}.filter"),
-            "No feature can pass this filter in the layer zoom range.",
-        );
+    } else if layer.minzoom < layer.maxzoom
+        // An overzoomed layer may filter at a lower tile zoom.
+        && filter.filter_constraints(f64::NEG_INFINITY..f64::INFINITY).is_impossible()
+    {
+        out.warn(ImpossibleFilter, format!("{path}.filter"), "No feature can pass this filter at any zoom.");
     }
 }

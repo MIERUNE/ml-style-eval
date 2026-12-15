@@ -251,11 +251,11 @@ pub(super) fn verify(text: &str, reference: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalCtx, Feature, Properties, create_expression};
+    use crate::{EvalCtx, Feature, Properties, compile_expression};
     use serde_json::{Value as Json, json};
 
     fn compile(input: Json) -> crate::Expression {
-        create_expression(&input, &json!({"type":"formatted"}), None).unwrap()
+        compile_expression(&input, &json!({"type":"formatted"}), None).unwrap()
     }
 
     fn feature(data: Json) -> Feature {
@@ -284,10 +284,10 @@ mod tests {
             (json!({}), ""),
         ] {
             let f = feature(data);
-            let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+            let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
             assert_eq!(program.evaluate(&f.properties).as_deref(), Some(expected));
             verify(expected, e.eval_tree(&ctx).unwrap());
-            verify(expected, e.evaluate_without_error_handling(&mut ctx).unwrap());
+            verify(expected, e.try_evaluate(&ctx).unwrap());
         }
     }
 
@@ -339,11 +339,11 @@ mod tests {
     fn concat_limits_and_error_paths_match_the_tree() {
         let e = compile(json!(["concat", ["get", "prefix"], "!", ["get", "name"]]));
         let f = feature(json!({"name":"x".repeat(MAX_BUILT_STRING)}));
-        let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+        let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
         assert!(e.label.as_ref().unwrap().evaluate(&f.properties).is_none());
-        assert_eq!(e.evaluate_without_error_handling(&mut ctx).unwrap_err(), e.eval_tree(&ctx).unwrap_err());
+        assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.eval_tree(&ctx).unwrap_err());
         let get = compile(json!(["get", "name"]));
-        verify(&"x".repeat(MAX_BUILT_STRING), get.evaluate(&mut ctx));
+        verify(&"x".repeat(MAX_BUILT_STRING), get.evaluate(&ctx));
         assert!(compile(json!(["get", ["to-string", ["get", "k"]]])).label.is_none());
         assert!(compile(json!(["format",["get","name"],{"font-scale":2}])).label.is_none());
     }

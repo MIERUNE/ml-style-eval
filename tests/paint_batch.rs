@@ -1,20 +1,16 @@
 use ml_style_eval::{
-    Feature, LineProgram, PropValue, Properties, TagTable, Value, create_expression,
+    EvalCtx, Feature, LineProgram, PropValue, Properties, TagTable, Value, compile_expression,
     style::{Document, Paint},
 };
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
 fn line(paint: Json) -> Document {
-    Document::parse(json!({"version":8,"layers":[{"id":"a","type":"line","paint":paint}]}))
+    Document::parse_lenient(json!({"version":8,"layers":[{"id":"a","type":"line","paint":paint}]}))
 }
 
 fn tagged(table: &Arc<TagTable>, start: u32, end: u32) -> Feature {
-    Feature {
-        properties: Properties::Tags(table.clone(), start, end),
-        geom_type: Some("LineString"),
-        ..Feature::default()
-    }
+    Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type("LineString")
 }
 
 #[test]
@@ -24,13 +20,13 @@ fn scans_handle_interleaved_dictionaries_missing_null_type_errors_and_duplicate_
         "line-color": ["match", ["get","class"], "road", "red", "blue"],
         "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0, 3, 1]
     }));
-    let plan = LineProgram::build(&doc.layers[0]).unwrap();
+    let plan = LineProgram::build(&doc.layers()[0]).unwrap();
     let table = |n| {
-        Arc::new(TagTable {
-            keys: vec!["w".into(), "class".into()],
-            values: vec![Value::Number(n), Value::str("road"), Value::Null, Value::str("wrong"), Value::Number(-0.)],
-            tags: vec![0, 0, 1, 1, 0, 2, 0, 3, 0, 0, 0, 4, 0, 0, 0, 9, 1, 1, 0, 0],
-        })
+        Arc::new(TagTable::new(
+            vec!["w".into(), "class".into()],
+            vec![Value::Number(n), Value::str("road"), Value::Null, Value::str("wrong"), Value::Number(-0.)],
+            vec![0, 0, 1, 1, 0, 2, 0, 3, 0, 0, 0, 4, 0, 0, 0, 9, 1, 1, 0, 0],
+        ))
     };
     let a = table(2.);
     let b = table(5.);
@@ -40,8 +36,9 @@ fn scans_handle_interleaved_dictionaries_missing_null_type_errors_and_duplicate_
         for (start, end) in [(0, 4), (2, 4), (4, 6), (6, 8), (8, 12), (12, 16), (16, 20), (0, 4)] {
             let f = tagged(t, start, end);
             for (scan, z) in [(&mut first, 1.5), (&mut second, 2.5)] {
-                let actual = scan.eval(&f);
-                let expected = plan.eval(&f, z);
+                let ctx = EvalCtx::at_zoom(z).with_feature(&f);
+                let actual = scan.evaluate(&ctx);
+                let expected = plan.evaluate(&ctx);
                 match (actual, expected) {
                     (None, None) => assert!(matches!(start, 4 | 6)),
                     (Some(v), Some(w)) => {
@@ -61,15 +58,15 @@ fn scans_handle_interleaved_dictionaries_missing_null_type_errors_and_duplicate_
 #[test]
 fn geometry_type_and_object_inputs_are_not_identified_by_tags() {
     let doc = line(json!({"line-width":["case",["==",["geometry-type"],"LineString"],2,5]}));
-    let plan = LineProgram::build(&doc.layers[0]).unwrap();
+    let plan = LineProgram::build(&doc.layers()[0]).unwrap();
     let table = Arc::new(TagTable::default());
     let mut f = tagged(&table, 0, 0);
     let mut batch = plan.batch(4.);
-    assert_eq!(batch.eval(&f).unwrap().width, 2.);
+    assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 2.);
     f.geom_type = Some("Polygon");
-    assert_eq!(batch.eval(&f).unwrap().width, 5.);
+    assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
     f.properties = Properties::default();
-    assert_eq!(batch.eval(&f).unwrap().width, 5.);
+    assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
 }
 
 #[test]
@@ -78,22 +75,24 @@ fn specialized_lines_keep_stops_remainders_and_zoom_guards() {
         "line-width":["interpolate",["exponential",2],["zoom"],0,1,2,["number",["get","w"]],4,8],
         "line-opacity":["step",["zoom"],0,1,["case",["==",["%",["get","elevation"],50],0],1,0.5]]
     }));
-    let layer = &doc.layers[0];
+    let layer = &doc.layers()[0];
     assert!(LineProgram::build_at_zoom(layer, f64::NAN).is_none());
-    let table = Arc::new(TagTable {
-        keys: vec!["w".into(), "elevation".into()],
-        values: vec![Value::Number(7.), Value::Number(-50.), Value::Number(1.5)],
-        tags: vec![0, 0, 1, 1, 0, 0, 1, 2],
-    });
+    let table = Arc::new(TagTable::new(
+        vec!["w".into(), "elevation".into()],
+        vec![Value::Number(7.), Value::Number(-50.), Value::Number(1.5)],
+        vec![0, 0, 1, 1, 0, 0, 1, 2],
+    ));
     for z in [-0., 0., 1., 2., 2.25, 4., 7.] {
         let p = LineProgram::build_at_zoom(layer, z).unwrap();
         let mut batch = p.batch(z);
         for start in [0, 4, 0] {
             let f = tagged(&table, start, start + 4);
-            assert!(p.eval(&f, z.next_up()).is_none());
-            assert!(p.batch(z.next_up()).eval(&f).is_none());
-            let actual = batch.eval(&f).unwrap();
-            let reference = |k| layer.paint(k).eval(z, Some(&f), None, &doc.global_state).as_f64().unwrap();
+            assert!(p.evaluate(&EvalCtx::at_zoom(z.next_up()).with_feature(&f)).is_none());
+            assert!(p.batch(z.next_up()).evaluate(&EvalCtx::at_zoom(z.next_up()).with_feature(&f)).is_none());
+            assert!(batch.evaluate(&EvalCtx::at_zoom(z.next_up()).with_feature(&f)).is_none());
+            let actual = batch.evaluate(&EvalCtx::at_zoom(z).with_feature(&f)).unwrap();
+            let reference =
+                |k| layer.paint(k).evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f)).as_f64().unwrap();
             assert_eq!(actual.width.to_bits(), reference(Paint::LineWidth).to_bits());
             assert_eq!(actual.opacity, reference(Paint::LineOpacity));
         }
@@ -117,24 +116,23 @@ fn number_evaluator_preserves_defaults_zoom_signed_zero_and_other_inputs() {
         json!(["/", 1, ["get", "v"]]),
         json!(["get","v",["literal",{"v":42}]]),
     ] {
-        let e = create_expression(&input, &json!({"type":"number","default":13}), None).unwrap();
-        let p = PropValue::Expr(Arc::new(e));
+        let e = compile_expression(&input, &json!({"type":"number","default":13}), None).unwrap();
+        let p = PropValue::from(e);
         let mut scan = p.number_evaluator();
         let mut fixed = p.number_evaluator_at_zoom(2.5);
         for (i, v) in
             [json!(0.), json!(-0.), json!(3), json!(3), json!("3"), json!(null), json!(3)].into_iter().enumerate()
         {
-            let f = Feature {
-                properties: Properties::Object(object(json!({"v":v,"other":i}))),
-                id: Some(Value::Number(i as f64)),
-                ..Default::default()
-            };
+            let mut f = Feature::new(Properties::Object(object(json!({"v":v,"other":i}))));
+            f.id = Some(Value::Number(i as f64));
+
             let state = object(json!({"scale":i}));
             for z in [1., 2.5, 4., 2.5] {
-                let actual = scan.eval(z, &f, None, &state);
-                let reference = p.eval(z, Some(&f), None, &state).as_f64();
+                let ctx = ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone());
+                let actual = scan.evaluate(&ctx);
+                let reference = p.evaluate(&ctx).as_f64();
                 assert_eq!(actual.map(f64::to_bits), reference.map(f64::to_bits), "{input} {i} {z}");
-                let specialized = fixed.eval(z, &f, None, &state);
+                let specialized = fixed.evaluate(&ctx);
                 assert_eq!(specialized.map(f64::to_bits), reference.map(f64::to_bits), "{input} {i} {z}");
             }
         }
@@ -144,14 +142,16 @@ fn number_evaluator_preserves_defaults_zoom_signed_zero_and_other_inputs() {
 #[test]
 fn numeric_cache_survives_growth_evictions_and_revisited_zooms() {
     let expr =
-        create_expression(&json!(["*", ["zoom"], ["number", ["get", "v"]]]), &json!({"type":"number"}), None).unwrap();
-    let p = PropValue::Expr(Arc::new(expr));
+        compile_expression(&json!(["*", ["zoom"], ["number", ["get", "v"]]]), &json!({"type":"number"}), None).unwrap();
+    let p = PropValue::from(expr);
     let mut scan = p.number_evaluator();
     let state = object(json!({}));
     for zoom in [14.5, 16.25, 14.5] {
         for n in (0..512).map(f64::from).chain([0., -0., 100., 0.]) {
-            let f = Feature { properties: Properties::Object(object(json!({"v":n}))), ..Feature::default() };
-            let actual = scan.eval(zoom, &f, None, &state).unwrap();
+            let f = Feature::new(Properties::Object(object(json!({"v":n}))));
+            let actual = scan
+                .evaluate(&ml_style_eval::EvalCtx::at_zoom(zoom).with_feature(&f).with_global_state(state.clone()))
+                .unwrap();
             assert_eq!(actual.to_bits(), (zoom * n).to_bits());
         }
     }
@@ -194,16 +194,20 @@ fn numeric_zoom_intervals_preserve_bindings_boundaries_and_errors() {
         ]),
         json!(["interpolate", ["linear"], ["zoom"], 0, ["/", 1, ["get", "v"]], 4, 0, 10, 1]),
     ] {
-        let p =
-            PropValue::Expr(Arc::new(create_expression(&input, &json!({"type":"number","default":13}), None).unwrap()));
+        let p = PropValue::from(compile_expression(&input, &json!({"type":"number","default":13}), None).unwrap());
         let mut scan = p.number_evaluator();
         let state = object(json!({}));
         for z in [0., 0.1, 1.5, 3.999, 4., 4.25, 9.9, 10., 11., 3., f64::NAN] {
             for v in [1., 2., 0., -0., 3., 4., 5., 6., 7., 8., 9., 1.] {
-                let f = Feature { properties: Properties::Object(object(json!({"v":v}))), ..Feature::default() };
-                let expected = p.eval(z, Some(&f), None, &state).as_f64();
+                let f = Feature::new(Properties::Object(object(json!({"v":v}))));
+                let expected = p
+                    .evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                    .as_f64();
                 assert_eq!(
-                    scan.eval(z, &f, None, &state).map(f64::to_bits),
+                    scan.evaluate(
+                        &ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone())
+                    )
+                    .map(f64::to_bits),
                     expected.map(f64::to_bits),
                     "{input} at {z}, {v}"
                 );
@@ -223,13 +227,21 @@ fn additional_zoom_reads_prevent_endpoint_reuse() {
         ]),
         json!(["interpolate", ["linear"], ["zoom"], 0, ["number", ["get", "v"]], 10, ["zoom"]]),
     ] {
-        let p = PropValue::Expr(Arc::new(create_expression(&input, &json!({"type":"number"}), None).unwrap()));
+        let p = PropValue::from(compile_expression(&input, &json!({"type":"number"}), None).unwrap());
         let mut scan = p.number_evaluator();
         let state = object(json!({}));
-        let f = Feature { properties: Properties::Object(object(json!({"v":7}))), ..Default::default() };
+        let f = Feature::new(Properties::Object(object(json!({"v":7}))));
         for z in [1., 2., 5., 2.] {
-            let expected = p.eval(z, Some(&f), None, &state).as_f64().unwrap();
-            assert_eq!(scan.eval(z, &f, None, &state).unwrap().to_bits(), expected.to_bits());
+            let expected = p
+                .evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                .as_f64()
+                .unwrap();
+            assert_eq!(
+                scan.evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                    .unwrap()
+                    .to_bits(),
+                expected.to_bits()
+            );
         }
     }
 }

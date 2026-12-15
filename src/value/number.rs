@@ -26,7 +26,9 @@ pub(super) fn write_js_number(out: &mut impl std::fmt::Write, number: f64) -> st
     write!(out, "{mantissa}e+{exponent}")
 }
 
-pub fn js_string_to_number(input: &str) -> f64 {
+/// Parse numeric style input. Empty strings give zero, invalid strings give NaN.
+/// Hexadecimal, octal and binary integers must fit in a u64.
+pub(crate) fn js_string_to_number(input: &str) -> f64 {
     let text = input.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     match text {
         "" => return 0.0,
@@ -55,12 +57,44 @@ pub fn js_string_to_number(input: &str) -> f64 {
 /// taking the floor would round the float just below 0.5 up to 1.
 pub fn js_round(value: f64) -> f64 {
     let lower = value.floor();
-    if value - lower >= 0.5 { lower + 1.0 } else { lower }
+    if value - lower >= 0.5 { (lower + 1.0).copysign(value) } else { lower }
+}
+
+pub(crate) fn js_pow(b: f64, e: f64) -> f64 {
+    if e.is_nan() || (b.abs() == 1.0 && e.is_infinite()) { f64::NAN } else { b.powf(e) }
+}
+
+// Math.min/max propagate NaN and order -0 below +0. Rust's min/max
+// can return either zero for a tie, depending on the target.
+pub(crate) fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b || (a == b && a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+pub(crate) fn js_max(a: f64, b: f64) -> f64 {
+    -js_min(-a, -b)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn min_and_max_preserve_signed_zero_and_propagate_nan() {
+        for (a, b) in [(0., -0.), (-0., 0.)] {
+            assert_eq!(js_min(a, b).to_bits(), (-0.0f64).to_bits());
+            assert_eq!(js_max(a, b).to_bits(), 0.0f64.to_bits());
+        }
+        for (a, b) in [(f64::NAN, 1.), (1., f64::NAN)] {
+            assert!(js_min(a, b).is_nan());
+            assert!(js_max(a, b).is_nan());
+        }
+    }
 
     #[test]
     fn decimal_and_exponent_boundaries() {
@@ -107,6 +141,9 @@ mod tests {
     #[test]
     fn rounding_near_a_tie() {
         assert_eq!(js_round(-2.5), -2.0);
+        for n in [-0.5, -0.25, -0.0] {
+            assert_eq!(js_round(n).to_bits(), (-0.0_f64).to_bits());
+        }
         assert_eq!(js_round(0.5_f64.next_down()), 0.0);
         assert_eq!(js_round(0.5), 1.0);
     }

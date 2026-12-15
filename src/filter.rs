@@ -1,13 +1,18 @@
 //! A layer filter can use expression syntax or the older property-name
 //! syntax. Determine the syntax for the whole tree before lowering any node.
 
-use crate::{Expression, Object, ParseError, create_filter_with_state, state_from_json};
+use crate::{Expression, GlobalState, Object, ParseError, create_filter_with_state};
 use serde_json::Value as Json;
 use std::{cmp::Ordering, mem::discriminant, sync::Arc};
 
-/// Compile a layer predicate after translating any legacy filter clauses.
-pub fn compile_filter(filter: &Json, global_state: Option<&Json>) -> Result<Expression, crate::ParseErrors> {
-    compile_filter_with_state(filter, state_from_json(global_state)).map_err(Into::into)
+/// Compile a layer's `filter` using the MapLibre Style Spec's `isExpressionFilter` rules.
+/// The entire filter is interpreted as either legacy property comparisons
+/// or an expression. Use [crate::compile_filter_expression] to force expression
+/// syntax when a string literal could be read as an attribute name.
+///
+/// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
+pub fn compile_filter(filter: &Json, global_state: Option<&GlobalState>) -> Result<Expression, crate::ParseErrors> {
+    compile_filter_with_state(filter, global_state.cloned().map(Into::into)).map_err(Into::into)
 }
 
 pub(crate) fn compile_filter_with_state(
@@ -152,6 +157,18 @@ fn compare_labels(left: &Json, right: &Json) -> Ordering {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn syntax_matches_upstream_is_expression_filter() {
+        let cases: Json = serde_json::from_str(include_str!("../tests/compatibility/filter-syntax.json")).unwrap();
+        for (group, legacy) in [("expression", false), ("legacy", true)] {
+            let inputs = cases[group].as_array().unwrap();
+            assert!(!inputs.is_empty());
+            for input in inputs {
+                assert_eq!(is_legacy(input), legacy, "style-spec {}: {input}", cases["version"]);
+            }
+        }
+    }
 
     #[test]
     fn group_syntax_considers_all_siblings() {

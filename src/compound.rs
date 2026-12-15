@@ -4,6 +4,7 @@ use super::expression::*;
 use super::types::Type;
 use super::value::*;
 use crate::Dependencies;
+use crate::value::number::{js_max, js_min, js_pow};
 use std::sync::Arc;
 
 /// The style expression rounds ties away from zero and preserves signed zero.
@@ -168,26 +169,6 @@ macro_rules! math1 {
     };
 }
 
-pub(crate) fn js_pow(b: f64, e: f64) -> f64 {
-    if e.is_nan() || (b.abs() == 1.0 && e.is_infinite()) { f64::NAN } else { b.powf(e) }
-}
-
-// Math.min/max propagate NaN and order -0 below +0. Rust's min/max
-// can return either zero for a tie, depending on the target.
-pub(crate) fn js_min(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else if a < b || (a == b && a.is_sign_negative()) {
-        a
-    } else {
-        b
-    }
-}
-
-pub(crate) fn js_max(a: f64, b: f64) -> f64 {
-    -js_min(-a, -b)
-}
-
 fn object_property(obj: &Object, key: &str) -> Value {
     obj.get(key).cloned().unwrap_or(Value::Null)
 }
@@ -278,7 +259,7 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
         "to-rgba" => one(Pure, Type::array(NUMBER, Some(4)), vec![COLOR], |ctx, a, _| {
             let Value::Color(c) = a[0].evaluate(ctx)? else { return Ok(Value::Null) };
             let [r, g, b, al] = c.rgb();
-            Ok(Value::Array(Arc::new(vec![
+            Ok(Value::Array(Arc::new([
                 Value::Number(r * 255.0),
                 Value::Number(g * 255.0),
                 Value::Number(b * 255.0),
@@ -296,7 +277,7 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
                 }),
                 overload(Pure, Sig::Fixed(vec![STRING, OBJECT]), |ctx, a, _| {
                     let k = a[0].eval_text(ctx)?;
-                    Ok(Value::Bool(matches!(a[1].evaluate(ctx)?, Value::Object(o) if o.contains_key(&*k))))
+                    Ok(Value::Bool(matches!(a[1].evaluate(ctx)?, Value::Object(o) if o.contains_key(&k))))
                 }),
             ],
         },
@@ -499,7 +480,7 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
             } else {
                 text.split(delim.as_ref()).map(Value::str).collect()
             };
-            Ok(Value::Array(Arc::new(parts)))
+            Ok(Value::Array(parts.into()))
         }),
         "join" => one(Pure, STRING, vec![Type::array(STRING, None), STRING], |ctx, a, key| {
             let arr = a[0].evaluate(ctx)?;

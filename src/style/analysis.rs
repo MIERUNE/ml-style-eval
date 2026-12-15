@@ -7,6 +7,7 @@ use std::{
 
 /// Inputs for one source and source-layer pair across all matching layers.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SourceRequirements {
     pub properties: PropertyKeys,
     /// Necessary conditions only. A candidate still needs its layer filters.
@@ -22,13 +23,32 @@ impl Document {
     /// Group potential layer reads by source. The same half-open range is used
     /// for display and filter zoom. Source processing and host reads are excluded.
     pub fn requirements(&self, zooms: Range<f64>) -> StyleRequirements {
+        self.collect_requirements(zooms, None)
+    }
+
+    /// Use independent half-open ranges for layer visibility and filter evaluation.
+    /// Returned constraint ranges refer to filter zoom. Include every display zoom
+    /// that can reuse the tile, and use `z..z.next_up()` for a single tile zoom.
+    /// This assumes every pair of zooms is possible, so it can retain extra inputs.
+    pub fn requirements_with_filter_zooms(&self, display: Range<f64>, filters: Range<f64>) -> StyleRequirements {
+        self.collect_requirements(display, Some(filters))
+    }
+
+    fn collect_requirements(&self, zooms: Range<f64>, filters: Option<Range<f64>>) -> StyleRequirements {
         let mut groups = StyleRequirements::new();
-        if zooms.is_empty() {
+        if zooms.is_empty() || filters.as_ref().is_some_and(Range::is_empty) {
             return groups;
         }
         for layer in &self.layers {
             let Some(source) = &layer.source else { continue };
-            let constraints = layer.filter_constraints(zooms.clone());
+            let constraints = if let Some(domain) = &filters {
+                if layer.minzoom.max(zooms.start) >= layer.maxzoom.min(zooms.end) {
+                    continue;
+                }
+                layer.constraints_at_filter_zooms(domain.clone())
+            } else {
+                layer.filter_constraints(zooms.clone())
+            };
             if constraints.is_impossible() {
                 continue;
             }
@@ -52,7 +72,7 @@ impl Document {
                             PropertyKeys::All => group.properties = PropertyKeys::All,
                         }
                     }
-                    group.constraints.union(constraints, &zooms);
+                    group.constraints.union(constraints, filters.as_ref().unwrap_or(&zooms));
                 }
             }
         }

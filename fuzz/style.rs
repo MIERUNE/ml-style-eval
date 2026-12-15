@@ -4,14 +4,16 @@
 //! line paint values and as a property expression.
 
 use ml_style_eval::{
-    Dependencies, EvalCtx, Expression, Feature, FilterBatch, FilterPlan, FilterSet, Globals, LineProgram, PropValue,
-    Properties, PropertyKeys, TagTable, Value, compile_filter, create_property_expression,
+    EvalCtx, Expression, Feature, FilterBatch, FilterSet, LineProgram, Properties, TagTable, Value,
+    analysis::Dependencies,
+    analysis::PropertyKeys,
+    compile_filter, compile_property_expression,
+    plan::FilterPlan,
     style::{Document, optimize},
 };
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
 
 const SLOW: Duration = Duration::from_secs(1);
 const ZOOMS: [f64; 5] = [0., 2., 7.999999999999999, 8., 14.5];
@@ -31,30 +33,18 @@ fn features() -> Vec<Feature> {
         values.rotate_left(rotate);
         let n = values.len() as u32;
         let tags = (0..n).flat_map(|k| [k, (k + n - rotate as u32) % n]).collect();
-        Arc::new(TagTable { keys: entries.iter().map(|(k, _)| Arc::from(k.as_str())).collect(), values, tags })
+        Arc::new(TagTable::new(entries.iter().map(|(k, _)| Arc::from(k.as_str())).collect(), values, tags))
     };
     let tables = [table(0), table(3)];
     let mut out = Vec::new();
     for ty in ["Point", "LineString", "Polygon"] {
-        out.push(Feature { geom_type: Some(ty), properties: Properties::Object(object.clone()), ..Default::default() });
+        out.push(Feature::new(Properties::Object(object.clone())).with_geometry_type(ty));
         for t in &tables {
-            let end = t.tags.len() as u32;
-            out.push(Feature {
-                geom_type: Some(ty),
-                properties: Properties::Tags(t.clone(), 0, end),
-                ..Default::default()
-            });
+            let end = t.tags().len() as u32;
+            out.push(Feature::new(Properties::Tags(t.clone(), 0, end)).with_geometry_type(ty));
             // Only the first two keys, then no properties at all.
-            out.push(Feature {
-                geom_type: Some(ty),
-                properties: Properties::Tags(t.clone(), 0, 4),
-                ..Default::default()
-            });
-            out.push(Feature {
-                geom_type: Some(ty),
-                properties: Properties::Tags(t.clone(), 0, 0),
-                ..Default::default()
-            });
+            out.push(Feature::new(Properties::Tags(t.clone(), 0, 4)).with_geometry_type(ty));
+            out.push(Feature::new(Properties::Tags(t.clone(), 0, 0)).with_geometry_type(ty));
         }
     }
     out
@@ -82,8 +72,7 @@ enum Outcome {
 }
 
 fn outcome(e: &Expression, feature: &Feature, z: f64) -> Outcome {
-    let ctx =
-        EvalCtx { feature: Some(feature), globals: Globals { zoom: z, ..Default::default() }, ..Default::default() };
+    let ctx = EvalCtx::at_zoom(z).with_feature(feature);
     match e.evaluate_tree(&ctx) {
         Ok(Value::Bool(b)) => Outcome::Boolean(b),
         Ok(v) => Outcome::Other(bits(&v)),
@@ -133,8 +122,11 @@ fn check_analysis(e: &Expression, features: &[Feature], filter: bool) {
             .collect();
         let Value::Object(kept) = Value::from_json(&Json::Object(kept)) else { unreachable!() };
         for (f, r) in features.iter().zip(&results).step_by(PER_GEOMETRY) {
-            let reduced =
-                Feature { geom_type: f.geom_type, properties: Properties::Object(kept.clone()), ..Default::default() };
+            let reduced = {
+                let mut input = Feature::new(Properties::Object(kept.clone()));
+                input.geom_type = f.geom_type;
+                input
+            };
             let got: Vec<Outcome> = ZOOMS.iter().map(|&z| outcome(e, &reduced, z)).collect();
             assert_eq!(&got, r, "unlisted properties change the result; keys={keys:?}");
         }
@@ -181,25 +173,25 @@ fn check_filter(input: &Json, features: &[Feature]) {
     let batches = FilterBatch::compile(&refs);
     for z in ZOOMS {
         let plan = FilterPlan::compile(&filters, z);
-        let mut ctx = EvalCtx { globals: Globals { zoom: z, ..Default::default() }, ..Default::default() };
+        let mut ctx = EvalCtx::at_zoom(z);
         let mut scan = plan.scan();
         let mut expression = filter.scan();
         let mut many = vec![true; features.len() * filters.len()];
         timed("evaluate_many", || plan.evaluate_many(&ctx, features, &mut many));
         for (feature, row) in features.iter().zip(many.chunks_exact(filters.len())) {
-            ctx.feature = Some(feature);
+            ctx.set_feature(feature);
             let expected: Vec<bool> =
                 filters.iter().map(|f| matches!(f.evaluate_tree(&ctx), Ok(Value::Bool(true)))).collect();
-            let public = matches!(timed("evaluating a filter", || filter.evaluate(&mut ctx)), Value::Bool(true));
+            let public = matches!(timed("evaluating a filter", || filter.evaluate(&ctx)), Value::Bool(true));
             assert_eq!(public, expected[0], "evaluate z={z} {feature:?}");
             assert_eq!(row, &expected[..], "evaluate_many z={z} {feature:?}");
             let mut single = vec![false; filters.len()];
-            plan.evaluate(&mut ctx, &mut single);
+            plan.evaluate(&ctx, &mut single);
             assert_eq!(single, expected, "plan.evaluate z={z} {feature:?}");
             let mut local = vec![true; filters.len()];
-            scan.evaluate(&mut ctx, &mut local);
+            scan.evaluate(&ctx, &mut local);
             assert_eq!(local, expected, "plan scan z={z} {feature:?}");
-            assert_eq!(matches!(expression.evaluate(&mut ctx), Value::Bool(true)), expected[0]);
+            assert_eq!(matches!(expression.evaluate(&ctx), Value::Bool(true)), expected[0]);
             for (range, batch) in &batches {
                 let result = batch.evaluate(z, feature.geom_type.unwrap(), &feature.properties);
                 let mut all = FilterSet::default();
@@ -244,19 +236,19 @@ fn line_style(input: &Json) -> Json {
 }
 
 fn paint_values(doc: &Document, layer: usize, feature: &Feature, z: f64) -> Vec<String> {
-    let layer = &doc.layers[layer];
-    PAINT.iter().map(|&k| bits(&layer.paint(k).eval(z, Some(feature), None, &doc.global_state))).collect()
+    let layer = &doc.layers()[layer];
+    PAINT.iter().map(|&k| bits(&layer.paint(k).evaluate(&EvalCtx::at_zoom(z).with_feature(feature)))).collect()
 }
 
 fn check_line(doc: &Document, features: &[Feature]) {
-    for layer in &doc.layers {
+    for layer in doc.layers() {
         for key in PAINT {
-            if let PropValue::Expr(e) = layer.paint(key) {
+            if let Some(e) = layer.paint(key).as_expression() {
                 check_analysis(e, features, false);
             }
         }
     }
-    for (i, layer) in doc.layers.iter().enumerate() {
+    for (i, layer) in doc.layers().iter().enumerate() {
         let general = timed("building a line program", || LineProgram::build(layer));
         let width = layer.paint("line-width");
         let mut cached = width.number_evaluator();
@@ -265,13 +257,14 @@ fn check_line(doc: &Document, features: &[Feature]) {
             let line = general.as_ref().or(specialized.as_ref());
             let mut scan = line.map(|program| program.batch(z));
             for feature in features {
-                let number = cached.eval(z, feature, None, &doc.global_state).map(f64::to_bits);
-                let plain = width.eval(z, Some(feature), None, &doc.global_state).as_f64().map(f64::to_bits);
+                let number = cached.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).map(f64::to_bits);
+                let plain = width.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits);
                 assert_eq!(number, plain, "number_evaluator z={z} {feature:?}");
                 let (Some(line), Some(scan)) = (line, scan.as_mut()) else { continue };
                 let want = paint_values(doc, i, feature, z);
-                let individual = line.eval(feature, z);
-                let grouped = scan.eval(feature);
+                let line_ctx = EvalCtx::at_zoom(z).with_feature(feature);
+                let individual = line.evaluate(&line_ctx);
+                let grouped = scan.evaluate(&line_ctx);
                 assert_eq!(individual.is_some(), grouped.is_some(), "line batch z={z}");
                 for v in [individual, grouped].into_iter().flatten() {
                     let got: Vec<String> = [v.opacity, v.width, v.gap, v.offset, v.blur]
@@ -292,9 +285,9 @@ fn check_optimizer(style: &Json, original: &Document, features: &[Feature]) {
     let mut again = optimized.clone();
     optimize(&mut again);
     assert_eq!(again, optimized, "optimize is not idempotent");
-    let doc = timed("compiling an optimized style", || Document::parse(optimized));
-    assert_eq!(doc.layers.len(), original.layers.len());
-    for i in 0..doc.layers.len() {
+    let doc = timed("compiling an optimized style", || Document::parse_lenient(optimized));
+    assert_eq!(doc.layers().len(), original.layers().len());
+    for i in 0..doc.layers().len() {
         for feature in features {
             for z in ZOOMS {
                 assert_eq!(
@@ -314,7 +307,7 @@ fn check_properties(input: &Json) {
         json!({"type": "formatted", "property-type": "data-driven", "tokens": true, "expression": {"interpolated": false, "parameters": ["zoom", "feature"]}}),
         json!({"type": "array", "value": "number", "property-type": "data-constant", "expression": {"interpolated": false, "parameters": ["zoom"]}}),
     ] {
-        let _ = timed("compiling a property", || create_property_expression(input, &spec, None));
+        let _ = timed("compiling a property", || compile_property_expression(input, &spec, None));
     }
 }
 
@@ -331,7 +324,7 @@ pub unsafe extern "C" fn LLVMFuzzerTestOneInput(data: *const u8, size: usize) ->
     check_properties(&input);
     check_filter(&input, &features);
     let style = line_style(&input);
-    let doc = timed("compiling a style", || Document::parse(style.clone()));
+    let doc = timed("compiling a style", || Document::parse_lenient(style.clone()));
     check_line(&doc, &features);
     check_optimizer(&style, &doc, &features);
     0

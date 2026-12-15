@@ -19,6 +19,33 @@ env:
   RUSTUP_TOOLCHAIN: "1.100"
 
 jobs:
+  semver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Find the latest stable release on the target branch
+        id: release
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          tag=$(git tag --merged "$BASE" --sort=-version:refname | awk '/^v[0-9]+[.][0-9]+[.][0-9]+$/ && !found { print; found=1 }')
+          if [[ -z "$tag" ]]; then
+            echo "No stable vX.Y.Z release tag yet. Skipping API comparison." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Compare the public API with the release
+        if: steps.release.outputs.tag != ''
+        env:
+          RELEASE: ${{ steps.release.outputs.tag }}
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo install cargo-semver-checks --version 0.52.0 --locked
+          cargo semver-checks --default-features --baseline-rev "$RELEASE"
+
   # Formatting, lints, docs and checked-in generated code. Ubuntu only: none of them depend on the host.
   check:
     runs-on: ubuntu-24.04
@@ -49,9 +76,15 @@ jobs:
       - name: Clippy without optional features
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Clippy with every feature
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings -D unnameable_types -D private_interfaces -D private_bounds
       - name: Clippy for wasm32
         run: cargo clippy --locked --lib --all-features --target wasm32-unknown-unknown -- -D warnings
+      - name: Run expression fixtures on wasm32-unknown-unknown
+        run: node scripts/test-wasm.ts
+      - name: Verify the publishable crate
+        run: cargo package --locked
+      - name: Test the packaged crate with serde_json arbitrary_precision
+        run: node scripts/test-package.ts
       - name: Rustdoc
         run: cargo doc --locked --no-deps --all-features
         env:

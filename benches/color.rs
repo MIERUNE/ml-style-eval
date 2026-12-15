@@ -1,5 +1,5 @@
 //! Measure creation and repeated sampling separately. No renderer or external data.
-use ml_style_eval::{EvalCtx, Value, create_expression};
+use ml_style_eval::{EvalCtx, Value, compile_expression};
 use serde_json::json;
 use std::hint::black_box;
 #[path = "support/ci.rs"]
@@ -43,7 +43,7 @@ pub extern "C" fn run_benchmarks() {
             1,
             "#fe4278"
         ]);
-        let compile = || create_expression(black_box(&input), &spec, None).unwrap();
+        let compile = || compile_expression(black_box(&input), &spec, None).unwrap();
         let init = median(|| {
             for _ in 0..128 {
                 black_box(compile());
@@ -55,7 +55,7 @@ pub extern "C" fn run_benchmarks() {
             for _ in 0..REPEATS {
                 for &z in black_box(&positions) {
                     ctx.globals.zoom = z;
-                    let Value::Color(c) = expr.evaluate_without_error_handling(&mut ctx).unwrap() else { panic!() };
+                    let Value::Color(c) = expr.try_evaluate(&ctx).unwrap() else { panic!() };
                     black_box(c);
                 }
             }

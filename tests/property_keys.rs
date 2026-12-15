@@ -1,5 +1,7 @@
 use ml_style_eval::{
-    Properties, PropertyKeys, Value, compile_filter, create_expression,
+    Properties, Value,
+    analysis::PropertyKeys,
+    compile_expression, compile_filter,
     style::{Document, StyleCompiler, resolve_tokens},
 };
 use serde_json::{Value as J, json};
@@ -9,7 +11,7 @@ fn known(names: &[&str]) -> PropertyKeys {
 }
 
 fn keys(input: J) -> PropertyKeys {
-    create_expression(&input, &J::Null, None).unwrap().property_keys()
+    compile_expression(&input, &J::Null, None).unwrap().property_keys()
 }
 
 #[test]
@@ -96,20 +98,20 @@ fn layer_keys_include_filter_properties_legacy_functions_and_tokens() {
 
 #[test]
 fn substitution_follows_the_declaration_and_all_camera_stops() {
-    let doc = Document::parse(json!({"layers":[
+    let doc = Document::parse_lenient(json!({"layers":[
         {"type":"symbol","layout":{"text-field":["literal","{not_a_key}"],
             "icon-image":{"type":"categorical","property":"kind","stops":[["a","{also_ignored}"]]}}},
         {"type":"symbol","layout":{"text-field":{"stops":[[0,"{short}"],[8,"{long}"]],"default":"{fallback}"}}},
         {"type":"symbol","layout":{"text-field":["format",["get","label"],{},"{literal}",{}]}}
     ]}));
-    assert_eq!(doc.layers[0].property_keys(), known(&["kind"]));
-    assert_eq!(doc.layers[1].property_keys(), known(&["short", "long", "fallback"]));
-    assert_eq!(doc.layers[2].property_keys(), known(&["label"]));
+    assert_eq!(doc.layers()[0].property_keys(), known(&["kind"]));
+    assert_eq!(doc.layers()[1].property_keys(), known(&["short", "long", "fallback"]));
+    assert_eq!(doc.layers()[2].property_keys(), known(&["label"]));
 }
 
 #[test]
 fn aggregate_exact_sources_and_intersect_half_open_zoom_ranges() {
-    let doc = Document::parse(json!({"layers":[
+    let doc = Document::parse_lenient(json!({"layers":[
         {"type":"line","source":"v","source-layer":"roads","maxzoom":8.5,"filter":["has","low"]},
         {"type":"line","source":"v","source-layer":"roads","minzoom":8.5,"maxzoom":15,"filter":["has","high"]},
         {"type":"line","source":"v","source-layer":"roads","minzoom":15,"filter":["has",["string",["get","dynamic"]]]},
@@ -124,7 +126,7 @@ fn aggregate_exact_sources_and_intersect_half_open_zoom_ranges() {
     assert_eq!(roads(9.0..9.0), known(&[]));
     assert_eq!(roads(14.0..16.0), PropertyKeys::All);
     assert_eq!(doc.property_keys("geo", None, 0.0..20.0), known(&["route"]));
-    assert_eq!(PropertyKeys::for_layers(&doc.layers), PropertyKeys::All);
+    assert_eq!(PropertyKeys::for_layers(doc.layers()), PropertyKeys::All);
 }
 
 #[test]
@@ -135,8 +137,8 @@ fn incomplete_compilation_never_produces_a_partial_allowlist() {
         {"type":"unknown","layout":{"label":"{key}"}},
         {"type":"line","paint":{"line-width":["get","width"]}}
     ]});
-    let doc = Document::parse(style.clone());
-    assert!(doc.layers[..3].iter().all(|l| l.property_keys() == PropertyKeys::All));
+    let doc = Document::parse_lenient(style.clone());
+    assert!(doc.layers()[..3].iter().all(|l| l.property_keys() == PropertyKeys::All));
     let spec = json!({"paint_line":{"unknown":{"type":"number","property-type":"data-driven",
         "expression":{"parameters":["zoom","feature"]}}}});
     let layers = StyleCompiler::with_spec(&style, &spec).compile();

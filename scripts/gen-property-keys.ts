@@ -10,6 +10,7 @@ interface Property {
     values?: string[];
     'property-type'?: string;
     required?: boolean;
+    tokens?: boolean;
     minimum?: number;
     maximum?: number;
     transition?: boolean;
@@ -175,6 +176,11 @@ for (const kind of ['layout', 'paint']) {
     const slots = lists.map(names => [...shared.map(n => (names.includes(n) ? n : null)), ...names.filter(n => !shared.includes(n))]);
     const slotOf = (n: string) => slots[owners.get(n)![0]].indexOf(n);
     const variant = (n: string) => `${Kind}::${camel(n)}`;
+    const tokenKeys = keys.filter(name => {
+        const flags = owners.get(name)!.map(i => spec[`${kind}_${types[i]}`][name].tokens === true);
+        if (flags.some(flag => flag !== flags[0])) throw Error(`Inconsistent token support for ${name}`);
+        return flags[0];
+    });
     const prefix = kind.toUpperCase();
     // Dispatch first on the UTF-8 byte length, leaving only a few comparisons
     // per bucket. Lookup does not depend on the enum and slot ordering.
@@ -219,11 +225,17 @@ for (const kind of ['layout', 'paint']) {
         '            _ => None,',
         '        }',
         '    }',
+        '}',
         '',
+        `impl crate::style::properties::Storage for ${Kind} {`,
         '    fn slot(self) -> usize {',
         '        match self {',
         ...keys.map(n => `            ${variant(n)} => ${slotOf(n)},`),
         '        }',
+        '    }',
+        '',
+        '    fn supports_tokens(self) -> bool {',
+        tokenKeys.length ? `        matches!(self, ${tokenKeys.map(variant).join(' | ')})` : '        false',
         '    }',
         '',
         '    fn types(self) -> u16 {',
@@ -255,11 +267,11 @@ for (const section of ['light', 'sky', 'terrain', 'projection']) {
     out.push('', `impl crate::style::root::Section for ${kind} {`,
         `    const NAME: &'static str = "${section}";`,
         `    const FIELDS: &'static [crate::style::root::Field] = ${section.toUpperCase()};`,
-        '}', '',
-        `impl crate::style::RootKey for ${kind} {`,
         '    fn slot(self) -> usize {',
         '        self as usize',
-        '    }', '',
+        '    }',
+        '}', '',
+        `impl crate::style::RootKey for ${kind} {`,
         '    fn from_name(name: &str) -> Option<Self> {',
         `        ${section.toUpperCase()}.iter().position(|field| field.name == name).map(|i| Self::ALL[i])`,
         '    }',

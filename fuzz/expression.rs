@@ -1,6 +1,6 @@
 #![no_main]
 
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, Globals, Properties, Value, create_expression};
+use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::time::{Duration, Instant};
 
@@ -21,11 +21,11 @@ fn features() -> Vec<Feature> {
     ];
     shapes
         .into_iter()
-        .map(|(ty, geometry)| Feature {
-            geom_type: Some(ty),
-            properties: Properties::Object(props.clone()),
-            geometry: Some(geometry),
-            ..Default::default()
+        .map(|(ty, geometry)| {
+            let mut input = Feature::new(Properties::Object(props.clone()));
+            input.geom_type = Some(ty);
+            input = input.with_geometry(geometry);
+            input
         })
         .collect()
 }
@@ -43,19 +43,18 @@ pub unsafe extern "C" fn LLVMFuzzerTestOneInput(data: *const u8, size: usize) ->
     let canonical = Some(CanonicalTileId { z: 3, x: 4, y: 2 });
     for spec in [json!({}), json!({"type":"number"}), json!({"type":"boolean"}), json!({"type":"string"})] {
         let start = Instant::now();
-        let compiled = create_expression(&input, &spec, None);
+        let compiled = compile_expression(&input, &spec, None);
         assert!(start.elapsed() < SLOW, "compiling took {:?}", start.elapsed());
         let Ok(expr) = compiled else { continue };
         for feature in &features {
             for zoom in [0., 2., 14.5] {
-                let mut ctx = EvalCtx {
-                    feature: Some(feature),
-                    canonical,
-                    globals: Globals { zoom, ..Default::default() },
-                    ..Default::default()
+                let ctx = {
+                    let mut input = EvalCtx::at_zoom(zoom).with_feature(feature);
+                    input.canonical = canonical;
+                    input
                 };
                 let start = Instant::now();
-                let _ = expr.evaluate_without_error_handling(&mut ctx);
+                let _ = expr.try_evaluate(&ctx);
                 assert!(start.elapsed() < SLOW, "evaluating took {:?}", start.elapsed());
             }
         }

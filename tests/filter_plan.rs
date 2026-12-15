@@ -1,5 +1,5 @@
 use ml_style_eval::{
-    EvalCtx, Expression, Feature, FilterPlan, Properties, TagTable, Value, compile_filter, create_expression,
+    EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression, compile_filter, plan::FilterPlan,
 };
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -10,14 +10,14 @@ fn filter(expression: Json) -> Expression {
 
 fn feature(props: Json) -> Feature {
     let Value::Object(values) = Value::from_json(&props) else { unreachable!() };
-    Feature { properties: Properties::Object(values), ..Default::default() }
+    Feature::new(Properties::Object(values))
 }
 
 fn verify(plan: &FilterPlan, filters: &[Arc<Expression>], ctx: &mut EvalCtx) -> usize {
     let mut actual = vec![true; filters.len()];
     let fast = plan.evaluate(ctx, &mut actual);
     let expected = filters.iter().map(|f| matches!(f.evaluate(ctx), Value::Bool(true))).collect::<Vec<_>>();
-    assert_eq!(actual, expected, "at zoom {} on {:?}", ctx.globals.zoom, ctx.feature);
+    assert_eq!(actual, expected, "at zoom {} on {:?}", ctx.globals.zoom, ctx.feature());
     fast
 }
 
@@ -30,13 +30,13 @@ fn selected_steps_compile_even_with_unsupported_inactive_arms() {
     let plan = FilterPlan::compile(&filters, 15.);
     assert_eq!(plan.zoom_range(), 14.0..16.0);
     let f = feature(json!({"code":3}));
-    let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+    let mut ctx = EvalCtx::default().with_feature(&f);
     ctx.globals.pitch = 40.;
     for z in [11., 12., 14f64.next_down(), 14., 15.75, 16f64.next_down(), 16., 17., f64::NAN] {
         ctx.globals.zoom = z;
         assert_eq!(verify(&plan, &filters, &mut ctx), if (14.0..16.0).contains(&z) { 2 } else { 0 });
     }
-    ctx.feature = None;
+    ctx.set_feature(None);
     ctx.globals.zoom = 15.;
     assert_eq!(verify(&plan, &filters, &mut ctx), 0);
 }
@@ -69,17 +69,13 @@ fn dispatch_uses_necessary_conditions_anywhere_and_preserves_order() {
         json!({"kind":[]}),
     ] {
         let f = feature(props);
-        let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+        let mut ctx = EvalCtx::default().with_feature(&f);
         assert!(verify(&plan, &filters, &mut ctx) >= 4);
     }
     // A repeated MVT key uses the last valid value.
-    let table = TagTable {
-        keys: vec!["kind".into()],
-        values: vec![Value::Number(0.), Value::str("0")],
-        tags: vec![0, 0, 0, 1, 0, 99],
-    };
-    let f = Feature { properties: Properties::Tags(Arc::new(table), 0, 6), ..Default::default() };
-    verify(&plan, &filters, &mut EvalCtx { feature: Some(&f), ..Default::default() });
+    let table = TagTable::new(vec!["kind".into()], vec![Value::Number(0.), Value::str("0")], vec![0, 0, 0, 1, 0, 99]);
+    let f = Feature::new(Properties::Tags(Arc::new(table), 0, 6));
+    verify(&plan, &filters, &mut EvalCtx::default().with_feature(&f));
 }
 
 #[test]
@@ -87,12 +83,14 @@ fn runtime_state_guard_failures_and_defaults_stay_local() {
     let stateful = json!(["==", ["get", "kind"], ["global-state", "target"]]);
     let expressions = [
         compile_filter(&stateful, None).unwrap(),
-        compile_filter(&stateful, Some(&json!({"target":"a"}))).unwrap(),
-        compile_filter(&stateful, Some(&json!({"target":"b"}))).unwrap(),
+        compile_filter(&stateful, Some(&ml_style_eval::GlobalState::from_values(&json!({"target":"a"})).unwrap()))
+            .unwrap(),
+        compile_filter(&stateful, Some(&ml_style_eval::GlobalState::from_values(&json!({"target":"b"})).unwrap()))
+            .unwrap(),
         filter(json!(["==", "kind", "c"])),
         filter(json!(["any", [">", ["number", ["get", "n"]], 0], true])),
         filter(json!(["has", "ok"])),
-        create_expression(
+        compile_expression(
             &json!(["all", [">", ["number", ["get", "n"]], 0], false]),
             &json!({"type":"boolean","default":true}),
             None,
@@ -104,7 +102,7 @@ fn runtime_state_guard_failures_and_defaults_stay_local() {
     assert_eq!(plan.dispatch_key(), Some("kind"));
     for props in [json!({"kind":"a","n":1}), json!({"kind":"b","n":"oops","ok":true}), json!({"kind":"c"})] {
         let f = feature(props);
-        let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+        let mut ctx = EvalCtx::default().with_feature(&f);
         for target in ["a", "b", "c"] {
             let Value::Object(state) = Value::from_json(&json!({"target": target})) else { unreachable!() };
             ctx.globals.global_state = Some(state);
@@ -119,7 +117,7 @@ fn continuous_zoom_and_large_batches() {
         (0..75).map(|i| filter(json!(["all", [">=", ["zoom"], i % 4], ["has", format!("k{i}")]]))).collect();
     let filters: Vec<_> = expressions.into_iter().map(Arc::new).collect();
     let f = feature(json!({"k0":true,"k29":false,"k32":0,"k74":null}));
-    let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+    let mut ctx = EvalCtx::default().with_feature(&f);
     for zoom in [2., f64::NAN, f64::INFINITY] {
         let plan = FilterPlan::compile(&filters, zoom);
         if zoom.is_finite() {
@@ -135,7 +133,7 @@ fn continuous_zoom_and_large_batches() {
             }
         }
     }
-    assert_eq!(FilterPlan::compile(&[], 1.).evaluate(&mut ctx, &mut []), 0);
+    assert_eq!(FilterPlan::compile(&[], 1.).evaluate(&ctx, &mut []), 0);
 }
 
 #[test]
@@ -147,27 +145,27 @@ fn planned_batches_dispatch_step_filters() {
     let filters = exprs.map(Arc::new);
     let plan = FilterPlan::compile(&filters, 12.);
     let f = feature(json!({"x":1,"kind":2}));
-    let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+    let mut ctx = EvalCtx::default().with_feature(&f);
     assert_eq!(verify(&plan, &filters, &mut ctx), 6);
 }
 
 #[test]
 fn plan_outlives_its_document_and_releases_filters() {
     let (plan, weak) = {
-        let doc = ml_style_eval::style::Document::parse(json!({"version":8,"layers":[
+        let doc = ml_style_eval::style::Document::parse_lenient(json!({"version":8,"layers":[
             {"id":"a","type":"line","source":"v","filter":["step",["zoom"],false,12,["has","code"]]},
             {"id":"b","type":"line","source":"v","filter":["has","name"]}
         ]}));
-        let filters: Vec<_> = doc.layers.iter().filter_map(|l| l.filter.clone()).collect();
+        let filters: Vec<_> = doc.layers().iter().filter_map(|l| l.filter().cloned()).collect();
         (FilterPlan::compile(&filters, 15.), Arc::downgrade(&filters[0]))
     };
     assert_eq!(weak.strong_count(), 1);
     let f = feature(json!({"code": 1}));
-    let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+    let mut ctx = EvalCtx::default().with_feature(&f);
     let mut out = [true; 2];
     for z in [15., 11., 12.] {
         ctx.globals.zoom = z;
-        plan.evaluate(&mut ctx, &mut out);
+        plan.evaluate(&ctx, &mut out);
         assert_eq!(out, [z >= 12., false]);
     }
     drop(plan);
@@ -188,7 +186,7 @@ fn overlapping_lists_dispatch_once_and_keep_residual_checks() {
     for code in [json!(70), json!(0), json!(214), json!(500), json!("70"), json!(null), json!([])] {
         for props in [json!({"code":code,"other":true}), json!({"code":code,"ok":false})] {
             let f = feature(props);
-            let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+            let mut ctx = EvalCtx::default().with_feature(&f);
             ctx.globals.zoom = 12.;
             verify(&plan, &filters, &mut ctx);
         }

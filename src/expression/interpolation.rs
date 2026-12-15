@@ -171,16 +171,14 @@ pub(crate) fn lerp_padding(lower: &[f64; 4], upper: &[f64; 4], t: f64) -> [f64; 
 
 fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value, t: f64, key: &str) -> EvalResult {
     let lerp = |a, b| lerp_number(a, b, t);
-    let lerp_arr = |a: &[f64], b: &[f64]| -> Vec<f64> {
+    let lerp_arr = |a: &[f64], b: &[f64]| -> Arc<[f64]> {
         a.iter().enumerate().map(|(i, &x)| lerp(x, b.get(i).copied().unwrap_or(f64::NAN))).collect()
     };
     Ok(match (ty, lower, upper) {
         (Type::Number, Value::Number(a), Value::Number(b)) => Value::Number(lerp(*a, *b)),
         (Type::Color, Value::Color(a), Value::Color(b)) => Value::Color(Color::interpolate(a, b, t, space)),
         (Type::Padding, Value::Padding(a), Value::Padding(b)) => Value::Padding(lerp_padding(a, b, t)),
-        (Type::NumberArray, Value::NumberArray(a), Value::NumberArray(b)) => {
-            Value::NumberArray(Arc::new(lerp_arr(a, b)))
-        }
+        (Type::NumberArray, Value::NumberArray(a), Value::NumberArray(b)) => Value::NumberArray(lerp_arr(a, b)),
         (Type::ColorArray, Value::ColorArray(lower), Value::ColorArray(upper)) => {
             if lower.len() != upper.len() {
                 return Err(runtime_error(
@@ -192,9 +190,7 @@ fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value
                     key,
                 ));
             }
-            Value::ColorArray(Arc::new(
-                lower.iter().zip(upper.iter()).map(|(a, b)| Color::interpolate(a, b, t, space)).collect(),
-            ))
+            Value::ColorArray(lower.iter().zip(upper.iter()).map(|(a, b)| Color::interpolate(a, b, t, space)).collect())
         }
         (
             Type::VariableAnchorOffsetCollection,
@@ -243,11 +239,11 @@ fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value
                 let from = coordinates(lower_offset);
                 let to = coordinates(upper_offset);
                 let offset = (0..2).map(|axis| Value::Number(lerp(from[axis], to[axis]))).collect();
-                blended.extend([lower_anchor.clone(), Value::Array(Arc::new(offset))]);
+                blended.extend([lower_anchor.clone(), Value::Array(offset)]);
             }
-            Value::VariableAnchorOffsetCollection(Arc::new(blended))
+            Value::VariableAnchorOffsetCollection(blended.into())
         }
-        (Type::Array(..), Value::Array(a), Value::Array(b)) => Value::Array(Arc::new(
+        (Type::Array(..), Value::Array(a), Value::Array(b)) => Value::Array(
             a.iter()
                 .enumerate()
                 .map(|(i, x)| {
@@ -257,7 +253,7 @@ fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value
                     ))
                 })
                 .collect(),
-        )),
+        ),
         (Type::ProjectionDefinition, a, b) => {
             let s = |v: &Value| v.as_str().map_or_else(|| v.to_js_string(), str::to_string);
             Value::ProjectionDefinition(Arc::new(ProjectionDefinition { from: s(a), to: s(b), transition: t }))

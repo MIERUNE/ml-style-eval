@@ -1,5 +1,6 @@
 //! Static analysis of feature property reads on the compiled tree.
 
+use crate::property::PropertyRepr;
 use crate::style::{Document, Layer, Layout, token_ranges};
 use crate::{Dependencies, Expr, Expression, Node, PropValue, Value};
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
@@ -8,7 +9,7 @@ use std::{collections::BTreeSet, ops::Range, sync::Arc};
 /// `let` bindings. It does not include feature IDs, geometry or feature state.
 ///
 /// ```
-/// use ml_style_eval::{PropertyKeys, compile_filter};
+/// use ml_style_eval::{analysis::PropertyKeys, compile_filter};
 /// use serde_json::json;
 ///
 /// let filter = compile_filter(&json!(["==", "class", "primary"]), None).unwrap();
@@ -95,13 +96,13 @@ impl PropValue {
     }
 
     fn collect_keys(&self, keys: &mut BTreeSet<String>) -> Option<()> {
-        match self {
-            Self::Constant(_) => {}
-            Self::Expr(expr) => expr.collect_keys(keys)?,
-            Self::Function(f) if !self.is_feature_constant() => {
+        match &self.0 {
+            PropertyRepr::Constant(_) => {}
+            PropertyRepr::Expr(expr) => expr.collect_keys(keys)?,
+            PropertyRepr::Function(f) if !self.is_feature_constant() => {
                 keys.insert(f.property()?.to_owned());
             }
-            Self::Function(_) => {}
+            PropertyRepr::Function(_) => {}
         }
         Some(())
     }
@@ -114,11 +115,11 @@ impl PropValue {
             Value::Null => {}
             _ => scan(&v.to_js_string()),
         };
-        match self {
-            Self::Constant(v) => value(v),
-            Self::Function(f) => f.camera_outputs().for_each(value),
+        match &self.0 {
+            PropertyRepr::Constant(v) => value(v),
+            PropertyRepr::Function(f) => f.camera_outputs().for_each(value),
             // A custom reference table may supply an expression as a default template.
-            Self::Expr(_) => return None,
+            PropertyRepr::Expr(_) => return None,
         }
         Some(())
     }
@@ -181,8 +182,7 @@ impl Document {
         let layers = self.source_layers(source, source_layer, display_zooms.clone());
         PropertyKeys::for_layers(layers.filter(|layer| {
             if let Some(range) = &filter_zooms {
-                return layer.has_uncompiled_inputs
-                    || layer.filter.as_ref().is_none_or(|f| !f.filter_constraints(range.clone()).is_impossible());
+                return !layer.constraints_at_filter_zooms(range.clone()).is_impossible();
             }
             !layer.filter_constraints(display_zooms.clone()).is_impossible()
         }))

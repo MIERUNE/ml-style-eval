@@ -285,9 +285,9 @@ impl Bin {
             Bin::Mul => a * b,
             Bin::Div => a / b,
             Bin::Rem => a % b,
-            Bin::Pow => crate::compound::js_pow(a, b),
-            Bin::Min => crate::compound::js_min(a, b),
-            Bin::Max => crate::compound::js_max(a, b),
+            Bin::Pow => crate::value::number::js_pow(a, b),
+            Bin::Min => crate::value::number::js_min(a, b),
+            Bin::Max => crate::value::number::js_max(a, b),
             Bin::Compare(op) => flag(compare(op, a, b)),
         }
     }
@@ -994,7 +994,7 @@ impl<const N: usize, const MASK: bool> Function<N, MASK> {
 /// Available execution path before runtime guards, zoom specialization or caching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum ExecutionPlan {
+pub enum ExecutionPath {
     Literal,
     Ast,
     Label,
@@ -1004,24 +1004,25 @@ pub enum ExecutionPlan {
 
 /// Static metadata for one expression. Inspection never executes it.
 #[derive(Debug, Clone)]
-pub struct ExpressionPlan {
+#[non_exhaustive]
+pub struct ExpressionInfo {
     pub result_type: String,
-    pub execution: ExecutionPlan,
+    pub execution: ExecutionPath,
     pub dependencies: crate::Dependencies,
     pub properties: crate::PropertyKeys,
     pub zoom_stops: Vec<f64>,
 }
 
 impl crate::Expression {
-    pub fn explain(&self) -> ExpressionPlan {
+    pub fn explain(&self) -> ExpressionInfo {
         let execution = match self.compiled.as_deref().map(|p| &p.function.code) {
             Some(Code::Bytecode(vm)) => vm.plan(),
-            Some(Code::Tree(..)) => ExecutionPlan::Ir,
-            None if matches!(self.expr.node, Node::Literal(_)) => ExecutionPlan::Literal,
-            None if self.label.is_some() => ExecutionPlan::Label,
-            None => ExecutionPlan::Ast,
+            Some(Code::Tree(..)) => ExecutionPath::Ir,
+            None if matches!(self.expr.node, Node::Literal(_)) => ExecutionPath::Literal,
+            None if self.label.is_some() => ExecutionPath::Label,
+            None => ExecutionPath::Ast,
         };
-        ExpressionPlan {
+        ExpressionInfo {
             result_type: self.type_name(),
             execution,
             dependencies: self.dependencies(),
@@ -1086,12 +1087,10 @@ impl Program {
         count(1);
         Some(Arc::new(Self { inputs, kind, ramp, function }))
     }
-    // Only standalone expressions can have unbound reads. Keep this work out
-    // of the shared input loop for style programs with fixed state.
-    fn fill_globals(&self, ctx: &EvalCtx, frame: &mut InputFrame) -> Option<()> {
+    // Fixed programs never need to fill runtime state slots.
+    fn fill_globals(&self, ctx: &EvalCtx, defaults: Option<&Object>, frame: &mut InputFrame) -> Option<()> {
         for (dst, input) in frame.iter_mut().rev().zip(&self.inputs.runtime_globals) {
-            let state = ctx.globals.global_state.as_ref();
-            let value = state.and_then(|s| s.get(&input.key)).unwrap_or(&Value::Null);
+            let value = ctx.globals.lookup_state(&input.key, defaults);
             *dst = if let Some(property) = &input.compare_with {
                 let other = ctx.feature.and_then(|f| f.properties.get(property)).unwrap_or(&Value::Null);
                 [BOOL, flag(value.strict_eq(other))]
@@ -1103,7 +1102,7 @@ impl Program {
     }
     #[cfg(test)]
     pub(super) fn eval(&self, ctx: &EvalCtx) -> Option<Value> {
-        self.eval_with(ctx, ctx.globals.zoom, Palette::Direct, None)
+        self.eval_with(ctx, ctx.globals.zoom, Palette::Direct, None, None)
     }
     fn eval_with(
         &self,
@@ -1111,6 +1110,7 @@ impl Program {
         zoom_input: f64,
         palette: Palette<'_>,
         local: Option<&mut tile_inputs::BoundDictionary>,
+        defaults: Option<&Object>,
     ) -> Option<Value> {
         let props = ctx.feature.map(|f| &f.properties);
         let x = if let Some(x) = self.function.results.lookup(&self.inputs.binding, local.as_deref(), props) {
@@ -1119,7 +1119,7 @@ impl Program {
             let mut frame = [[0.; 2]; CAP];
             self.inputs.fill(local, zoom_input, ctx.feature.and_then(|f| f.geom_type), props, &mut frame)?;
             if !self.inputs.runtime_globals.is_empty() {
-                self.fill_globals(ctx, &mut frame)?;
+                self.fill_globals(ctx, defaults, &mut frame)?;
             }
             self.function.eval(&frame, &mut [])?
         };
@@ -1178,7 +1178,7 @@ pub(super) fn dispatch_local(
 }
 
 pub(super) fn dispatch_with(
-    _expression: &super::Expression,
+    expression: &super::Expression,
     ctx: &EvalCtx,
     zoom_input: f64,
     program: Option<&Program>,
@@ -1190,15 +1190,15 @@ pub(super) fn dispatch_with(
     }
     count(2);
     let p = program?;
-    let Some(v) = p.eval_with(ctx, zoom_input, palette, local) else {
+    let Some(v) = p.eval_with(ctx, zoom_input, palette, local, expression.dynamic_defaults.as_deref()) else {
         count(4);
         return None;
     };
     count(3);
     #[cfg(feature = "internal-verify-vm")]
     {
-        let orig = _expression.eval_tree(ctx).unwrap();
-        assert!(same_value(&v, &orig), "{v:?} vs {orig:?} {:?}", _expression.expr);
+        let orig = expression.eval_tree(ctx).unwrap();
+        assert!(same_value(&v, &orig), "{v:?} vs {orig:?} {:?}", expression.expr);
     }
     Some(v)
 }

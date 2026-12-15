@@ -73,3 +73,15 @@ fn migration_writes_only_style_json_to_stdout() {
     assert_eq!(output["layers"][0]["filter"], json!(["==", ["get", "class"], "road"]));
     assert_eq!(run(&["migrate", "-"], &output, 0), output);
 }
+
+#[test]
+fn requirements_separate_tile_and_display_zoom() {
+    let input = json!({"version":8,"sources":{"v":{"type":"vector","url":"v.json"}},"layers":[
+        {"id":"road","type":"line","source":"v","source-layer":"roads","minzoom":16,"filter":["<",["zoom"],15]}
+    ]});
+    assert_eq!(run(&["requirements", "-", "--zoom", "16"], &input, 0), json!([]));
+    let out = run(&["requirements", "-", "--filter-zoom", "14", "--zoom", "16"], &input, 0);
+    assert_eq!(out[0]["layers"], json!(["road"]));
+    assert_eq!(out[0]["zoom_ranges"], json!([[14., 14.0f64.next_up()]]));
+    run(&["requirements", "-", "--filter-zoom", "NaN"], &input, 2);
+}

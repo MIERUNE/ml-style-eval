@@ -2,7 +2,7 @@
 #[path = "support/timing.rs"]
 mod timing;
 
-use ml_style_eval::{EvalCtx, Feature, Properties, Value, create_expression};
+use ml_style_eval::{EvalCtx, Feature, Properties, Value, compile_expression};
 use serde_json::json;
 use std::hint::black_box;
 use timing::{now, report};
@@ -31,13 +31,13 @@ pub extern "C" fn run_benchmarks() {
         20,
         ["*", 72, base]
     ]);
-    let expr = create_expression(&input, &json!({"type":"number"}), None).unwrap();
+    let expr = compile_expression(&input, &json!({"type":"number"}), None).unwrap();
     let features: Vec<_> = (0..40)
         .map(|i| {
             let Value::Object(props) = Value::from_json(&json!({"kind":i,"width":i as f64 * 1.25})) else {
                 unreachable!()
             };
-            Feature { properties: Properties::Object(props), ..Default::default() }
+            Feature::new(Properties::Object(props))
         })
         .collect();
 
@@ -67,11 +67,11 @@ pub extern "C" fn run_benchmarks() {
         let mut output = vec![0; zooms.len()];
         let mut run = |mode, out: &mut [u64]| {
             for (i, &zoom) in zooms.iter().enumerate() {
-                ctx.feature = Some(&features[i % features.len()]);
+                ctx.set_feature(&features[i % features.len()]);
                 ctx.globals.zoom = zoom;
                 let v = match mode {
-                    0 => expr.evaluate(&mut ctx),
-                    1 => expr.prepare_zoom(zoom).evaluate(&mut ctx),
+                    0 => expr.evaluate(&ctx),
+                    1 => expr.prepare_zoom(zoom).evaluate(&ctx),
                     _ => {
                         black_box(expr.prepare_zoom(zoom));
                         continue;

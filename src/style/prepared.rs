@@ -1,6 +1,7 @@
 //! Share fixed-zoom programs across layers without copying the style or its expression trees.
 
 use super::Document;
+use crate::property::PropertyRepr;
 use crate::{EvalCtx, Expression, Kind, PreparedExpression, PropValue, Value, function::LegacyFunction, hash::HashMap};
 
 /// Layer filters and properties specialized for one zoom. The original document
@@ -20,10 +21,7 @@ impl Document {
         let mut expressions = HashMap::default();
         if zoom.is_finite() {
             for layer in &self.layers {
-                let properties = layer.layout.values().chain(layer.paint.values()).filter_map(|value| match value {
-                    PropValue::Expr(expr) => Some(expr.as_ref()),
-                    _ => None,
-                });
+                let properties = layer.layout.values().chain(layer.paint.values()).filter_map(PropValue::as_expression);
                 for expr in layer.filter.as_deref().into_iter().chain(properties) {
                     if expr.kind == Kind::Composite {
                         expressions.entry(std::ptr::from_ref(expr).addr()).or_insert_with(|| expr.prepare_zoom(zoom));
@@ -50,16 +48,24 @@ impl<'a> PreparedDocument<'a> {
 
     /// Resolve a paint or layout value once for a batch of features.
     pub fn property(&self, value: &'a PropValue) -> PreparedProperty<'a> {
-        match value {
-            PropValue::Expr(expr) => PreparedProperty::Expression(self.expression(expr)),
-            PropValue::Constant(value) => PreparedProperty::Constant(value),
-            PropValue::Function(function) => PreparedProperty::Function(function),
-        }
+        PreparedProperty(match &value.0 {
+            PropertyRepr::Expr(expr) => PreparedValue::Expression(self.expression(expr)),
+            PropertyRepr::Constant(value) => PreparedValue::Constant(value),
+            PropertyRepr::Function(function) => PreparedValue::Function(function),
+        })
     }
 }
 
 /// A property resolved by [`PreparedDocument::property`].
-pub enum PreparedProperty<'a> {
+pub struct PreparedProperty<'a>(PreparedValue<'a>);
+
+impl<'a> From<PreparedExpression<'a>> for PreparedProperty<'a> {
+    fn from(expr: PreparedExpression<'a>) -> Self {
+        Self(PreparedValue::Expression(expr))
+    }
+}
+
+enum PreparedValue<'a> {
     Constant(&'a Value),
     Expression(PreparedExpression<'a>),
     Function(&'a LegacyFunction),
@@ -74,15 +80,15 @@ impl PreparedProperty<'_> {
     /// Evaluate with the actual zoom and feature, applying the property's defaults.
     /// Direct MVT evaluation can contend for a shared dictionary. Use [`Self::scan`]
     /// for repeated evaluations from multiple workers.
-    pub fn evaluate(&self, ctx: &mut EvalCtx) -> Value {
+    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
         self.evaluate_local(ctx, None)
     }
 
     fn evaluate_local(&self, ctx: &EvalCtx, bindings: Option<&mut crate::PreparedBindings>) -> Value {
-        match self {
-            Self::Constant(value) => (*value).clone(),
-            Self::Expression(expr) => expr.evaluate_with_defaults(ctx, bindings),
-            Self::Function(function) => function.evaluate(ctx.globals.zoom, ctx.feature),
+        match &self.0 {
+            PreparedValue::Constant(value) => (*value).clone(),
+            PreparedValue::Expression(expr) => expr.evaluate_with_defaults(ctx, bindings),
+            PreparedValue::Function(function) => function.evaluate(ctx),
         }
     }
 }
@@ -95,7 +101,7 @@ pub struct PreparedPropertyScan<'a> {
 
 impl PreparedPropertyScan<'_> {
     /// Apply the same defaults as [`PreparedProperty::evaluate`].
-    pub fn evaluate(&mut self, ctx: &mut EvalCtx) -> Value {
+    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Value {
         self.property.evaluate_local(ctx, Some(&mut self.bindings))
     }
 }
@@ -117,13 +123,13 @@ mod tests {
         }});
         let mut other = layer.clone();
         other["id"] = json!("b");
-        let doc = Document::parse(json!({"version":8,"layers":[layer,other]}));
+        let doc = Document::parse_lenient(json!({"version":8,"layers":[layer,other]}));
         let first = doc.prepare_zoom(11.);
         let second = doc.prepare_zoom(13.);
         assert_eq!(first.expressions.len(), 1);
         let width = |i: usize| doc.layers[i].paint(Paint::LineWidth);
-        let PropValue::Expr(a) = width(0) else { panic!() };
-        let PropValue::Expr(b) = width(1) else { panic!() };
+        let a = width(0).as_expression().unwrap();
+        let b = width(1).as_expression().unwrap();
         assert!(Arc::ptr_eq(
             first.expression(a).program.as_ref().unwrap(),
             first.expression(b).program.as_ref().unwrap()
@@ -135,21 +141,21 @@ mod tests {
         let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
         for (zoom, expected) in [(11., 4.), (13., 8.), (14., 10.), (10., 2.)] {
             ctx.globals.zoom = zoom;
-            assert_eq!(first.property(width(0)).evaluate(&mut ctx).as_f64(), Some(expected));
-            assert_eq!(second.property(width(1)).evaluate(&mut ctx).as_f64(), Some(expected));
+            assert_eq!(first.property(width(0)).evaluate(&ctx).as_f64(), Some(expected));
+            assert_eq!(second.property(width(1)).evaluate(&ctx).as_f64(), Some(expected));
         }
         ctx.globals.zoom = 11.;
-        ctx.feature = None;
-        assert!(first.expression(a).evaluate_without_error_handling(&mut ctx).is_err());
+        ctx.set_feature(None);
+        assert!(first.expression(a).try_evaluate(&ctx).is_err());
         let property = first.property(width(0));
-        assert_eq!(property.evaluate(&mut ctx).as_f64(), Some(1.));
-        assert_eq!(property.scan().evaluate(&mut ctx).as_f64(), Some(1.));
+        assert_eq!(property.evaluate(&ctx).as_f64(), Some(1.));
+        assert_eq!(property.scan().evaluate(&ctx).as_f64(), Some(1.));
         assert!(doc.prepare_zoom(f64::NAN).expressions.is_empty());
     }
 
     #[test]
     fn filters_layout_and_legacy_properties_use_the_actual_context() {
-        let doc = Document::parse(json!({"version":8,"layers":[{
+        let doc = Document::parse_lenient(json!({"version":8,"layers":[{
             "id":"labels","type":"symbol",
             "filter":["step",["zoom"],false,10,["==",["get","class"],"city"]],
             "layout":{"text-size":["step",["zoom"],8,10,["number",["get","size"]]],
@@ -161,20 +167,20 @@ mod tests {
         let prepared = doc.prepare_zoom(12.);
         let predicate = prepared.expression(filter);
         assert!(predicate.program.is_some());
-        assert!(matches!(layer.layout(Layout::IconSize), PropValue::Function(_)));
+        assert!(layer.layout(Layout::IconSize).as_legacy_function().is_some());
         let props = Object::from_iter([("class".into(), Value::str("city")), ("size".into(), Value::Number(17.))]);
         let feature = Feature { properties: Properties::Object(props.into()), ..Default::default() };
         let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
         for zoom in [12., 8.] {
             ctx.globals.zoom = zoom;
-            assert_eq!(predicate.evaluate(&mut ctx).truthy(), zoom >= 10.);
+            assert_eq!(predicate.evaluate(&ctx).truthy(), zoom >= 10.);
             for key in [Layout::IconSize, Layout::TextSize, Layout::TextField, Layout::Visibility] {
                 let value = layer.layout(key);
                 let property = prepared.property(value);
-                assert_eq!(property.scan().evaluate(&mut ctx).to_json(), property.evaluate(&mut ctx).to_json());
+                assert_eq!(property.scan().evaluate(&ctx).to_json(), property.evaluate(&ctx).to_json());
                 assert_eq!(
-                    property.evaluate(&mut ctx).to_json(),
-                    value.eval(zoom, Some(&feature), None, &doc.global_state).to_json()
+                    property.evaluate(&ctx).to_json(),
+                    value.evaluate(&crate::EvalCtx::at_zoom(zoom).with_feature(&feature)).to_json()
                 );
             }
         }

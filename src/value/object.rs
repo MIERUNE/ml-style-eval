@@ -1,0 +1,88 @@
+use super::Value;
+use crate::hash::IndexMap;
+use std::{fmt, sync::Arc};
+
+/// An insertion-ordered set of named values for feature properties and state.
+///
+/// Replacing a value keeps the key in its original position. Expressions can
+/// observe that order when converting an object to a string.
+///
+/// ```
+/// use ml_style_eval::{Object, Value};
+///
+/// let mut props = Object::new();
+/// props.insert("width".into(), Value::Number(4.0));
+/// assert_eq!(props.get("width").and_then(Value::as_f64), Some(4.0));
+/// ```
+#[derive(Clone, Default)]
+pub struct Object(IndexMap<Arc<str>, Value>);
+
+impl Object {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(IndexMap::with_capacity_and_hasher(capacity, Default::default()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.0.get(key)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.0.get_mut(key)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// Return the previous value, if present.
+    pub fn insert(&mut self, key: Arc<str>, value: Value) -> Option<Value> {
+        self.0.insert(key, value)
+    }
+
+    /// Remove a field without reordering the remaining fields.
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        self.0.shift_remove(key)
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Arc<str>, &Value)> {
+        self.0.iter()
+    }
+
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &Value> {
+        self.0.values()
+    }
+}
+
+impl fmt::Debug for Object {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromIterator<(Arc<str>, Value)> for Object {
+    fn from_iter<I: IntoIterator<Item = (Arc<str>, Value)>>(entries: I) -> Self {
+        Self(entries.into_iter().collect())
+    }
+}
+
+impl std::ops::Index<&str> for Object {
+    type Output = Value;
+
+    /// # Panics
+    /// Panics if the key is absent. Use [Object::get] for optional properties.
+    fn index(&self, key: &str) -> &Value {
+        &self.0[key]
+    }
+}

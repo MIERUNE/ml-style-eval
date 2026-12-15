@@ -1,4 +1,4 @@
-use ml_style_eval::{EvalCtx, Expression, Feature, FilterPlan, Properties, TagTable, Value, compile_filter};
+use ml_style_eval::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_filter, plan::FilterPlan};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -7,25 +7,26 @@ fn filters<const N: usize>(inputs: [Json; N]) -> [Arc<Expression>; N] {
 }
 
 fn features(values: Vec<Value>, n: usize) -> Vec<Feature> {
-    let mut table = TagTable { keys: vec!["kind".into(), "kind".into(), "unused".into()], values, tags: Vec::new() };
+    let keys: Vec<_> = vec!["kind".into(), "kind".into(), "unused".into()];
+    let mut indices = Vec::new();
     let mut ranges = Vec::new();
     for i in 0..n {
-        let start = table.tags.len() as u32;
-        let value = (i % table.values.len()) as u32;
+        let start = indices.len() as u32;
+        let value = (i % values.len()) as u32;
         // Duplicate key names, unrelated properties, invalid indices and
         // an incomplete pair. The second valid tag for "kind" wins.
-        table.tags.extend([0, 0, 2, 0, 1, value, 1, u32::MAX, u32::MAX, 0, 1]);
-        ranges.push((start, table.tags.len() as u32));
+        indices.extend([0, 0, 2, 0, 1, value, 1, u32::MAX, u32::MAX, 0, 1]);
+        ranges.push((start, indices.len() as u32));
     }
-    let table = Arc::new(table);
+    let table = Arc::new(TagTable::new(keys, values, indices));
     ranges
         .into_iter()
         .enumerate()
-        .map(|(i, (start, end))| Feature {
-            geom_type: Some(if i % 3 == 0 { "Point" } else { "LineString" }),
-            id: Some(Value::Number(i as f64)),
-            properties: Properties::Tags(table.clone(), start, end),
-            ..Default::default()
+        .map(|(i, (start, end))| {
+            let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
+            input.geom_type = Some(if i % 3 == 0 { "Point" } else { "LineString" });
+            input.id = Some(Value::Number(i as f64));
+            input
         })
         .collect()
 }
@@ -35,11 +36,11 @@ fn check(plan: &FilterPlan, expressions: &[Arc<Expression>], batch: &[Feature], 
     ctx.globals.zoom = z;
     let mut out = vec![true; batch.len() * expressions.len()];
     let reused = plan.evaluate_many(&ctx, batch, &mut out);
-    assert!(ctx.feature.is_none());
+    assert!(ctx.feature().is_none());
     for (row, feature) in out.chunks_exact(expressions.len()).zip(batch) {
-        ctx.feature = Some(feature);
+        ctx.set_feature(feature);
         for (actual, expr) in row.iter().zip(expressions) {
-            assert_eq!(*actual, matches!(expr.evaluate(&mut ctx), Value::Bool(true)));
+            assert_eq!(*actual, matches!(expr.evaluate(&ctx), Value::Bool(true)));
         }
     }
     reused
@@ -90,10 +91,8 @@ fn batch_size_does_not_limit_the_number_of_results() {
 #[test]
 fn missing_and_null_are_distinct_for_has() {
     let filters = filters([json!(["has", "kind"])]);
-    let table = Arc::new(TagTable { keys: vec!["kind".into()], values: vec![Value::Null], tags: vec![0, 0] });
-    let batch: Vec<_> = (0..80)
-        .map(|i| Feature { properties: Properties::Tags(table.clone(), 0, 2 * (i % 2)), ..Feature::default() })
-        .collect();
+    let table = Arc::new(TagTable::new(vec!["kind".into()], vec![Value::Null], vec![0, 0]));
+    let batch: Vec<_> = (0..80).map(|i| Feature::new(Properties::Tags(table.clone(), 0, 2 * (i % 2)))).collect();
     let plan = FilterPlan::compile(&filters, 0.);
     assert_eq!(check(&plan, &filters, &batch, 0.), 78);
     assert_eq!(plan.evaluate_many(&EvalCtx::default(), &[], &mut []), 0);
@@ -113,15 +112,15 @@ fn packed_tag_keys_preserve_missing_and_last_valid_at_the_word_boundary() {
     let plan = FilterPlan::compile(&filters, 0.);
     // Eight fields of eight bits, then nine bits (general path), then an empty dictionary.
     for n in [255, 256, 0] {
-        let table = Arc::new(TagTable {
-            keys: (0..8).map(|i| format!("k{i}").into()).collect(),
-            values: vec![Value::Null; n],
-            tags: vec![0, 0, 7, 254, 7, 0, 7, u32::MAX, 7, 254, 0, 0, 7, 0, 7, 255],
-        });
+        let table = Arc::new(TagTable::new(
+            (0..8).map(|i| format!("k{i}").into()).collect(),
+            vec![Value::Null; n],
+            vec![0, 0, 7, 254, 7, 0, 7, u32::MAX, 7, 254, 0, 0, 7, 0, 7, 255],
+        ));
         let batch: Vec<_> = (0..80)
             .map(|i| {
                 let (start, end) = [(0, 0), (0, 2), (0, 8), (8, 10), (0, 4), (10, 14), (14, 16)][i % 7];
-                Feature { properties: Properties::Tags(table.clone(), start, end), ..Feature::default() }
+                Feature::new(Properties::Tags(table.clone(), start, end))
             })
             .collect();
         assert_eq!(
@@ -157,4 +156,55 @@ fn small_batches_with_geometry() {
     batch[10].geom_type = Some("Custom");
     assert_eq!(check(&plan, &filters, &batch, 0.), 6);
     assert_eq!(check(&plan, &filters, &batch[..7], 0.), 0);
+}
+
+#[test]
+fn image_availability_can_change_between_rows() {
+    let [filter] =
+        filters([json!(["==", ["to-string", ["coalesce", ["image", "first"], ["image", "fallback"]]], "first"])]);
+    let plan = FilterPlan::compile(&[filter], 0.);
+    let features = features(vec![Value::Number(1.)], 64);
+    let available = std::cell::Cell::new(false);
+    let lookup = |name: &str| {
+        if name == "first" {
+            available.set(!available.get());
+            available.get()
+        } else {
+            name == "fallback"
+        }
+    };
+    let ctx = EvalCtx::at_zoom(0.).with_image_lookup(&lookup);
+    let mut rows = [false; 64];
+    plan.evaluate_many(&ctx, &features, &mut rows);
+    assert_eq!(rows, std::array::from_fn(|i| i % 2 == 0));
+}
+
+#[test]
+fn replacing_features_never_reuses_the_previous_state() {
+    let first = Feature::default();
+    let second = Feature::default();
+    let state = ml_style_eval::Object::from_iter([("x".into(), Value::Number(12.))]);
+    let filters = filters([json!(["==", ["feature-state", "x"], 12])]);
+    let plan = FilterPlan::compile(&filters, 8.);
+    let mut ctx = EvalCtx::at_zoom(8.).with_feature(&first).with_feature_state(&state);
+    let mut scan = plan.scan();
+    let mut out = [false];
+    scan.evaluate(&ctx, &mut out);
+    assert!(out[0]);
+    plan.evaluate_many(&ctx, std::slice::from_ref(&second), &mut out);
+    assert!(!out[0]);
+    assert!(std::ptr::eq(ctx.feature_state().unwrap(), &state));
+    ctx.set_feature(&second);
+    assert!(ctx.feature_state().is_none());
+    scan.evaluate(&ctx, &mut out);
+    assert!(!out[0]);
+    ctx.set_feature_with_state(&first, &state);
+    scan.evaluate(&ctx, &mut out);
+    assert!(out[0]);
+    let mut ctx = ctx.with_feature(&second);
+    assert!(ctx.feature_state().is_none());
+    assert_eq!(ctx.globals.zoom, 8.);
+    ctx.set_feature_state(&state);
+    ctx.set_feature(None);
+    assert!(ctx.feature().is_none() && ctx.feature_state().is_none());
 }

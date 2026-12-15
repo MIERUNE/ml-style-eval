@@ -8,6 +8,7 @@ use serde_json::{Value as J, json};
 
 /// Counts refer to declarations. A nested filter counts once.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MigrationReport {
     pub converted_functions: usize,
     pub converted_filters: usize,
@@ -42,7 +43,7 @@ pub fn migrate(style: &mut J) -> MigrationReport {
                 report.skip(format!("layers[{i}].filter"), "Filter exceeds the expression nesting limit.");
             } else if crate::filter::is_legacy(filter) {
                 match modern_filter(filter).filter(|v| {
-                    crate::compile_filter(filter, None).is_ok() && crate::create_filter_expression(v, None).is_ok()
+                    crate::compile_filter(filter, None).is_ok() && crate::compile_filter_expression(v, None).is_ok()
                 }) {
                     Some(new) => {
                         *filter = new;
@@ -76,7 +77,7 @@ pub fn migrate(style: &mut J) -> MigrationReport {
                 };
                 match candidate {
                     Err(reason) => report.skip(path(), reason),
-                    Ok(new) => match crate::compile_expression(&new, spec, None, true) {
+                    Ok(new) => match crate::compile_with_spec(&new, spec, None, true) {
                         Err(errors) => report.skip(
                             path(),
                             &format!(

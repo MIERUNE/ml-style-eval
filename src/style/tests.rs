@@ -89,8 +89,8 @@ fn optimize_keeps_nonconstant_inputs_errors_and_layer_groups() {
     for (a, b) in old.compile().iter().zip(new.compile()) {
         assert_eq!((a.same_layout, a.same_ref), (b.same_layout, b.same_ref));
         for (name, _) in a.paint.declarations() {
-            let a = a.paint[name].eval(10.0, None, None, old.global_state());
-            let b = b.paint[name].eval(10.0, None, None, new.global_state());
+            let a = a.paint[name].evaluate(&crate::EvalCtx::at_zoom(10.0));
+            let b = b.paint[name].evaluate(&crate::EvalCtx::at_zoom(10.0));
             if let (Value::Number(a), Value::Number(b)) = (&a, &b) {
                 assert_eq!(a.to_bits(), b.to_bits());
             } else {
@@ -110,7 +110,7 @@ fn compiled_programs_share_only_scalar_state() {
         let compiler = StyleCompiler::new(&style);
         let layers = compiler.compile();
         let layer = &layers[0];
-        let PropValue::Expr(width) = &layer.paint[Paint::LineWidth] else { panic!("missing expression") };
+        let width = layer.paint[Paint::LineWidth].as_expression().unwrap();
         let filter = layer.filter.as_ref().unwrap();
         assert_eq!(Arc::ptr_eq(width.global_state.as_ref().unwrap(), filter.global_state.as_ref().unwrap()), shared);
     }
@@ -141,9 +141,9 @@ fn diagnostics_come_from_the_compilation_they_describe() {
     assert_eq!(compiled.len(), 1);
     // The reported values compile to their defaults. `null` is not reported.
     let road = &layers[0];
-    let paint = |key| road.paint(key).eval(0., None, None, &Default::default());
+    let paint = |key| road.paint(key).evaluate(&crate::EvalCtx::at_zoom(0.));
     let default = Layer::with_defaults("", LayerType::Line, "");
-    let default_paint = |key| default.paint(key).eval(0., None, None, &Default::default());
+    let default_paint = |key| default.paint(key).evaluate(&crate::EvalCtx::at_zoom(0.));
     for key in [Paint::LineColor, Paint::LineOpacity] {
         assert_eq!(paint(key).to_json(), default_paint(key).to_json());
     }
@@ -206,15 +206,15 @@ fn optimize_combines_scalar_match_arms_without_removing_explicit_values() {
     ] {
         let Value::Object(props) = Value::from_json(&properties) else { unreachable!() };
         let feature = crate::Feature { properties: Properties::Object(props), ..Default::default() };
-        let eval = |layers: &[Layer], compiler: &StyleCompiler<'_>| {
-            layers[0].paint[Paint::LineColor].eval(10.0, Some(&feature), None, compiler.global_state()).to_json()
+        let eval = |layers: &[Layer]| {
+            layers[0].paint[Paint::LineColor].evaluate(&crate::EvalCtx::at_zoom(10.0).with_feature(&feature)).to_json()
         };
-        assert_eq!(eval(&a, &old), eval(&b, &new));
+        assert_eq!(eval(&a), eval(&b));
     }
     assert!(b[1].layout.is_set(Layout::IconOffset));
 }
 
-fn layers(layers: J) -> Vec<Layer> {
+fn layers(layers: J) -> CompiledLayers {
     StyleCompiler::new(&json!({"version": 8, "layers": layers})).compile()
 }
 
@@ -227,7 +227,7 @@ fn null_uses_defaults_without_erasing_the_declaration() {
     let compiler = StyleCompiler::new(&style);
     let (layers, diagnostics) = compiler.compile_with_diagnostics();
     assert!(diagnostics.is_empty());
-    let eval = |p: &PropValue| p.eval(0., None, None, compiler.global_state()).to_json();
+    let eval = |p: &PropValue| p.evaluate(&crate::EvalCtx::at_zoom(0.)).to_json();
     for key in [Paint::LineWidth, Paint::LineColor] {
         assert_eq!(layers[0].paint.declared(key), Some(Declared::Null));
         assert_eq!(layers[1].paint.declared(key), None);
@@ -250,11 +250,11 @@ fn structured_constants_match_literal_expressions() {
         let declaration = json!({"type":ty});
         let spec = Spec::from_json(&declaration);
         for value in values.as_array().unwrap() {
-            let expected = crate::compile_expression(&json!(["literal", value]), &spec, None, true)
+            let expected = crate::compile_with_spec(&json!(["literal", value]), &spec, None, true)
                 .ok()
-                .map(|e| e.evaluate(&mut EvalCtx::default()).to_json());
+                .map(|e| e.evaluate(&EvalCtx::default()).to_json());
             let actual =
-                compile_non_expression(value, &spec).map(|p| p.eval(0., None, None, &Default::default()).to_json());
+                compile_non_expression(value, &spec).map(|p| p.evaluate(&crate::EvalCtx::at_zoom(0.)).to_json());
             assert_eq!(actual, expected, "{ty} {value}");
         }
     }
@@ -284,12 +284,27 @@ fn tokens_resolve_in_values_that_are_neither_expressions_nor_data_driven() {
         "text-field": "{name}", "icon-image": ["literal", "{name}"]
     }}]))[0];
     assert!(l.layout.resolves_tokens("text-field"));
+    assert!(l.layout.resolves_tokens(Layout::TextField));
+    assert!(!l.layout.resolves_tokens("unknown"));
+    assert!(!l.layout.resolves_tokens(Layout::Visibility));
+    assert!(!l.paint.resolves_tokens(Paint::TextColor));
+    assert!(!l.paint.resolves_tokens("icon-image"));
     assert!(!l.layout.resolves_tokens("icon-image"));
     let l = &layers(json!([{"id": "l", "type": "symbol", "layout": {
         "text-field": {"type": "identity", "property": "name"}
     }}]))[0];
     assert!(!l.layout.resolves_tokens("text-field"));
     assert!(l.layout.resolves_tokens("icon-image"));
+}
+
+#[test]
+fn token_lookup_respects_custom_layer_properties() {
+    let input = json!({"layers":[{"type":"custom", "layout":{"text-field":"{label}"}}]});
+    let spec = json!({"layout_custom":{"text-field":{"type":"string"}}});
+    let layers = StyleCompiler::with_spec(&input, &spec).compile();
+    let layout = layers[0].layout_properties();
+    assert!(layout.resolves_tokens("text-field"));
+    assert!(!layout.resolves_tokens("icon-image"));
 }
 
 #[test]
@@ -318,7 +333,7 @@ fn compiled_layers_outlive_borrowed_style_and_spec() {
         [
             StyleCompiler::new(&style).compile(),
             StyleCompiler::with_spec(&style, &reference).compile(),
-            Document::parse(style).layers,
+            Document::parse_lenient(style).layers,
         ]
     };
     for layers in results {
@@ -328,7 +343,7 @@ fn compiled_layers_outlive_borrowed_style_and_spec() {
         assert_eq!(child.source_layer.as_deref(), Some("roads"));
         assert_eq!((child.minzoom, child.maxzoom), (3., 12.));
         assert!(child.filter.is_none());
-        assert_eq!(child.paint("line-width").eval(0., None, None, &Default::default()).as_f64(), Some(3.));
+        assert_eq!(child.paint("line-width").evaluate(&crate::EvalCtx::at_zoom(0.)).as_f64(), Some(3.));
     }
 }
 
@@ -380,9 +395,8 @@ fn sharing_keys_compare_definitions_as_written() {
 
 #[test]
 fn programs_are_shared_within_one_compilation_and_declaration() {
-    fn expr(v: &PropValue) -> &Arc<Expression> {
-        let PropValue::Expr(e) = v else { panic!("expected an expression") };
-        e
+    fn expr(v: &PropValue) -> &Expression {
+        v.as_expression().unwrap()
     }
     let road = json!({
         "id":"road", "type":"line", "filter":["==", ["get", "class"], "road"],
@@ -394,26 +408,26 @@ fn programs_are_shared_within_one_compilation_and_declaration() {
     let compiler = StyleCompiler::new(&style);
     let ls = compiler.compile();
     let width = expr(ls[0].paint(Paint::LineWidth));
-    assert!(Arc::ptr_eq(width, expr(ls[1].paint(Paint::LineWidth))));
+    assert!(std::ptr::eq(width, expr(ls[1].paint(Paint::LineWidth))));
     assert!(Arc::ptr_eq(ls[0].filter.as_ref().unwrap(), ls[1].filter.as_ref().unwrap()));
-    assert!(Arc::ptr_eq(expr(ls[2].paint("heatmap-color")), expr(ls[3].paint("heatmap-color"))));
+    assert!(std::ptr::eq(expr(ls[2].paint("heatmap-color")), expr(ls[3].paint("heatmap-color"))));
     let gap = expr(ls[0].paint(Paint::LineGapWidth));
-    assert!(!Arc::ptr_eq(width, gap));
+    assert!(!std::ptr::eq(width, gap));
     let feature = crate::Feature::default();
-    let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
-    assert_eq!(width.evaluate(&mut ctx).as_f64(), Some(1.));
-    assert_eq!(gap.evaluate(&mut ctx).as_f64(), Some(0.));
-    assert!(!Arc::ptr_eq(width, expr(compiler.compile()[0].paint(Paint::LineWidth))));
+    let ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+    assert_eq!(width.evaluate(&ctx).as_f64(), Some(1.));
+    assert_eq!(gap.evaluate(&ctx).as_f64(), Some(0.));
+    assert!(!std::ptr::eq(width, expr(compiler.compile()[0].paint(Paint::LineWidth))));
 
     let custom = StyleCompiler::with_spec(&style, spec()).compile();
-    assert!(Arc::ptr_eq(expr(custom[0].paint(Paint::LineWidth)), expr(custom[1].paint(Paint::LineWidth))));
-    assert!(!Arc::ptr_eq(expr(custom[0].paint(Paint::LineWidth)), expr(custom[0].paint(Paint::LineGapWidth))));
+    assert!(std::ptr::eq(expr(custom[0].paint(Paint::LineWidth)), expr(custom[1].paint(Paint::LineWidth))));
+    assert!(!std::ptr::eq(expr(custom[0].paint(Paint::LineWidth)), expr(custom[0].paint(Paint::LineGapWidth))));
 }
 
 #[test]
 fn array_defaults_keep_their_layer_identity() {
     let ls = layers(json!([{"type": "symbol"}, {"type": "symbol"}]));
-    let font = |layer: &Layer| layer.layout(Layout::TextFont).eval(0., None, None, &Default::default());
+    let font = |layer: &Layer| layer.layout(Layout::TextFont).evaluate(&crate::EvalCtx::at_zoom(0.));
     let first = font(&ls[0]);
     let second = font(&ls[1]);
     assert!(matches!(first, Value::Array(_)));
@@ -433,7 +447,9 @@ fn sharing_preserves_literal_order_and_signed_zero() {
         {"type":"line","paint":{"line-offset":["number",["get","x"],-0.0]}}
     ]));
     for (layer, expected) in ls.iter().zip([0.0f64, -0.0]) {
-        let n = layer.paint(Paint::LineOffset).eval(0., Some(&crate::Feature::default()), None, &Default::default());
+        let n = layer
+            .paint(Paint::LineOffset)
+            .evaluate(&crate::EvalCtx::at_zoom(0.).with_feature(&crate::Feature::default()));
         assert_eq!(n.as_f64().unwrap().to_bits(), expected.to_bits());
     }
 }
@@ -466,7 +482,7 @@ fn indexed_groups_preserve_first_match_and_json_equality() {
     const REF_PROPERTIES: [&str; 7] = ["type", "source", "source-layer", "minzoom", "maxzoom", "filter", "layout"];
     let typed: Vec<_> = resolved.filter(|l| l["type"].is_string()).collect();
     let style = json!({"layers": definitions});
-    for compiled in [StyleCompiler::new(&style).compile(), Document::parse(style).layers] {
+    for compiled in [StyleCompiler::new(&style).compile(), Document::parse_lenient(style).layers] {
         assert_eq!(compiled.len(), typed.len());
         for (i, layer) in compiled.iter().enumerate() {
             let first =
@@ -560,6 +576,8 @@ fn generated_keys_match_the_reference_table() {
             let key = K::from_name(name).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(key.name(), name.as_str());
             assert_ne!(key.types() >> index & 1, 0, "{name} of {ty}");
+            let tokens = spec()[format!("{kind}_{ty}")][name.as_str()]["tokens"] == true;
+            assert_eq!(key.supports_tokens(), tokens, "{name} of {ty}");
             assert_eq!(K::slots(index)[key.slot()], Some(key), "{name} of {ty}");
             let actual = &crate::keys::SPECS[K::IDS[index][key.slot()] as usize];
             assert!(crate::expected_type(actual).is_some(), "unhandled type for {ty}.{name}");
@@ -588,7 +606,7 @@ fn generated_keys_match_the_reference_table() {
 fn properties_are_found_by_key_or_by_name() {
     let l = &layers(json!([{"id": "l", "type": "line", "paint": {"line-width": 2, "line-blur": null}}]))[0];
     assert!(std::ptr::eq(&l.paint[Paint::LineWidth], &l.paint["line-width"]));
-    assert_eq!(l.paint(Paint::LineWidth).eval(0.0, None, None, &Default::default()).as_f64(), Some(2.0));
+    assert_eq!(l.paint(Paint::LineWidth).evaluate(&crate::EvalCtx::at_zoom(0.0)).as_f64(), Some(2.0));
     assert_eq!(l.paint.declared(Paint::LineBlur), Some(Declared::Null));
     assert!(l.paint.get(Paint::FillColor).is_none() && l.paint.get("fill-color").is_none());
     assert!(l.layout.get(Layout::Visibility).is_some() && l.layout.get("line-cap").is_some());
@@ -606,7 +624,7 @@ fn properties_are_found_by_key_or_by_name() {
         {"id": "e", "type": "fill-extrusion", "paint": {"fill-extrusion-height": 7}}
     ]});
     let ls = StyleCompiler::with_spec(&style, &table).compile();
-    let at = |p: &PropValue| p.eval(0.0, None, None, &Default::default()).as_f64();
+    let at = |p: &PropValue| p.evaluate(&crate::EvalCtx::at_zoom(0.0)).as_f64();
     assert_eq!((at(&ls[0].paint["line-glow"]), ls[0].paint.declared("line-glow")), (Some(5.0), Some(Declared::Value)));
     assert_eq!(at(ls[0].paint(Paint::LineWidth)), Some(1.0));
     assert!(ls[0].paint.get(Paint::LineColor).is_none() && ls[0].layout.get(Layout::Visibility).is_some());
@@ -618,11 +636,11 @@ fn properties_are_found_by_key_or_by_name() {
 
 #[test]
 fn documents_list_sprites_and_glyphs() {
-    let doc = Document::parse(json!({"version": 8, "glyphs": "/g/{fontstack}/{range}.pbf",
+    let doc = Document::parse_lenient(json!({"version": 8, "glyphs": "/g/{fontstack}/{range}.pbf",
         "sprite": [{"id": "a", "url": "/a"}, {"id": "b"}, {"id": "c", "url": "/c"}], "layers": []}));
     let ids: Vec<_> = doc.sprites.iter().map(|s| (s.id.as_str(), s.url.as_str())).collect();
     assert_eq!(ids, [("a", "/a"), ("c", "/c")]);
     assert_eq!(doc.glyphs.as_deref(), Some("/g/{fontstack}/{range}.pbf"));
-    let doc = Document::parse(json!({"version": 8, "sprite": "/s", "layers": []}));
+    let doc = Document::parse_lenient(json!({"version": 8, "sprite": "/s", "layers": []}));
     assert_eq!(doc.sprites, [Sprite { id: "default".into(), url: "/s".into() }]);
 }

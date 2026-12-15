@@ -20,7 +20,7 @@ fn optimizer_compatibility_cases() {
             StyleCompiler::new(def)
                 .compile()
                 .into_iter()
-                .map(|layer| (layer.id, layer.same_layout, layer.same_ref))
+                .map(|layer| (layer.id().to_owned(), layer.same_layout(), layer.same_ref()))
                 .collect::<Vec<_>>()
         };
         let original = compile(before);

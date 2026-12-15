@@ -4,7 +4,6 @@
 use std::hash::{BuildHasherDefault, Hasher};
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FxHasher>>;
-pub type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
 pub type IndexMap<K, V> = indexmap::IndexMap<K, V, BuildHasherDefault<FxHasher>>;
 
 /// Keys for numeric equality only. Bit-exact caches must preserve signed zero.

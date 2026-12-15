@@ -1,6 +1,6 @@
 //! GeoJSON source options and expressions evaluated by the data provider.
 
-use crate::{Expression, create_expression, value::js_round};
+use crate::{Expression, compile_expression, value::js_round};
 use serde_json::{Map, Value as Json, json};
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ fn source_filter(input: &Json) -> Option<Arc<Expression>> {
         Json::Array(items) if !items.is_empty() => {}
         _ => return None,
     }
-    create_expression(input, &json!({"type": "boolean"}), None).ok().map(Arc::new)
+    compile_expression(input, &json!({"type": "boolean"}), None).ok().map(Arc::new)
 }
 
 #[derive(Debug, Clone)]
@@ -95,7 +95,7 @@ impl ClusterOptions {
 // the accumulated value with the mapped property of the next feature.
 fn cluster_property(name: &str, definition: &Json) -> Option<(Arc<str>, Expression, Expression)> {
     let [reducer, mapper, ..] = definition.as_array()?.as_slice() else { return None };
-    let map = create_expression(mapper, &Json::Null, None).ok()?;
+    let map = compile_expression(mapper, &Json::Null, None).ok()?;
     let expanded;
     let reducer = if let Json::String(operator) = reducer {
         expanded = json!([operator, ["accumulated"], ["get", name]]);
@@ -103,7 +103,7 @@ fn cluster_property(name: &str, definition: &Json) -> Option<(Arc<str>, Expressi
     } else {
         reducer
     };
-    let reduce = create_expression(reducer, &Json::Null, None).ok()?;
+    let reduce = compile_expression(reducer, &Json::Null, None).ok()?;
     Some((Arc::from(name), map, reduce))
 }
 

@@ -6,14 +6,14 @@ use crate::{Expr, Node};
 /// Evaluation can still fail or produce values with observable object identity.
 ///
 /// ```
-/// use ml_style_eval::{Dependencies as D, create_expression};
+/// use ml_style_eval::{analysis::Dependencies as D, compile_expression};
 /// use serde_json::json;
 ///
 /// let input = json!(["==", ["get", "class"], ["global-state", "selected"]]);
 /// let spec = json!({"type": "boolean"});
-/// let dynamic = create_expression(&input, &spec, None).unwrap();
+/// let dynamic = compile_expression(&input, &spec, None).unwrap();
 /// assert_eq!(dynamic.dependencies(), D::FEATURE_PROPERTIES | D::GLOBAL_STATE);
-/// let bound = create_expression(&input, &spec, Some(&json!({"selected": "park"}))).unwrap();
+/// let bound = compile_expression(&input, &spec, Some(&ml_style_eval::GlobalState::from_values(&json!({"selected": "park"})).unwrap())).unwrap();
 /// assert_eq!(bound.dependencies(), D::FEATURE_PROPERTIES);
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

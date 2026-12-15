@@ -5,6 +5,13 @@ description = "Compile and evaluate MapLibre Style Spec expressions, filters, an
 edition = "2024"
 rust-version = "1.100"
 license = "BSD-3-Clause"
+repository = "https://github.com/MIERUNE/ml-style-eval"
+keywords = ["maplibre", "gis", "cartography", "expressions", "wasm"]
+categories = ["science::geo", "wasm"]
+include = [
+    "/src/**", "/reference/v8.json", "/README.md", "/LICENSE", "/docs/**",
+    "/examples/**/*.rs", "/tests/**", "/benches/**/*.rs",
+]
 
 # Keep lint settings local when this crate is a path dependency of a workspace.
 [lints]

@@ -14,19 +14,40 @@ pub enum Declared {
 }
 
 /// Metadata for a generated layout or paint key.
-pub trait Key: Copy + Eq + std::fmt::Debug + 'static {
+/// Only keys generated from the bundled style reference implement this trait.
+/// Use the JSON spelling for custom properties.
+///
+/// ```compile_fail
+/// use ml_style_eval::style::Key;
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// struct Custom;
+/// impl Key for Custom {
+///     fn name(self) -> &'static str { "custom" }
+///     fn from_name(_: &str) -> Option<Self> { Some(Self) }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn storage<K: ml_style_eval::style::Key>() { let _ = K::slots(0); }
+/// ```
+#[expect(private_bounds, reason = "Only generated keys may access property storage")]
+pub trait Key: Storage + Copy + Eq + std::fmt::Debug + 'static {
     /// The exact spelling of this key in a style document.
     fn name(self) -> &'static str;
     /// Resolve the source JSON spelling to a generated key.
     fn from_name(name: &str) -> Option<Self>;
+}
+
+// Generated layout metadata. Keep the supertrait in this private module so
+// consumers cannot supply incompatible slot indices or layer masks.
+pub(crate) trait Storage: Sized {
     /// Storage slot shared by layers that support this key.
-    #[doc(hidden)]
     fn slot(self) -> usize;
+    /// Whether the reference enables substitution in literal strings.
+    fn supports_tokens(self) -> bool;
     /// Bit set of the layer kinds declaring this property.
-    #[doc(hidden)]
     fn types(self) -> u16;
     /// Map storage slots to the valid keys for one layer kind.
-    #[doc(hidden)]
     fn slots(ty: usize) -> &'static [Option<Self>];
 }
 
@@ -61,7 +82,7 @@ impl<'a, K> PropertyName<'a, K> for &'a String {
 pub struct PropertyMap<K: Key> {
     /// Built-in layer kind used to interpret the slot indices.
     ty: Option<usize>,
-    /// By slot ([`Key::slot`]): the position in `written` of the value, or [`DEFAULT`].
+    /// By slot ([`Storage::slot`]): the position in `written` of the value, or [`DEFAULT`].
     index: Box<[u8]>,
     /// The values the layer has of its own, with how it writes them.
     written: Vec<(PropValue, Option<Declared>)>,
@@ -175,9 +196,14 @@ impl<K: Key> PropertyMap<K> {
 
     /// Check whether this label or icon property uses feature substitution for braces.
     /// Expression syntax and feature-dependent functions provide their own values.
+    /// Unknown keys and properties other than `text-field` and `icon-image` return false.
     pub fn resolves_tokens<'n>(&self, name: impl PropertyName<'n, K>) -> bool {
-        let (value, how) = self.entry(name).expect("a property of the layer type");
-        how != Some(Declared::Expression) && value.is_feature_constant()
+        let entry = match name.resolve() {
+            Ok(key) if key.supports_tokens() => self.by_key(key),
+            Err(name) if K::from_name(name).is_some_and(|key| key.supports_tokens()) => self.by_name(name),
+            _ => None,
+        };
+        entry.is_some_and(|(value, how)| how != Some(Declared::Expression) && value.is_feature_constant())
     }
 }
 

@@ -4,6 +4,7 @@ mod geojson;
 mod projected;
 
 use super::expression::CanonicalTileId;
+use crate::value::number::js_min;
 pub(crate) use geojson::distance_geometries;
 use std::sync::Mutex;
 
@@ -384,10 +385,6 @@ fn edge_set_distance(
         }
     }
     nearest.sqrt()
-}
-
-fn js_min(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }
 }
 
 fn point_set_distance(left: &[P], right: &[P], ruler: &CheapRuler) -> f64 {

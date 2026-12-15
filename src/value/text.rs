@@ -224,7 +224,7 @@ mod tests {
                 FormattedSection::default(),
             ],
         };
-        let values = Value::Array(Arc::new(vec![
+        let values = Value::Array(Arc::from(vec![
             Value::Formatted(Arc::new(label)),
             Value::ResolvedImage(image),
             Value::ProjectionDefinition(Arc::new(ProjectionDefinition {
@@ -239,7 +239,7 @@ mod tests {
             })),
             Value::Color(Color::TRANSPARENT),
             Value::Padding([0., -0., f64::NAN, f64::INFINITY]),
-            Value::NumberArray(Arc::new(vec![1e-9, 1e21])),
+            Value::NumberArray(Arc::from(vec![1e-9, 1e21])),
         ]));
         assert_eq!(values.to_js_string(), js_stringify(&values.to_json()));
     }

@@ -7,7 +7,8 @@ mod mvt;
 mod timing;
 
 use ml_style_eval::{
-    EvalCtx, Expression, Feature, FilterBatch, FilterPlan, Globals, LineProgram, Properties, Value,
+    EvalCtx, Expression, Feature, FilterBatch, LineProgram, Properties, Value,
+    plan::FilterPlan,
     style::{Document, LayerType, Paint},
 };
 use serde_json::json;
@@ -26,7 +27,7 @@ fn features() -> Vec<Feature> {
             })) else {
                 unreachable!()
             };
-            Feature { geom_type: Some("LineString"), properties: Properties::Object(props), ..Default::default() }
+            Feature::new(Properties::Object(props)).with_geometry_type("LineString")
         })
         .collect()
 }
@@ -117,15 +118,14 @@ fn compare_filters<'a>(
         let mut hits = 0;
         for (inputs, filters, batches, plans) in &groups {
             for &(zoom, feature, plan) in inputs {
-                let mut ctx = EvalCtx {
-                    globals: Globals { zoom, global_state: Some(doc.global_state.clone()), ..Default::default() },
-                    feature: Some(feature),
-                    ..Default::default()
-                };
+                let mut ctx = EvalCtx::default().with_feature(feature);
+                ctx.globals.zoom = zoom;
+                ctx.globals.global_state = Some(doc.global_state().clone());
+
                 if mode == 2 {
                     let start = out.len();
                     out.resize(start + filters.len(), false);
-                    hits += plans[plan].evaluate(&mut ctx, &mut out[start..]);
+                    hits += plans[plan].evaluate(&ctx, &mut out[start..]);
                     continue;
                 }
                 let mut next = 0;
@@ -151,18 +151,18 @@ fn compare_filters<'a>(
 fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     let style: serde_json::Value = serde_json::from_slice(input).unwrap();
     assert!(style["layers"].as_array().is_some_and(|v| !v.is_empty()));
-    drop(Document::parse(style.clone()));
+    drop(Document::parse_lenient(style.clone()));
     let mut times = [0.; 9];
     for t in &mut times {
         let input = style.clone();
         let start = now();
-        let parsed = Document::parse(input);
+        let parsed = Document::parse_lenient(input);
         *t = now() - start;
         black_box(parsed);
     }
-    let doc = Document::parse(style);
+    let doc = Document::parse_lenient(style);
     times.sort_unstable_by(f64::total_cmp);
-    report(&format!("  {} layers, Document::parse {:.1} us", doc.layers.len(), times[4] * 1000.));
+    report(&format!("  {} layers, Document::parse_lenient {:.1} us", doc.layers().len(), times[4] * 1000.));
     let data = features();
     let contexts = |name: Option<&str>| -> Vec<_> {
         if let Some(t) = tile {
@@ -173,14 +173,14 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     };
     let selected = |l: &ml_style_eval::style::Layer| {
         tile.is_none_or(|t| {
-            l.source.as_deref() == Some(t.source.as_str())
-                && l.minzoom <= t.zoom
-                && t.zoom < l.maxzoom
-                && l.source_layer.as_ref().is_some_and(|k| t.layers.contains_key(k))
+            l.source() == Some(t.source.as_str())
+                && l.minzoom() <= t.zoom
+                && t.zoom < l.maxzoom()
+                && l.source_layer().is_some_and(|k| t.layers.contains_key(k))
         })
     };
     if let Some(t) = tile {
-        assert!(doc.layers.iter().any(selected), "No matching style layers for the tile source and zoom");
+        assert!(doc.layers().iter().any(selected), "No matching style layers for the tile source and zoom");
         report(&format!(
             "  MVT {} at zoom {}, {} features",
             t.source,
@@ -189,11 +189,11 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         ));
     }
     let mut sources = BTreeMap::new();
-    for l in doc.layers.iter().filter(|l| selected(l)) {
-        if let Some(f) = l.filter.as_ref()
+    for l in doc.layers().iter().filter(|l| selected(l)) {
+        if let Some(f) = l.filter()
             && (tile.is_none() || !f.needs_geometry())
         {
-            sources.entry((&l.source, &l.source_layer)).or_insert_with(Vec::new).push(f.clone());
+            sources.entry((l.source(), l.source_layer())).or_insert_with(Vec::new).push(f.clone());
         }
     }
     if let Some(tile) = tile {
@@ -202,42 +202,40 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
             let features = &tile.layers[name];
             let plan = FilterPlan::compile(filters, tile.zoom);
             let width = filters.len();
-            let mut ctx = EvalCtx {
-                globals: Globals {
-                    zoom: tile.zoom,
-                    global_state: Some(doc.global_state.clone()),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let mut ctx = EvalCtx::default();
+            ctx.globals.zoom = tile.zoom;
+            ctx.globals.global_state = Some(doc.global_state().clone());
+
             compare(&format!("filter plan {name}"), ["single", "many"], |mode, out| {
                 out.resize(features.len() * width, false);
                 if mode == 1 {
                     return plan.evaluate_many(&ctx, features, out) * width;
                 }
                 for (feature, row) in features.iter().zip(out.chunks_exact_mut(width)) {
-                    ctx.feature = Some(feature);
-                    plan.evaluate(&mut ctx, row);
+                    ctx.set_feature(feature);
+                    plan.evaluate(&ctx, row);
                 }
                 0
             });
         }
     }
-    let groups = sources.into_iter().map(|((_, name), filters)| (contexts(name.as_deref()), filters));
+    let groups = sources.into_iter().map(|((_, name), filters)| (contexts(name), filters));
     compare_filters("filter", &doc, groups);
     if tile.is_none() {
         gsi::measure(&doc);
     }
     use Paint::*;
     let mut by_layer = BTreeMap::new();
-    for l in doc.layers.iter().filter(|l| l.ty == LayerType::Line && selected(l) && !LineProgram::is_shared(l)) {
+    for l in
+        doc.layers().iter().filter(|l| l.layer_type() == &LayerType::Line && selected(l) && !LineProgram::is_shared(l))
+    {
         let props = [LineOpacity, LineWidth, LineGapWidth, LineOffset, LineBlur].map(|k| l.paint(k));
         if tile.is_some() && (props.iter().any(|p| p.needs_geometry()) || l.paint(LineColor).needs_geometry()) {
             continue;
         }
         let full = LineProgram::build(l);
         let partial = if full.is_none() { LineProgram::build_partial(l) } else { None };
-        let name = tile.and(l.source_layer.as_deref());
+        let name = tile.and(l.source_layer());
         by_layer.entry(name).or_insert_with(Vec::new).push((props, l.paint(LineColor), full, partial));
     }
     let mut lines: Vec<_> = by_layer
@@ -253,8 +251,8 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         .iter()
         .flat_map(|(inputs, programs)| {
             programs.iter().filter_map(move |(props, _, _, _)| {
-                let ml_style_eval::PropValue::Expr(e) = props[1] else { return None };
-                if e.kind != ml_style_eval::Kind::Composite || inputs.is_empty() {
+                let e = props[1].as_expression()?;
+                if e.kind() != ml_style_eval::Kind::Composite || inputs.is_empty() {
                     return None;
                 }
                 Some((inputs, e))
@@ -299,14 +297,14 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         #[cfg(target_arch = "wasm32")]
         let plans = prepare();
         compare("line-width", ["single", "prepared"], |mode, out| {
-            let mut ctx = EvalCtx {
-                globals: Globals { zoom, global_state: Some(doc.global_state.clone()), ..Default::default() },
-                ..Default::default()
-            };
+            let mut ctx = EvalCtx::default();
+            ctx.globals.zoom = zoom;
+            ctx.globals.global_state = Some(doc.global_state().clone());
+
             for ((inputs, expr), plan) in widths.iter().zip(&plans) {
                 for &(_, feature) in inputs.iter() {
-                    ctx.feature = Some(feature);
-                    let v = if mode == 0 { expr.evaluate(&mut ctx) } else { plan.evaluate(&mut ctx) };
+                    ctx.set_feature(feature);
+                    let v = if mode == 0 { expr.evaluate(&ctx) } else { plan.evaluate(&ctx) };
                     out.push(v.as_f64().unwrap().to_bits());
                 }
             }
@@ -321,22 +319,21 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     // the features once, but start every timed scan with a cold dictionary.
     if let Some(tile) = tile {
         let mut scans = Vec::new();
-        for layer in doc.layers.iter().filter(|l| l.ty == LayerType::Line && selected(l)) {
-            if layer.filter.as_ref().is_some_and(|f| f.needs_geometry()) {
+        for layer in doc.layers().iter().filter(|l| l.layer_type() == &LayerType::Line && selected(l)) {
+            if layer.filter().is_some_and(|f| f.needs_geometry()) {
                 continue;
             }
             let (Some(full), Some(fixed)) = (LineProgram::build(layer), LineProgram::build_at_zoom(layer, zoom)) else {
                 continue;
             };
-            let features = tile.layers[layer.source_layer.as_ref().unwrap()]
+            let features = tile.layers[layer.source_layer().unwrap()]
                 .iter()
                 .filter(|f| {
-                    let mut ctx = EvalCtx {
-                        feature: Some(f),
-                        globals: Globals { zoom, global_state: Some(doc.global_state.clone()), ..Default::default() },
-                        ..Default::default()
-                    };
-                    layer.filter.as_ref().is_none_or(|e| predicate(e, &mut ctx))
+                    let mut ctx = EvalCtx::default().with_feature(f);
+                    ctx.globals.zoom = zoom;
+                    ctx.globals.global_state = Some(doc.global_state().clone());
+
+                    layer.filter().is_none_or(|e| predicate(e, &mut ctx))
                 })
                 .collect::<Vec<_>>();
             scans.push((features, full, fixed));
@@ -346,7 +343,8 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
             for (features, full, fixed) in &scans {
                 let mut batch = if mode == 2 { fixed } else { full }.batch(zoom);
                 for f in features {
-                    let result = if mode == 0 { full.eval(f, zoom) } else { batch.eval(f) };
+                    let input = EvalCtx::at_zoom(zoom).with_feature(f);
+                    let result = if mode == 0 { full.evaluate(&input) } else { batch.evaluate(&input) };
                     out.push(result.map(|v| {
                         hits += 1;
                         ([v.opacity, v.width, v.gap, v.offset, v.blur].map(f64::to_bits), rgb(v.color))
@@ -358,20 +356,23 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     }
     compare("six line properties", ["single", "full", "allow partial"], |mode, out| {
         let mut hits = 0;
+        let mut ctx = EvalCtx::default();
         for (inputs, programs) in &mut lines {
             for &(zoom, feature) in inputs.iter() {
+                ctx.globals.zoom = zoom;
+                ctx.set_feature(feature);
                 for (props, color, program, partial) in programs.iter_mut() {
                     let result = match (mode, program, partial) {
                         (0, _, _) => None,
-                        (_, Some(p), _) => p.eval(feature, zoom),
-                        (2, None, Some(p)) => p.eval(feature, zoom, &doc.global_state),
+                        (_, Some(p), _) => p.evaluate(&ctx),
+                        (2, None, Some(p)) => p.evaluate(&ctx),
                         _ => None,
                     };
                     if let Some(v) = result {
                         out.push(([v.opacity, v.width, v.gap, v.offset, v.blur], rgb(v.color)));
                         hits += 1;
                     } else {
-                        let eval = |p: &ml_style_eval::PropValue| p.eval(zoom, Some(feature), None, &doc.global_state);
+                        let eval = |p: &ml_style_eval::PropValue| p.evaluate(&ctx);
                         out.push((props.map(|p| eval(p).as_f64().unwrap()), rgb(&eval(color))));
                     }
                 }

@@ -1,4 +1,4 @@
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, create_expression};
+use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, compile_expression};
 use serde_json::{Value, json};
 use std::{f64::consts::TAU, hint::black_box, time::Instant};
 #[path = "support/ci.rs"]
@@ -16,21 +16,22 @@ fn ring(center: f64, radius: f64) -> Vec<[f64; 2]> {
 }
 
 fn measure(input: &Value, ty: &'static str, geometry: Vec<Vec<[f64; 2]>>) {
-    let expr = create_expression(input, &json!({}), None).unwrap();
-    let feature = Feature { geom_type: Some(ty), geometry: Some(geometry), ..Default::default() };
-    let mut ctx = EvalCtx {
-        feature: Some(&feature),
-        canonical: Some(CanonicalTileId { z: 0, x: 0, y: 0 }),
-        ..Default::default()
-    };
-    let expected = expr.evaluate_without_error_handling(&mut ctx).unwrap();
+    let expr = compile_expression(input, &json!({}), None).unwrap();
+    let mut feature = Feature::default();
+    feature.geom_type = Some(ty);
+    feature = feature.with_geometry(geometry);
+
+    let mut ctx = EvalCtx::default().with_feature(&feature);
+    ctx.canonical = Some(CanonicalTileId { z: 0, x: 0, y: 0 });
+
+    let expected = expr.try_evaluate(&ctx).unwrap();
     assert!(expected.truthy(), "{input} returned {expected:?}");
     let mut times = Vec::new();
     let rounds = if ci::SAMPLING { 3 } else { 9 };
     for _ in 0..rounds {
         let start = Instant::now();
         for _ in 0..CALLS {
-            black_box(expr.evaluate_without_error_handling(black_box(&mut ctx)).unwrap());
+            black_box(expr.try_evaluate(black_box(&ctx)).unwrap());
         }
         times.push(start.elapsed());
     }

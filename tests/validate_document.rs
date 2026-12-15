@@ -26,30 +26,31 @@ fn checked_loading_preserves_diagnostics_and_distinguishes_errors_from_warnings(
     style["layers"].as_array_mut().unwrap().push(json!({"id":"edge","ref":"road"}));
     let warnings = validate(&style);
     assert!(!warnings.is_empty() && warnings.iter().all(|d| d.severity == Warning));
-    let doc = Document::try_parse(style.clone()).unwrap();
-    assert_eq!(doc.layers.len(), 2);
-    assert_eq!(doc.sources[0].0, "roads");
-    assert_eq!(doc.light.unwrap().evaluate("intensity", 0.).unwrap().as_f64(), Some(0.25));
+    let doc = Document::parse(style.clone()).unwrap();
+    assert_eq!(doc.layers().len(), 2);
+    assert_eq!(doc.sources()[0].0, "roads");
+    assert_eq!(doc.light().unwrap().evaluate("intensity", 0.).unwrap().as_f64(), Some(0.25));
     assert_eq!(Document::parse_with_diagnostics(style.clone()).1, warnings);
 
     style["layers"][0]["filter"] = json!(["=="]);
     let errors = validate(&style);
     expect(&errors, Error, Compilation, "layers[0].filter");
-    assert_eq!(Document::try_parse(style.clone()).unwrap_err().as_ref(), errors);
+    assert_eq!(Document::parse(style.clone()).unwrap_err().as_ref(), errors);
+    assert!(Document::parse_lenient(style.clone()).layers()[0].filter().is_none());
     let (doc, diagnostics) = Document::parse_with_diagnostics(style);
     assert_eq!(diagnostics, errors);
-    assert_eq!(doc.layers.len(), 2);
-    assert!(doc.layers.iter().all(|l| l.filter.is_none()));
+    assert_eq!(doc.layers().len(), 2);
+    assert!(doc.layers().iter().all(|l| l.filter().is_none()));
 }
 
 #[test]
 fn checked_loading_handles_missing_layers_and_invalid_roots() {
     for style in [Value::Null, json!([]), json!({}), json!({"version":8,"sources":{},"sky":42,"layers":false})] {
         let expected = validate(&style);
-        assert_eq!(Document::try_parse(style.clone()).unwrap_err().as_ref(), expected);
+        assert_eq!(Document::parse(style.clone()).unwrap_err().as_ref(), expected);
         let (doc, diagnostics) = Document::parse_with_diagnostics(style);
         assert_eq!(diagnostics, expected);
-        assert!(doc.layers.is_empty());
+        assert!(doc.layers().is_empty());
     }
 }
 
@@ -158,4 +159,33 @@ fn document_fields_match_upstream_diagnostics() {
             .collect();
         assert_eq!(json!(errors), case["errors"], "{style}");
     }
+}
+
+#[test]
+fn paint_transitions_require_an_eligible_property_and_valid_timing() {
+    let valid = line(json!({"line-width-transition":{"duration":100,"delay":0}}));
+    assert!(Document::parse(valid.clone()).is_ok());
+    assert!(ml_style_eval::style::StyleCompiler::new(&valid).layer_diagnostics().is_empty());
+    for paint in [
+        json!({"line-width-transition":null}),
+        json!({"line-width-transition":{"duration":-1}}),
+        json!({"line-width-transition":{"delay":"fast"}}),
+        json!({"line-width-transition":{"unknown":1}}),
+        json!({"line-unknown-transition":{}}),
+        json!({"line-gradient-transition":{}}),
+    ] {
+        assert!(Document::parse(line(paint.clone())).is_err(), "{paint}");
+    }
+}
+
+#[test]
+fn host_sources_skip_schema_checks_but_layer_validation_still_runs() {
+    let mut style = json!({"version":8,"sources":{"screen":{"type":"canvas"}},
+        "layers":[{"id":"screen","type":"raster","source":"screen"}]});
+    assert!(Document::parse(style.clone()).is_ok());
+    style["layers"][0]["paint"] = json!({"raster-opacity":2});
+    assert!(Document::parse(style.clone()).is_err());
+    style["layers"][0]["paint"] = json!({});
+    style["sources"]["screen"] = json!({"type":"geojson","data":{}});
+    assert!(Document::parse(style).is_err());
 }

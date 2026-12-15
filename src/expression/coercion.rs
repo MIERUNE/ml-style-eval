@@ -129,7 +129,7 @@ fn parse_padding(input: &Value) -> Option<Value> {
     let sides = match input {
         Value::Padding(_) => return Some(input.clone()),
         Value::Number(n) => [*n; 4],
-        Value::Array(items) => match items.as_slice() {
+        Value::Array(items) => match &**items {
             [all] => [all.as_f64()?; 4],
             [y, x] => [y.as_f64()?, x.as_f64()?, y.as_f64()?, x.as_f64()?],
             [top, x, bottom] => [top.as_f64()?, x.as_f64()?, bottom.as_f64()?, x.as_f64()?],
@@ -142,17 +142,12 @@ fn parse_padding(input: &Value) -> Option<Value> {
 }
 
 // Return the first rejected index without serializing the whole input in diagnostics.
-fn convert_items<T>(input: &Value, parse: impl Fn(&Value) -> Option<T>) -> Result<Arc<Vec<T>>, usize> {
+fn convert_items<T>(input: &Value, parse: impl Fn(&Value) -> Option<T>) -> Result<Arc<[T]>, usize> {
     let items = match input {
-        Value::Array(items) => items.as_slice(),
+        Value::Array(items) => &**items,
         scalar => std::slice::from_ref(scalar),
     };
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, value)| parse(value).ok_or(index))
-        .collect::<Result<Vec<_>, _>>()
-        .map(Arc::new)
+    items.iter().enumerate().map(|(index, value)| parse(value).ok_or(index)).collect::<Result<Arc<[T]>, _>>()
 }
 
 fn convert_array(target: &Type, input: &Value) -> Result<Value, usize> {
@@ -186,7 +181,7 @@ fn parse_variable_anchor_offset_collection(input: &Value) -> Option<Value> {
     let valid = remainder.is_empty()
         && pairs.iter().all(|[anchor, offset]| {
             anchor.as_str().is_some_and(|s| ANCHORS.contains(&s))
-                && matches!(offset, Value::Array(xy) if matches!(xy.as_slice(), [Value::Number(_), Value::Number(_)]))
+                && matches!(offset, Value::Array(xy) if matches!(&**xy, [Value::Number(_), Value::Number(_)]))
         });
     valid.then(|| Value::VariableAnchorOffsetCollection(items.clone()))
 }
@@ -195,7 +190,7 @@ fn parse_variable_anchor_offset_collection(input: &Value) -> Option<Value> {
 pub(crate) fn valid_projection(input: &Value) -> bool {
     match input {
         Value::ProjectionDefinition(_) | Value::String(_) => true,
-        Value::Array(items) => matches!(items.as_slice(), [Value::String(_), Value::String(_), Value::Number(_)]),
+        Value::Array(items) => matches!(&**items, [Value::String(_), Value::String(_), Value::Number(_)]),
         Value::Object(fields) => matches!(
             (fields.get("from"), fields.get("to"), fields.get("transition")),
             (Some(Value::String(_)), Some(Value::String(_)), Some(Value::Number(_)))

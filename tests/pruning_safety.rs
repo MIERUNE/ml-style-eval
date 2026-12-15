@@ -9,7 +9,7 @@ fn line(filter: Value, paint: Value) -> Value {
 
 fn assert_preserved(mut style: Value) {
     let before = style.clone();
-    let options = OptimizationOptions { prune_by_filter: true, ..Default::default() };
+    let options = OptimizationOptions::default().with_prune_by_filter(true);
     let report = optimize_with_options(&mut style, &options);
     assert_eq!(style, before);
     assert_eq!((report.changed, report.matches_pruned, report.constants_folded), (0, 0, 0));
@@ -22,9 +22,9 @@ fn dropped_filters_cannot_restrict_paint_or_inherited_paint_inputs() {
         let paint = json!({"line-width":["match",["get","x"],"a",1,2]});
         let mut style = line(filter, paint.clone());
         style["layers"].as_array_mut().unwrap().push(json!({"id":"copy","ref":"roads","paint":paint}));
-        let doc = Document::parse(style.clone());
-        assert_eq!(doc.layers.len(), 2);
-        assert!(doc.layers.iter().all(|layer| layer.filter.is_none()));
+        let doc = Document::parse_lenient(style.clone());
+        assert_eq!(doc.layers().len(), 2);
+        assert!(doc.layers().iter().all(|layer| layer.filter().is_none()));
         assert_preserved(style);
     }
 }

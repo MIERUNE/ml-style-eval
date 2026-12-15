@@ -2,8 +2,10 @@
 //! programs. A scan owns the bindings and result storage for one worker.
 use super::{FilteredLayer, Layer, Layout, Paint};
 use crate::{
-    Dependencies as D, EvalCtx, FilterPlan, FilterScan, PreparedBindings, PreparedExpression, PropValue, Properties,
-    PropertyKeys, TagTable, Type, Value, hash::HashMap,
+    Dependencies as D, EvalCtx, PreparedBindings, PreparedExpression, PropValue, Properties, PropertyKeys, TagTable,
+    Type, Value,
+    hash::HashMap,
+    plan::{FilterPlan, FilterScan},
 };
 use std::sync::{Arc, Weak};
 
@@ -66,12 +68,12 @@ impl<'a> PropertyPlan<'a> {
             let mut memo = Memo::None;
             // Array and object identity can be observable. Image callbacks must
             // run for every evaluation, even when the program is shared.
-            if let PropValue::Expr(expr) = p
+            if let Some(expr) = p.as_expression()
                 && matches!(expr.expr.ty, Type::Number | Type::Boolean | Type::String | Type::Color)
                 && !expr.dependencies().contains(D::AVAILABLE_IMAGES)
             {
                 let next = programs.len();
-                let index = *shared.entry(Arc::as_ptr(expr)).or_insert(next);
+                let index = *shared.entry(std::ptr::from_ref(expr)).or_insert(next);
                 outputs.push(index);
                 if index != next {
                     continue;
@@ -97,14 +99,7 @@ impl<'a> PropertyPlan<'a> {
     /// Prepare the selected expressions for a zoom. Evaluation still uses
     /// the actual context zoom, bypassing result caches at other zooms.
     pub fn scan(&self, zoom: f64) -> PropertyScan<'_> {
-        let programs = self
-            .programs
-            .iter()
-            .map(|(p, _)| match p {
-                PropValue::Expr(e) => Some(e.prepare_zoom(zoom)),
-                _ => None,
-            })
-            .collect();
+        let programs = self.programs.iter().map(|(p, _)| p.as_expression().map(|e| e.prepare_zoom(zoom))).collect();
         PropertyScan {
             plan: self,
             zoom,
@@ -173,7 +168,7 @@ impl PropertyScan<'_> {
         true
     }
 
-    fn row(&mut self, ctx: &mut EvalCtx, bound: bool, range: std::ops::Range<usize>) {
+    fn row(&mut self, ctx: &EvalCtx, bound: bool, range: std::ops::Range<usize>) {
         self.output.clear();
         // Only a repeated program can reuse a result within this feature.
         let shared = self.plan.outputs.len() != self.plan.programs.len();
@@ -185,7 +180,7 @@ impl PropertyScan<'_> {
             }
             let (p, memo) = self.plan.programs[i];
             let same_zoom = ctx.globals.zoom.to_bits() == self.zoom.to_bits();
-            let mut eval = |bindings: &mut PreparedBindings| match &self.programs[i] {
+            let eval = |bindings: &mut PreparedBindings| match &self.programs[i] {
                 Some(expr) => expr.evaluate_with_defaults(ctx, Some(bindings)),
                 None => p.evaluate(ctx),
             };
@@ -214,7 +209,7 @@ impl PropertyScan<'_> {
     }
 
     /// Return the values in request order, valid until the next call.
-    pub fn evaluate(&mut self, ctx: &mut EvalCtx) -> &[Value] {
+    pub fn evaluate(&mut self, ctx: &EvalCtx) -> &[Value] {
         let bound = self.bind(ctx);
         self.row(ctx, bound, 0..self.plan.outputs.len());
         &self.output
@@ -307,7 +302,7 @@ pub struct LayerScan<'a> {
 impl LayerScan<'_> {
     /// Visit accepted layers in input order. Values are in request order.
     /// Filter and property evaluation use the same actual zoom.
-    pub fn evaluate(&mut self, ctx: &mut EvalCtx, visit: impl FnMut(&Layer, &[Value])) {
+    pub fn evaluate(&mut self, ctx: &EvalCtx, visit: impl FnMut(&Layer, &[Value])) {
         self.evaluate_at_filter_zoom(ctx, ctx.globals.zoom, visit);
     }
 
@@ -316,15 +311,15 @@ impl LayerScan<'_> {
     /// zoom to [LayerPlan::scan] to prepare both sets of expressions.
     pub fn evaluate_at_filter_zoom(
         &mut self,
-        ctx: &mut EvalCtx,
+        ctx: &EvalCtx,
         filter_zoom: f64,
         mut visit: impl FnMut(&Layer, &[Value]),
     ) {
         if filter_zoom.to_bits() == ctx.globals.zoom.to_bits() {
             self.filters.evaluate(ctx, &mut self.matches);
         } else {
-            let mut tile = EvalCtx { globals: crate::Globals { zoom: filter_zoom, ..ctx.globals.clone() }, ..*ctx };
-            self.filters.evaluate(&mut tile, &mut self.matches);
+            let tile = EvalCtx { globals: crate::Globals { zoom: filter_zoom, ..ctx.globals.clone() }, ..*ctx };
+            self.filters.evaluate(&tile, &mut self.matches);
         }
         let width = self.plan.keys.len();
         let mut bound = None;

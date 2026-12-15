@@ -1,5 +1,5 @@
 //! Literal filters and label expressions evaluated against varying properties.
-use ml_style_eval::{EvalCtx, Expression, Feature, Properties, Value, compile_filter, create_expression};
+use ml_style_eval::{EvalCtx, Expression, Feature, Properties, Value, compile_expression, compile_filter};
 use serde_json::{Value as Json, json};
 use std::hint::black_box;
 
@@ -10,15 +10,15 @@ mod timing;
 
 fn feature(value: Json) -> Feature {
     let Value::Object(props) = Value::from_json(&json!({"v":value})) else { unreachable!() };
-    Feature { properties: Properties::Object(props), ..Default::default() }
+    Feature::new(Properties::Object(props))
 }
 
 fn measure(name: &str, expr: &Expression, features: &[Feature], repeats: usize) {
     let run = || {
         for _ in 0..repeats {
             for feature in black_box(features) {
-                let mut ctx = EvalCtx { feature: Some(feature), ..Default::default() };
-                black_box(expr.evaluate_without_error_handling(&mut ctx).unwrap());
+                let ctx = EvalCtx::default().with_feature(feature);
+                black_box(expr.try_evaluate(&ctx).unwrap());
             }
         }
     };
@@ -50,12 +50,12 @@ fn main() {
             let features: Vec<_> = (0..2 * n).map(|i| feature(label((i * 73) % (2 * n)))).collect();
             let repeats = (32768 / features.len()).max(4);
             let index_of = json!(["index-of", ["get", "v"], ["literal", items]]);
-            let expr = create_expression(&index_of, &Json::Null, None).unwrap();
+            let expr = compile_expression(&index_of, &Json::Null, None).unwrap();
             for (i, feature) in features.iter().enumerate() {
                 let value = label((i * 73) % (2 * n));
                 let expected = items.iter().position(|item| *item == value).map_or(-1., |pos| pos as f64);
-                let mut ctx = EvalCtx { feature: Some(feature), ..Default::default() };
-                assert_eq!(expr.evaluate(&mut ctx).as_f64(), Some(expected));
+                let ctx = EvalCtx::default().with_feature(feature);
+                assert_eq!(expr.evaluate(&ctx).as_f64(), Some(expected));
             }
             measure(&format!("index-of/{ty}/{n}"), &expr, &features, repeats);
             let modern = json!(["in", ["get", "v"], ["literal", items]]);
@@ -63,10 +63,8 @@ fn main() {
             legacy.extend(items);
             for (op, filter) in [("in", modern), ("legacy", Json::Array(legacy))] {
                 let expr = compile_filter(&filter, None).unwrap();
-                let count = features
-                    .iter()
-                    .filter(|f| expr.evaluate(&mut EvalCtx { feature: Some(f), ..Default::default() }).truthy())
-                    .count();
+                let count =
+                    features.iter().filter(|f| expr.evaluate(&EvalCtx::default().with_feature(f)).truthy()).count();
                 assert_eq!(count, n);
                 measure(&format!("{op}/{ty}/{n}"), &expr, &features, repeats);
             }
@@ -81,7 +79,7 @@ fn main() {
     ]
     .map(|data| {
         let Value::Object(props) = Value::from_json(&data) else { unreachable!() };
-        Feature { properties: Properties::Object(props), ..Default::default() }
+        Feature::new(Properties::Object(props))
     });
     let input = json!([
         "case",
@@ -89,17 +87,17 @@ fn main() {
         ["concat", ["get", "latin"], "\n", ["get", "name"]],
         ["coalesce", ["get", "english"], ["get", "name"]]
     ]);
-    let label = create_expression(&input, &json!({"type":"formatted"}), None).unwrap();
+    let label = compile_expression(&input, &json!({"type":"formatted"}), None).unwrap();
     for (feature, expected) in labels.iter().zip(["Tokyo\n東京", "Cologne", "Dublin", ""]) {
-        let mut ctx = EvalCtx { feature: Some(feature), ..Default::default() };
-        assert_eq!(label.evaluate_without_error_handling(&mut ctx).unwrap().to_js_string(), expected);
+        let ctx = EvalCtx::default().with_feature(feature);
+        assert_eq!(label.try_evaluate(&ctx).unwrap().to_js_string(), expected);
     }
     measure("label/multilingual", &label, &labels, 8192);
 
     let numbers: Vec<_> = (0..512).map(|i| feature(json!((i - 200) as f64 * 123.45678))).collect();
     for (label, options) in [("decimal", json!({})), ("currency", json!({"currency":"USD"}))] {
         let input = json!(["number-format", ["get", "v"], options]);
-        let expr = create_expression(&input, &Json::Null, None).unwrap();
+        let expr = compile_expression(&input, &Json::Null, None).unwrap();
         measure(label, &expr, &numbers, 64);
     }
     for (name, inputs) in [

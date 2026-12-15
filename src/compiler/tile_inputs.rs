@@ -216,11 +216,11 @@ impl StringResultCache<0> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalCtx, Expression, Feature, Globals, Properties, Value, create_expression};
+    use crate::{EvalCtx, Expression, Feature, Globals, Properties, Value, compile_expression};
     use serde_json::{Value as Json, json};
 
     fn expression(source: Json) -> Expression {
-        let expr = create_expression(&source, &json!({"type":"number"}), None).unwrap();
+        let expr = compile_expression(&source, &json!({"type":"number"}), None).unwrap();
         assert!(expr.compiled.is_some());
         expr
     }
@@ -273,8 +273,8 @@ mod tests {
             let _lock = p.inputs.binding.current.lock().unwrap();
             for (table, value) in [(&a, 2.), (&b, 1.), (&a, 2.)] {
                 let f = feature(table, 0, 2);
-                let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-                assert_eq!(scan.evaluate(&mut ctx).as_f64(), Some(value));
+                let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                assert_eq!(scan.evaluate(&ctx).as_f64(), Some(value));
                 assert_eq!(scan.dictionary.table.as_ptr(), Arc::as_ptr(table));
             }
         }
@@ -295,7 +295,7 @@ mod tests {
         ]));
         let prepared = expr.prepare_zoom(14.);
         let mut scan = prepared.scan();
-        let property = crate::style::PreparedProperty::Expression(prepared.clone());
+        let property = crate::style::PreparedProperty::from(prepared.clone());
         let mut property_scan = property.scan();
         let original = expr.compiled.as_ref().unwrap();
         let specialized = prepared.program.as_ref().unwrap();
@@ -318,10 +318,10 @@ mod tests {
                 for (zoom, expected) in [(14., high), (8., low), (14., high)] {
                     ctx.globals.zoom = zoom;
                     crate::compiler::counts();
-                    assert_eq!(scan.evaluate(&mut ctx).as_f64(), Some(expected));
+                    assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
                     assert_eq!(crate::compiler::counts()[2..], [1, 1, 0]);
                     // A tree fallback would return the same value while both locks are held.
-                    assert_eq!(property_scan.evaluate(&mut ctx).as_f64(), Some(expected));
+                    assert_eq!(property_scan.evaluate(&ctx).as_f64(), Some(expected));
                     assert_eq!(crate::compiler::counts()[2..], [1, 1, 0]);
                 }
             }
@@ -395,7 +395,11 @@ mod tests {
         });
         let filter = json!(["==", ["get", "class"], ["global-state", "target"]]);
         for target in ["road", "other"] {
-            let e = crate::compile_filter(&filter, Some(&json!({"target":target}))).unwrap();
+            let e = crate::compile_filter(
+                &filter,
+                Some(&crate::GlobalState::from_values(&json!({"target":target})).unwrap()),
+            )
+            .unwrap();
             let p = e.compiled.as_ref().unwrap();
             for (end, class) in [(2, "road"), (4, "other"), (6, "other"), (8, "road"), (10, "")] {
                 let f = feature(&table, 0, end);

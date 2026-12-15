@@ -93,10 +93,9 @@ impl ParseCtx<'_> {
                 let output = outputs.len() as u32;
                 let (lt, unique) = match label {
                     J::Number(n) => {
-                        let n = n.as_f64().unwrap();
-                        if n.abs() > 9007199254740991.0 {
+                        let Some(n) = n.as_f64().filter(|n| n.abs() <= 9007199254740991.0) else {
                             return lctx.fail("Branch labels must be integers no larger than 9007199254740991.", &[]);
-                        }
+                        };
                         if n.floor() != n {
                             return lctx.fail("Numeric branch labels must be integer values.", &[]);
                         }

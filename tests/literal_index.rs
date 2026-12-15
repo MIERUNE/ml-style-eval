@@ -1,18 +1,16 @@
 use ml_style_eval::{
-    EvalCtx, Expression, Feature, Object, Properties, RuntimeError, Value, compile_filter, create_expression,
+    EvalCtx, Expression, Feature, Object, Properties, RuntimeError, Value, compile_expression, compile_filter,
 };
 use serde_json::{Value as Json, json};
 
 fn evaluate(expr: &Expression, value: Value) -> Result<Value, RuntimeError> {
     let mut props = Object::default();
     props.insert("v".into(), value.clone());
-    let feature = Feature {
-        id: Some(value),
-        properties: Properties::Object(props.into()),
-        geom_type: Some("LineString"),
-        ..Feature::default()
-    };
-    expr.evaluate_without_error_handling(&mut EvalCtx { feature: Some(&feature), ..EvalCtx::default() })
+    let mut feature = Feature::new(Properties::Object(props.into()));
+    feature.id = Some(value);
+    feature.geom_type = Some("LineString");
+
+    expr.try_evaluate(&EvalCtx::default().with_feature(&feature))
 }
 
 fn legacy(key: &str, values: &[Json]) -> Expression {
@@ -37,7 +35,7 @@ fn membership_is_strict_on_both_sides_of_the_cutoffs() {
             ] {
                 assert_eq!(evaluate(&expr, needle).unwrap().truthy(), hit);
             }
-            assert!(!expr.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap().truthy());
+            assert!(!expr.try_evaluate(&EvalCtx::default()).unwrap().truthy());
         }
     }
 }
@@ -51,7 +49,7 @@ fn strings_and_non_scalar_needles_keep_filter_semantics() {
     assert!(evaluate(&modern, object.clone()).unwrap_err().message.contains("first argument"));
     assert!(!evaluate(&legacy("v", &values), object).unwrap().truthy());
     assert!(evaluate(&legacy("$type", &values), Value::Null).unwrap().truthy());
-    assert!(!legacy("$type", &values).evaluate(&mut EvalCtx::default()).truthy());
+    assert!(!legacy("$type", &values).evaluate(&EvalCtx::default()).truthy());
     for expr in [modern, legacy("v", &values), legacy("$id", &values)] {
         assert!(evaluate(&expr, Value::str("LineString")).unwrap().truthy());
         assert!(!evaluate(&expr, Value::str("linestring")).unwrap().truthy());
@@ -72,7 +70,7 @@ fn index_of_respects_duplicates_and_start_offsets() {
         if let Some(start) = from {
             input.as_array_mut().unwrap().push(json!(start));
         }
-        let expr = create_expression(&input, &Json::Null, None).unwrap();
+        let expr = compile_expression(&input, &Json::Null, None).unwrap();
         assert_eq!(evaluate(&expr, Value::str("match")).unwrap().as_f64(), Some(expected));
         assert_eq!(evaluate(&expr, Value::str("absent")).unwrap().as_f64(), Some(-1.));
         assert!(evaluate(&expr, Value::from_json(&json!([]))).is_err());
@@ -85,7 +83,7 @@ fn numeric_positions_at_the_index_boundary() {
         let mut values: Vec<_> = (0..len).map(|v| json!(v)).collect();
         values[len - 1] = json!(0);
         let input = json!(["index-of", ["get", "v"], ["literal", values]]);
-        let expr = create_expression(&input, &Json::Null, None).unwrap();
+        let expr = compile_expression(&input, &Json::Null, None).unwrap();
         for (needle, expected) in [
             (Value::Number(-0.), 0.),
             (Value::Number((len - 2) as f64), (len - 2) as f64),

@@ -1,6 +1,6 @@
 //! Reuse successful six-output evaluations during a single tile scan.
 use super::{LineProgram, LineResults, LineValues};
-use crate::{Feature, Properties, TagTable, compiler::tile_inputs, hash::HashMap};
+use crate::{EvalCtx, Properties, TagTable, compiler::tile_inputs, hash::HashMap};
 use std::sync::{Arc, Weak};
 
 // Keep the key short and the scratch space bounded on high-cardinality tiles.
@@ -21,7 +21,7 @@ pub struct LineBatch<'a> {
 
 impl LineProgram {
     /// Start a new scan. Reuse the returned batch across features of one
-    /// source layer. For short scans, using [`Self::eval`] directly can be cheaper.
+    /// source layer. For short scans, using [`Self::evaluate`] directly can be cheaper.
     pub fn batch(&self, zoom: f64) -> LineBatch<'_> {
         LineBatch {
             program: self,
@@ -35,9 +35,14 @@ impl LineProgram {
 }
 
 impl<'a> LineBatch<'a> {
-    /// Equivalent to [`LineProgram::eval`] at the batch zoom. Only successful
+    /// Equivalent to [`LineProgram::evaluate`] at the batch zoom. Only successful
     /// results with a small set of MVT property inputs are memoized.
-    pub fn eval(&mut self, feature: &Feature) -> Option<LineValues<'a>> {
+    /// Other zooms bypass the batch cache and use the program's zoom guard.
+    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Option<LineValues<'a>> {
+        let feature = ctx.feature?;
+        if ctx.globals.zoom.to_bits() != self.zoom.to_bits() {
+            return self.program.evaluate(ctx);
+        }
         let Some(key) = self.key(&feature.properties) else {
             return self.program.values(self.program.run(feature, self.zoom, Some(&mut self.dictionary))?);
         };

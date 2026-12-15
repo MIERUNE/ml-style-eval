@@ -9,7 +9,7 @@ fn measure(name: &str, style: &Value) {
     for _ in 0..11 {
         let input = style.clone();
         let start = Instant::now();
-        let document = Document::parse(input);
+        let document = Document::parse_lenient(input);
         let parsed = start.elapsed();
         black_box(&document);
         let start = Instant::now();
@@ -44,7 +44,7 @@ fn measure(name: &str, style: &Value) {
         ci::record(&format!("{name}/{layers}/compile"), compiled.as_secs_f64() * 1e9);
     } else {
         println!(
-            "{name} ({layers} layers): Document::parse {parsed:?}, parse_with_diagnostics {checked:?}, StyleCompiler::new + compile {compiled:?}, optimize {optimized:?}"
+            "{name} ({layers} layers): Document::parse_lenient {parsed:?}, parse_with_diagnostics {checked:?}, StyleCompiler::new + compile {compiled:?}, optimize {optimized:?}"
         );
     }
 }

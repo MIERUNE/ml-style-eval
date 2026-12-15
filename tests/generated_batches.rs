@@ -1,7 +1,7 @@
 #![cfg(feature = "internal-testing")]
 use ml_style_eval::{
-    EvalCtx, Feature, FilterBatch, FilterPlan, FilterSet, LineProgram, PropValue, Properties, TagTable, Value,
-    compile_filter, style::Document,
+    EvalCtx, Feature, FilterBatch, FilterSet, LineProgram, Properties, TagTable, Value, compile_filter,
+    plan::FilterPlan, style::Document,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -42,36 +42,32 @@ fn check_batches(
         .collect();
     let plan = FilterPlan::compile(&filters, stop as f64);
     let batches = FilterBatch::compile(&filters.iter().map(Arc::as_ref).collect::<Vec<_>>());
-    let doc = Document::parse(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
+    let doc = Document::parse_lenient(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
         "line-width":["interpolate",["linear"],["zoom"],0,["number",["get","v"]],stop,["*",scale,["number",["get","v"]]]],
         "line-opacity":["case",["==",["get","v"],scale],0.25,0.75]
     }}]}));
-    let layer = &doc.layers[0];
+    let layer = &doc.layers()[0];
     let line = LineProgram::build(layer).unwrap();
     let mut dictionary: Vec<_> = (0..10).map(|v| json!(v)).collect();
     dictionary.extend([json!(null), json!("road"), json!(true), json!(-0.0), json!("1")]);
     // 15 denotes a missing property.
-    let table = Arc::new(TagTable {
-        keys: vec!["v".into()],
-        values: dictionary.iter().map(Value::from_json).collect(),
-        tags: values.iter().flat_map(|&v| [0, v as u32]).collect(),
-    });
+    let table = Arc::new(TagTable::new(
+        vec!["v".into()],
+        dictionary.iter().map(Value::from_json).collect(),
+        values.iter().flat_map(|&v| [0, v as u32]).collect(),
+    ));
     let tagged = |table: &Arc<TagTable>, i: usize, geom_type| {
         let start = i as u32 * 2;
         let end = if values[i] == 15 { start } else { start + 2 };
-        Feature {
-            properties: Properties::Tags(table.clone(), start, end),
-            geom_type: Some(geom_type),
-            ..Default::default()
-        }
+        Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type(geom_type)
     };
     let mut features = Vec::new();
     if grouped {
         // Long runs with repeated indices exercise row reuse. The same index
         // means something different after a dictionary change.
-        let mut other = TagTable { keys: table.keys.clone(), values: table.values.clone(), tags: table.tags.clone() };
-        other.values.rotate_left(1);
-        let other = Arc::new(other);
+        let mut rotated = table.values().to_vec();
+        rotated.rotate_left(1);
+        let other = Arc::new(TagTable::new(table.keys().to_vec(), rotated, table.tags().to_vec()));
         for dictionary in [&table, &other, &table] {
             for i in 0..32 {
                 let geom = if i % 4 < 2 { "LineString" } else { "Point" };
@@ -83,7 +79,7 @@ fn check_batches(
             let props = dictionary.get(v as usize).map_or_else(|| json!({}), |n| json!({"v":n}));
             let Value::Object(obj) = Value::from_json(&props) else { unreachable!() };
             let geom = if v % 2 == 0 { "LineString" } else { "Point" };
-            features.push(Feature { properties: Properties::Object(obj), geom_type: Some(geom), ..Default::default() });
+            features.push(Feature::new(Properties::Object(obj)).with_geometry_type(geom));
             features.push(tagged(&table, i, geom));
         }
     }
@@ -98,15 +94,15 @@ fn check_batches(
         plan.evaluate_many(&ctx, &features, &mut many);
         let mut scan = line.batch(z);
         for (feature, row) in features.iter().zip(many.chunks_exact(filters.len())) {
-            ctx.feature = Some(feature);
+            ctx.set_feature(feature);
             let expected =
                 filters.iter().map(|f| matches!(f.evaluate_tree(&ctx), Ok(Value::Bool(true)))).collect::<Vec<_>>();
             prop_assert_eq!(row, &expected);
             let mut single = vec![false; filters.len()];
-            let count = plan.evaluate(&mut ctx, &mut single);
+            let count = plan.evaluate(&ctx, &mut single);
             prop_assert_eq!(&single, &expected);
             single.iter_mut().for_each(|v| *v = !*v);
-            prop_assert_eq!(filter_scan.evaluate(&mut ctx, &mut single), count);
+            prop_assert_eq!(filter_scan.evaluate(&ctx, &mut single), count);
             prop_assert_eq!(&single, &expected);
             for (range, batch) in &batches {
                 let result = batch.evaluate(z, feature.geom_type.unwrap(), &feature.properties);
@@ -131,15 +127,16 @@ fn check_batches(
                 }
             }
             let reference = |key: &'static str| {
-                let PropValue::Expr(e) = layer.paint(key) else { panic!("expected expression") };
+                let e = layer.paint(key).as_expression().unwrap();
                 e.evaluate_tree(&ctx).ok().and_then(|v| v.as_f64()).map(f64::to_bits)
             };
             let expected_width = reference("line-width");
             let defaulted = expected_width
-                .or_else(|| width.eval(z, Some(feature), None, &doc.global_state).as_f64().map(f64::to_bits));
-            prop_assert_eq!(cached.eval(z, feature, None, &doc.global_state).map(f64::to_bits), defaulted);
-            let individual = line.eval(feature, z);
-            let grouped = scan.eval(feature);
+                .or_else(|| width.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits));
+            prop_assert_eq!(cached.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).map(f64::to_bits), defaulted);
+            let line_ctx = EvalCtx::at_zoom(z).with_feature(feature);
+            let individual = line.evaluate(&line_ctx);
+            let grouped = scan.evaluate(&line_ctx);
             prop_assert_eq!(individual.is_some(), grouped.is_some());
             if expected_width.is_some() {
                 prop_assert!(individual.is_some());
@@ -175,19 +172,17 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
     // Nine queried fields plus geometry use 56 or 65 bits. Keep property
     // values identical across both runs while changing their dictionary IDs.
     for size in [63, 127] {
-        let mut table = TagTable {
-            keys: (0..8).map(|i| format!("k{}", (i + offset) % 8).into()).collect(),
-            values: vec![Value::Null; size],
-            tags: Vec::new(),
-        };
-        table.keys.push("unused".into());
-        table.values[0] = Value::Number(0.);
-        table.values[size - 1] = Value::Number(1.);
+        let mut keys: Vec<_> = (0..8).map(|i| format!("k{}", (i + offset) % 8).into()).collect();
+        let mut values: Vec<_> = vec![Value::Null; size];
+        let mut indices = Vec::new();
+        keys.push("unused".into());
+        values[0] = Value::Number(0.);
+        values[size - 1] = Value::Number(1.);
         let mut ranges = Vec::new();
         for row in rows {
-            let start = table.tags.len() as u32;
+            let start = indices.len() as u32;
             // The dictionary includes an unqueried field and lacks "absent".
-            table.tags.extend([8, (size - 1) as u32]);
+            indices.extend([8, (size - 1) as u32]);
             for (key, &v) in row.iter().enumerate() {
                 let index = match v {
                     0 => continue,
@@ -195,11 +190,11 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
                     2 => size - 1,
                     _ => 1,
                 };
-                table.tags.extend([key as u32, index as u32]);
+                indices.extend([key as u32, index as u32]);
             }
-            ranges.push((start, table.tags.len() as u32));
+            ranges.push((start, indices.len() as u32));
         }
-        let table = Arc::new(table);
+        let table = Arc::new(TagTable::new(keys, values, indices));
         for i in 0..48 {
             let (start, end) = ranges[(i / 4) % ranges.len()];
             let geom_type = match i {
@@ -207,10 +202,10 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
                 34..=35 => Some("MultiLineString"),
                 _ => [None, Some("Point"), Some("LineString"), Some("Polygon")][(i / 2) % 4],
             };
-            features.push(Feature {
-                properties: Properties::Tags(table.clone(), start, end),
-                geom_type,
-                ..Default::default()
+            features.push({
+                let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
+                input.geom_type = geom_type;
+                input
             });
         }
     }
@@ -219,7 +214,7 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
     let mut output = vec![true; features.len() * filters.len()];
     plan.evaluate_many(&ctx, &features, &mut output);
     for (i, (f, row)) in features.iter().zip(output.chunks_exact(filters.len())).enumerate() {
-        ctx.feature = Some(f);
+        ctx.set_feature(f);
         for (j, filter) in filters.iter().enumerate() {
             let expected = matches!(filter.evaluate_tree(&ctx), Ok(Value::Bool(true)));
             prop_assert_eq!(row[j], expected, "row {}, filter {}", i, j);
@@ -228,4 +223,44 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
     let (packed, wide) = output.split_at(output.len() / 2);
     prop_assert_eq!(packed, wide);
     Ok(())
+}
+
+proptest! {
+    #[test]
+    fn changing_state_and_zoom_preserves_line_results(
+        samples in prop::collection::vec((prop::option::of(-100i16..100), 0u8..40), 1..16),
+    ) {
+        use ml_style_eval::style::Paint;
+        let doc = Document::parse_lenient(json!({"layers":[{"id":"road","type":"line","paint":{
+            "line-width":["number",["get","width"]],
+            "line-opacity":["number",["get","opacity"]],
+            "line-offset":["interpolate",["linear"],["zoom"],0,0,16,["number",["feature-state","offset"],2]]
+        }}]}));
+        let layer = &doc.layers()[0];
+        let offset = layer.paint(Paint::LineOffset);
+        let expr = offset.as_expression().unwrap();
+        let plan = layer.prepare_properties([Paint::LineOffset]).unwrap();
+        let mut properties = plan.scan(8.);
+        let mut numbers = offset.number_evaluator_at_zoom(8.);
+        let mut partial = LineProgram::build_partial(layer).unwrap();
+        let table = TagTable::new(
+            vec!["width".into(), "opacity".into()],
+            vec![Value::Number(3.), Value::Number(0.5)],
+            vec![0, 0, 1, 1],
+        );
+        let feature = Feature::new(Properties::Tags(Arc::new(table), 0, 4));
+        for (value, half_zoom) in samples {
+            let mut state = ml_style_eval::Object::new();
+            if let Some(v) = value {
+                state.insert("offset".into(), Value::Number(f64::from(v)));
+            }
+            for z in [8., f64::from(half_zoom) / 2., 8.] {
+                let ctx = EvalCtx::at_zoom(z).with_feature(&feature).with_feature_state(&state);
+                let expected = expr.evaluate_tree(&ctx).unwrap().as_f64().unwrap().to_bits();
+                prop_assert_eq!(properties.evaluate(&ctx)[0].as_f64().unwrap().to_bits(), expected);
+                prop_assert_eq!(numbers.evaluate(&ctx).unwrap().to_bits(), expected);
+                prop_assert_eq!(partial.evaluate(&ctx).unwrap().offset.to_bits(), expected);
+            }
+        }
+    }
 }

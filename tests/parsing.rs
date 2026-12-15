@@ -1,4 +1,4 @@
-use ml_style_eval::{EvalCtx, create_expression};
+use ml_style_eval::{EvalCtx, compile_expression};
 use serde_json::json;
 
 #[test]
@@ -13,8 +13,8 @@ fn scalar_shorthand_preserves_literal_coercions_and_errors() {
     ] {
         let spec = json!({"type":ty});
         let parse = |input| {
-            create_expression(input, &spec, None).map(|expr| {
-                let result = expr.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap();
+            compile_expression(input, &spec, None).map(|expr| {
+                let result = expr.try_evaluate(&EvalCtx::default()).unwrap();
                 (expr.type_name(), result.to_json().to_string())
             })
         };
@@ -24,7 +24,7 @@ fn scalar_shorthand_preserves_literal_coercions_and_errors() {
 
 #[test]
 fn unknown_operator_reports_its_name_position() {
-    let errors = create_expression(&json!(["+", 1, ["unknown-op"]]), &json!({"type":"number"}), None).unwrap_err();
+    let errors = compile_expression(&json!(["+", 1, ["unknown-op"]]), &json!({"type":"number"}), None).unwrap_err();
     assert_eq!(errors[0].key, "[2][0]");
     assert!(errors[0].message.contains("unknown-op"));
 }
@@ -32,7 +32,7 @@ fn unknown_operator_reports_its_name_position() {
 #[test]
 fn overloads_report_one_error_after_rejecting_all_candidates() {
     let spec = json!({"type":"boolean"});
-    let mismatch = create_expression(&json!(["all", true, "wrong"]), &spec, None).unwrap_err();
+    let mismatch = compile_expression(&json!(["all", true, "wrong"]), &spec, None).unwrap_err();
     assert_eq!(mismatch.len(), 1);
     assert!(mismatch[0].key.is_empty());
     assert_eq!(
@@ -40,7 +40,7 @@ fn overloads_report_one_error_after_rejecting_all_candidates() {
         "Expected arguments of type (boolean, boolean) | (boolean...), but found (boolean, string) instead."
     );
 
-    let syntax = create_expression(&json!(["all", true, ["unknown-op"]]), &spec, None).unwrap_err();
+    let syntax = compile_expression(&json!(["all", true, ["unknown-op"]]), &spec, None).unwrap_err();
     assert_eq!(syntax.len(), 1);
     assert_eq!(syntax[0].key, "[2][0]");
 }
@@ -55,7 +55,7 @@ fn curve_diagnostics_keep_source_indices_and_validate_the_method_first() {
         (json!(["interpolate", []]), "[1]", "nonempty array starting with its name"),
         (json!(["step", ["zoom"], 1, 3, "wrong"]), "[4]", "number"),
     ] {
-        let errors = create_expression(&input, &json!({"type":"number"}), None).unwrap_err();
+        let errors = compile_expression(&input, &json!({"type":"number"}), None).unwrap_err();
         assert_eq!(errors[0].key, key, "{input}");
         assert!(errors[0].message.contains(message), "{errors:?}");
     }
@@ -64,8 +64,8 @@ fn curve_diagnostics_keep_source_indices_and_validate_the_method_first() {
 #[test]
 fn formatted_sections_consume_only_their_own_options() {
     let input = json!(["format", "A", {"font-scale":2}, "B", "C", {"vertical-align":"top"}]);
-    let expr = create_expression(&input, &json!({"type":"formatted"}), None).unwrap();
-    let result = expr.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap().to_json();
+    let expr = compile_expression(&input, &json!({"type":"formatted"}), None).unwrap();
+    let result = expr.try_evaluate(&EvalCtx::default()).unwrap().to_json();
     let sections = result["sections"].as_array().unwrap();
     assert_eq!(sections.len(), 3);
     assert_eq!(sections[0]["scale"], 2.0);
@@ -84,7 +84,7 @@ fn argument_counts_exclude_the_operator_name() {
             "'number-format' expects two arguments (a number and an options object), but received 1.",
         ),
     ] {
-        let errors = create_expression(&input, &json!({}), None).unwrap_err();
+        let errors = compile_expression(&input, &json!({}), None).unwrap_err();
         assert_eq!(errors.len(), 1, "{input}");
         assert_eq!(errors[0].key, key);
         assert_eq!(errors[0].message, message);
@@ -100,7 +100,7 @@ fn property_errors_identify_the_unsupported_input_or_curve() {
         (json!(["zoom"]), &fixed, "Remove the 'zoom' expression"),
         (json!(["interpolate", ["linear"], ["zoom"], 0, 1, 12, 3]), &stepped, "Use 'step'"),
     ] {
-        let errors = ml_style_eval::create_property_expression(&input, spec, None).unwrap_err();
+        let errors = ml_style_eval::compile_property_expression(&input, spec, None).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].message.contains(hint), "{errors:?}");
     }
@@ -113,9 +113,9 @@ fn zoom_curve_survives_nested_let_and_coalesce() {
     for i in 0..12 {
         input = json!(["let", format!("v{i}"), 1, ["coalesce", input, 0]]);
     }
-    let expr = ml_style_eval::create_property_expression(&input, &spec, None).unwrap();
-    assert_eq!(expr.zoom_stops, [2., 8.]);
-    assert_eq!(expr.interpolation, Some(ml_style_eval::Interpolation::Linear));
+    let expr = ml_style_eval::compile_property_expression(&input, &spec, None).unwrap();
+    assert_eq!(expr.zoom_stops(), [2., 8.]);
+    assert_eq!(expr.interpolation(), Some(ml_style_eval::Interpolation::Linear));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn zoom_diagnostics_preserve_wrapper_precedence() {
         (json!(["coalesce", curve, curve, nested]), "top-level"),
         (json!(["let", "v", nested, ["coalesce", curve, curve]]), "Only one zoom-based"),
     ] {
-        let errors = ml_style_eval::create_property_expression(&input, &spec, None).unwrap_err();
+        let errors = ml_style_eval::compile_property_expression(&input, &spec, None).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].message.contains(message), "{input} {errors:?}");
     }
@@ -147,7 +147,7 @@ fn incomplete_branches_describe_the_expected_pairs() {
         (json!(["step", 1, 0, 5]), "an input and a default output"),
         (json!(["interpolate-hcl", ["linear"], 1, 0, "red", 5]), "an interpolation method and an input"),
     ] {
-        let errors = create_expression(&input, &json!({}), None).unwrap_err();
+        let errors = compile_expression(&input, &json!({}), None).unwrap_err();
         assert_eq!(errors.len(), 1);
         let message = &errors[0].message;
         assert!(message.contains(input[0].as_str().unwrap()) && message.contains(hint), "{message}");
@@ -157,12 +157,12 @@ fn incomplete_branches_describe_the_expected_pairs() {
 #[test]
 fn zoom_curve_wrappers_keep_the_outer_curve_and_check_other_children() {
     let spec = json!({"type":"number","expression":{"parameters":["zoom"],"interpolated":true}});
-    let compile = |input: &serde_json::Value| ml_style_eval::create_property_expression(input, &spec, None);
+    let compile = |input: &serde_json::Value| ml_style_eval::compile_property_expression(input, &spec, None);
     let a = json!(["step", ["zoom"], 0, 3, 1]);
     let b = json!(["step", ["zoom"], 0, 6, 2]);
     let nested = json!(["let", "x", 1, ["coalesce", ["let", "y", 2, a], 0]]);
     let expr = compile(&nested).unwrap();
-    assert_eq!(expr.zoom_stops, compile(&a).unwrap().zoom_stops);
+    assert_eq!(expr.zoom_stops(), compile(&a).unwrap().zoom_stops());
     for input in [json!(["let", "x", b, a]), json!(["coalesce", a, b])] {
         assert!(compile(&input).unwrap_err()[0].message.contains("Only one zoom-based"));
     }
@@ -185,16 +185,33 @@ fn assertion_diagnostics_preserve_operand_indices_and_last_candidate_type() {
             r#"The length argument to "array" must be a positive integer literal"#,
         ),
     ] {
-        let errors = create_expression(&input, &spec, None).unwrap_err();
+        let errors = compile_expression(&input, &spec, None).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].key, key);
         assert_eq!(errors[0].message, message);
     }
-    let expr = create_expression(&json!(["+", 1, ["number", ["get", "x"], false]]), &spec, None).unwrap();
-    let error = expr.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap_err();
+    let expr = compile_expression(&json!(["+", 1, ["number", ["get", "x"], false]]), &spec, None).unwrap();
+    let error = expr.try_evaluate(&EvalCtx::default()).unwrap_err();
     assert_eq!(error.path, "[2]");
     assert_eq!(error.message, "Expected value to be of type number, but found boolean instead.");
     let input = json!(["array", "number", null, ["get", "x"], ["literal", [1, 2]]]);
-    let expr = create_expression(&input, &spec, None).unwrap();
-    assert_eq!(expr.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap().to_js_string(), "[1,2]");
+    let expr = compile_expression(&input, &spec, None).unwrap();
+    assert_eq!(expr.try_evaluate(&EvalCtx::default()).unwrap().to_js_string(), "[1,2]");
+}
+
+#[test]
+fn scans_preserve_raw_errors_and_property_defaults() {
+    let expr =
+        compile_expression(&json!(["number", ["get", "width"]]), &json!({"type":"number", "default":7}), None).unwrap();
+    let feature = ml_style_eval::Feature::default();
+    let ctx = EvalCtx::at_zoom(12.).with_feature(&feature);
+    let mut scan = expr.scan();
+    let prepared = expr.prepare_zoom(12.);
+    let mut fixed = prepared.scan();
+    let error = expr.try_evaluate(&ctx).unwrap_err();
+    assert_eq!(scan.try_evaluate(&ctx).unwrap_err(), error);
+    assert_eq!(prepared.try_evaluate(&ctx).unwrap_err(), error);
+    assert_eq!(fixed.try_evaluate(&ctx).unwrap_err(), error);
+    assert_eq!(scan.evaluate(&ctx).as_f64(), Some(7.));
+    assert_eq!(fixed.evaluate(&ctx).as_f64(), Some(7.));
 }

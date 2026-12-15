@@ -1,7 +1,6 @@
 /// Formatting parameters accepted by `number-format`. Currency takes
-/// precedence over the unit. The locale is retained for API compatibility.
+/// precedence over the unit.
 pub struct NumberFormatOptions<'a> {
-    pub locale: Option<&'a str>,
     pub currency: Option<&'a str>,
     pub unit: Option<&'a str>,
     pub min_fraction_digits: Option<f64>,
@@ -182,13 +181,7 @@ mod tests {
     fn decimal(value: f64, min: Option<f64>, max: Option<f64>) -> String {
         format_number(
             value,
-            &NumberFormatOptions {
-                locale: None,
-                currency: None,
-                unit: None,
-                min_fraction_digits: min,
-                max_fraction_digits: max,
-            },
+            &NumberFormatOptions { currency: None, unit: None, min_fraction_digits: min, max_fraction_digits: max },
         )
     }
 
@@ -219,7 +212,6 @@ mod tests {
     #[test]
     fn decimal_carry_and_affix_precedence() {
         let mut options = NumberFormatOptions {
-            locale: Some("de"),
             currency: Some("usd"),
             unit: Some("mile"),
             min_fraction_digits: None,
@@ -238,7 +230,7 @@ mod tests {
 
     #[test]
     fn currency_precision_distinguishes_absent_options_from_expressions_returning_zero() {
-        use crate::{EvalCtx, create_expression};
+        use crate::{EvalCtx, compile_expression};
         use serde_json::json;
 
         for (value, options, expected) in [
@@ -250,46 +242,46 @@ mod tests {
             (1.0, json!({"currency":"USD","min-fraction-digits":3}), "$1.000"),
         ] {
             let input = json!(["number-format", value, options]);
-            let expr = create_expression(&input, &json!({"type":"string"}), None).unwrap();
-            let formatted = expr.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap();
+            let expr = compile_expression(&input, &json!({"type":"string"}), None).unwrap();
+            let formatted = expr.try_evaluate(&EvalCtx::default()).unwrap();
             assert_eq!(formatted.as_str(), Some(expected), "{input}");
         }
     }
 
     #[test]
     fn conflicting_precision_is_reported_for_constant_and_dynamic_options() {
-        use crate::{EvalCtx, Globals, create_expression};
+        use crate::{EvalCtx, Globals, compile_expression};
         use serde_json::json;
 
         let input = |max| json!(["number-format", 1.65, {"min-fraction-digits":2, "max-fraction-digits":max}]);
         let spec = json!({"type":"string"});
-        let errors = create_expression(&input(json!(1)), &spec, None).unwrap_err();
+        let errors = compile_expression(&input(json!(1)), &spec, None).unwrap_err();
         assert!(errors[0].message.contains("min-fraction-digits") && errors[0].message.contains("max-fraction-digits"));
-        let expr = create_expression(&input(json!(["zoom"])), &spec, None).unwrap();
+        let expr = compile_expression(&input(json!(["zoom"])), &spec, None).unwrap();
         let mut ctx = EvalCtx { globals: Globals { zoom: 1., ..Default::default() }, ..Default::default() };
-        let error = expr.evaluate_without_error_handling(&mut ctx).unwrap_err();
+        let error = expr.try_evaluate(&ctx).unwrap_err();
         assert_eq!(error.path, "[2]");
         assert_eq!(error.message, errors[0].message);
         ctx.globals.zoom = 2.;
-        assert!(expr.evaluate_without_error_handling(&mut ctx).is_ok());
+        assert!(expr.try_evaluate(&ctx).is_ok());
     }
 
     #[test]
     fn number_format_checks_precision_before_allocating() {
-        use crate::{EvalCtx, Feature, Properties, Value, create_expression};
+        use crate::{EvalCtx, Feature, Properties, Value, compile_expression};
         use serde_json::json;
 
         let spec = json!({"type":"string"});
         for key in ["min-fraction-digits", "max-fraction-digits"] {
             let input = |digits| json!(["number-format", 1, {(key): digits}]);
-            assert!(create_expression(&input(json!(100)), &spec, None).is_ok());
-            assert!(create_expression(&input(json!(1e30)), &spec, None).is_err());
+            assert!(compile_expression(&input(json!(100)), &spec, None).is_ok());
+            assert!(compile_expression(&input(json!(1e30)), &spec, None).is_err());
             let nested = json!(["concat", "value ", input(json!(["get", "digits"]))]);
-            let expr = create_expression(&nested, &spec, None).unwrap();
+            let expr = compile_expression(&nested, &spec, None).unwrap();
             let Value::Object(props) = Value::from_json(&json!({"digits":101})) else { unreachable!() };
             let feature = Feature { properties: Properties::Object(props), ..Default::default() };
-            let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
-            let error = expr.evaluate_without_error_handling(&mut ctx).unwrap_err();
+            let ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+            let error = expr.try_evaluate(&ctx).unwrap_err();
             assert_eq!(error.path, "[2][2]");
             assert!(error.message.contains(key) && error.message.contains("101"), "{error:?}");
         }

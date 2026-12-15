@@ -1,6 +1,6 @@
 //! Array and string operators, including their distinct index conventions.
 
-use super::{Arc, EvalCtx, EvalResult, Expr, LiteralIndex, RuntimeError, Value, js_number_to_string, runtime_error};
+use super::{EvalCtx, EvalResult, Expr, LiteralIndex, RuntimeError, Value, js_number_to_string, runtime_error};
 
 pub(super) fn at(ctx: &EvalCtx, index: &Expr, input: &Expr, key: &str) -> EvalResult {
     let i = index.eval_number(ctx)?;
@@ -97,7 +97,7 @@ pub(super) fn slice(ctx: &EvalCtx, input: &Expr, begin: &Expr, end: Option<&Expr
             Ok(if start == 0 && stop == items.len() {
                 Value::Array(items)
             } else {
-                Value::Array(Arc::new(items[start..stop.max(start)].to_vec()))
+                Value::Array(items[start..stop.max(start)].into())
             })
         }
         value => Err(runtime_error(

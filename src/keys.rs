@@ -748,7 +748,9 @@ impl Key for Layout {
             _ => None,
         }
     }
+}
 
+impl crate::style::properties::Storage for Layout {
     fn slot(self) -> usize {
         match self {
             Layout::Visibility => 0,
@@ -807,6 +809,10 @@ impl Key for Layout {
             Layout::SymbolHeightAnchor => 46,
             Layout::FillExtrusionRoundedCornerDistance => 1,
         }
+    }
+
+    fn supports_tokens(self) -> bool {
+        matches!(self, Layout::IconImage | Layout::TextField)
     }
 
     fn types(self) -> u16 {
@@ -1529,7 +1535,9 @@ impl Key for Paint {
             _ => None,
         }
     }
+}
 
+impl crate::style::properties::Storage for Paint {
     fn slot(self) -> usize {
         match self {
             Paint::Resampling => 0,
@@ -1617,6 +1625,10 @@ impl Key for Paint {
             Paint::FillExtrusionBase => 7,
             Paint::FillExtrusionVerticalGradient => 8,
         }
+    }
+
+    fn supports_tokens(self) -> bool {
+        false
     }
 
     fn types(self) -> u16 {
@@ -1758,13 +1770,12 @@ impl Light {
 impl crate::style::root::Section for Light {
     const NAME: &'static str = "light";
     const FIELDS: &'static [crate::style::root::Field] = LIGHT;
-}
-
-impl crate::style::RootKey for Light {
     fn slot(self) -> usize {
         self as usize
     }
+}
 
+impl crate::style::RootKey for Light {
     fn from_name(name: &str) -> Option<Self> {
         LIGHT.iter().position(|field| field.name == name).map(|i| Self::ALL[i])
     }
@@ -1833,13 +1844,12 @@ impl Sky {
 impl crate::style::root::Section for Sky {
     const NAME: &'static str = "sky";
     const FIELDS: &'static [crate::style::root::Field] = SKY;
-}
-
-impl crate::style::RootKey for Sky {
     fn slot(self) -> usize {
         self as usize
     }
+}
 
+impl crate::style::RootKey for Sky {
     fn from_name(name: &str) -> Option<Self> {
         SKY.iter().position(|field| field.name == name).map(|i| Self::ALL[i])
     }
@@ -1905,13 +1915,12 @@ impl Terrain {
 impl crate::style::root::Section for Terrain {
     const NAME: &'static str = "terrain";
     const FIELDS: &'static [crate::style::root::Field] = TERRAIN;
-}
-
-impl crate::style::RootKey for Terrain {
     fn slot(self) -> usize {
         self as usize
     }
+}
 
+impl crate::style::RootKey for Terrain {
     fn from_name(name: &str) -> Option<Self> {
         TERRAIN.iter().position(|field| field.name == name).map(|i| Self::ALL[i])
     }
@@ -1954,13 +1963,12 @@ impl Projection {
 impl crate::style::root::Section for Projection {
     const NAME: &'static str = "projection";
     const FIELDS: &'static [crate::style::root::Field] = PROJECTION;
-}
-
-impl crate::style::RootKey for Projection {
     fn slot(self) -> usize {
         self as usize
     }
+}
 
+impl crate::style::RootKey for Projection {
     fn from_name(name: &str) -> Option<Self> {
         PROJECTION.iter().position(|field| field.name == name).map(|i| Self::ALL[i])
     }

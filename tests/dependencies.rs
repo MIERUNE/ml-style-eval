@@ -1,12 +1,12 @@
 use ml_style_eval::{
-    Dependencies as D, EvalCtx, Kind, LegacyFunction, PropValue, Value, compile_filter, create_expression,
+    EvalCtx, Kind, LegacyFunction, PropValue, Value, analysis::Dependencies as D, compile_expression, compile_filter,
     style::StyleCompiler,
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
 
 fn inputs(input: J) -> D {
-    create_expression(&input, &J::Null, None).unwrap().dependencies()
+    compile_expression(&input, &J::Null, None).unwrap().dependencies()
 }
 
 #[test]
@@ -22,27 +22,27 @@ fn ordinary_and_explicit_object_reads() {
 
 #[test]
 fn folding_uses_the_selected_overload_and_keeps_errors_lazy() {
-    use ml_style_eval::ExecutionPlan;
+    use ml_style_eval::analysis::ExecutionPath;
     for op in ["get", "has"] {
         let literal = json!([op, "key", ["literal", {"key": 3}]]);
-        let folded = create_expression(&literal, &J::Null, None).unwrap();
-        assert!(matches!(folded.explain().execution, ExecutionPlan::Literal));
+        let folded = compile_expression(&literal, &J::Null, None).unwrap();
+        assert!(matches!(folded.explain().execution, ExecutionPath::Literal));
         assert!(folded.dependencies().is_empty());
         assert_eq!(inputs(json!([op, "key"])), D::FEATURE_PROPERTIES);
         assert_eq!(inputs(json!([op, "key", ["global-state", "obj"]])), D::GLOBAL_STATE);
     }
 
     let input = json!(["case", ["has", "bad"], ["error", "bad input"], 7]);
-    let expression = create_expression(&input, &json!({"type":"number"}), None).unwrap();
-    assert_eq!(expression.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap().as_f64(), Some(7.));
-    let error = create_expression(&json!(["error", "deferred"]), &J::Null, None).unwrap();
+    let expression = compile_expression(&input, &json!({"type":"number"}), None).unwrap();
+    assert_eq!(expression.try_evaluate(&EvalCtx::default()).unwrap().as_f64(), Some(7.));
+    let error = compile_expression(&json!(["error", "deferred"]), &J::Null, None).unwrap();
     assert!(error.dependencies().is_empty());
-    assert_eq!(error.evaluate_without_error_handling(&mut EvalCtx::default()).unwrap_err().message, "deferred");
+    assert_eq!(error.try_evaluate(&EvalCtx::default()).unwrap_err().message, "deferred");
 }
 
 #[test]
 fn branches_and_bindings_include_all_potential_inputs() {
-    let e = create_expression(
+    let e = compile_expression(
         &json!([
             "let",
             "selected",
@@ -53,7 +53,7 @@ fn branches_and_bindings_include_all_potential_inputs() {
         None,
     )
     .unwrap();
-    assert_eq!(e.kind, Kind::Composite);
+    assert_eq!(e.kind(), Kind::Composite);
     assert!(e.is_state_dependent());
     assert_eq!(e.dependencies(), D::FEATURE_STATE | D::FEATURE_PROPERTIES | D::ZOOM);
     assert!(!e.needs_geometry());
@@ -67,30 +67,33 @@ fn non_feature_inputs_can_vary_even_for_constant_kind() {
         ("elevation", D::ELEVATION),
         ("accumulated", D::ACCUMULATED),
     ] {
-        let e = create_expression(&json!([op]), &J::Null, None).unwrap();
-        assert_eq!(e.kind, Kind::Constant);
+        let e = compile_expression(&json!([op]), &J::Null, None).unwrap();
+        assert_eq!(e.kind(), Kind::Constant);
         assert_eq!(e.dependencies(), expected);
     }
     assert_eq!(inputs(json!(["is-supported-script", "abc"])), D::SUPPORTED_SCRIPT);
-    let e = create_expression(&json!(["coalesce", ["image", "a"], ["image", "b"]]), &J::Null, None).unwrap();
+    let e = compile_expression(&json!(["coalesce", ["image", "a"], ["image", "b"]]), &J::Null, None).unwrap();
     assert_eq!(e.dependencies(), D::AVAILABLE_IMAGES);
     for name in ["a", "b"] {
         let images = [name.to_string()];
-        let mut ctx = EvalCtx { available_images: Some(&images), ..Default::default() };
-        let Value::ResolvedImage(image) = e.evaluate(&mut ctx) else { panic!() };
+        let mut ctx = EvalCtx::default();
+        ctx.available_images = Some(&images);
+
+        let Value::ResolvedImage(image) = e.evaluate(&ctx) else { panic!() };
         assert_eq!(image.name, name);
     }
-    let mut ctx = EvalCtx::default();
-    assert_eq!(e.evaluate_without_error_handling(&mut ctx).unwrap().as_str(), Some("a"));
-    let trailing_null = create_expression(&json!(["coalesce", ["image", "a"], ["image", ""]]), &J::Null, None).unwrap();
-    assert!(trailing_null.evaluate_without_error_handling(&mut ctx).unwrap().is_null());
+    let ctx = EvalCtx::default();
+    assert_eq!(e.try_evaluate(&ctx).unwrap().as_str(), Some("a"));
+    let trailing_null =
+        compile_expression(&json!(["coalesce", ["image", "a"], ["image", ""]]), &J::Null, None).unwrap();
+    assert!(trailing_null.try_evaluate(&ctx).unwrap().is_null());
 }
 
 #[test]
 fn spatial_predicates_and_legacy_filters() {
     let polygon = json!({"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]});
     for op in ["within", "distance"] {
-        let e = create_expression(&json!([op, polygon]), &J::Null, None).unwrap();
+        let e = compile_expression(&json!([op, polygon]), &J::Null, None).unwrap();
         assert!(e.needs_geometry());
         assert_eq!(e.dependencies(), D::GEOMETRY_TYPE | D::GEOMETRY);
     }
@@ -113,7 +116,7 @@ fn bound_style_and_legacy_properties() {
     let (layers, diagnostics) = StyleCompiler::new(&style).compile_with_diagnostics();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let layer = &layers[0];
-    assert_eq!(layer.filter.as_ref().unwrap().dependencies(), D::FEATURE_PROPERTIES);
+    assert_eq!(layer.filter().unwrap().dependencies(), D::FEATURE_PROPERTIES);
     assert_eq!(layer.paint("line-width").dependencies(), D::ZOOM);
     assert!(layer.paint("line-opacity").dependencies().is_empty());
     for (params, expected) in [
@@ -125,7 +128,7 @@ fn bound_style_and_legacy_properties() {
         ),
     ] {
         let f = LegacyFunction::new(&params, &json!({"type":"number"})).unwrap();
-        assert_eq!(PropValue::Function(Arc::new(f)).dependencies(), expected);
+        assert_eq!(PropValue::from(f).dependencies(), expected);
     }
 }
 
@@ -156,14 +159,14 @@ fn angle_checks_follow_the_layer_even_for_shared_filters() {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].layer_id.as_deref(), Some("line"));
         assert_eq!(errors[0].path, "filter");
-        let filter = layers.iter().find(|l| l.id == "symbol").unwrap().filter.as_ref().unwrap();
+        let filter = layers.iter().find(|l| l.id() == "symbol").unwrap().filter().unwrap();
         assert_eq!(filter.dependencies(), D::PITCH | D::BEARING);
         let mut ctx = EvalCtx::default();
-        assert!(!filter.evaluate(&mut ctx).truthy());
+        assert!(!filter.evaluate(&ctx).truthy());
         for (pitch, bearing, expected) in [(45., -10., true), (45., 10., false), (15., -10., false)] {
             ctx.globals.pitch = pitch;
             ctx.globals.bearing = bearing;
-            assert!(matches!(filter.evaluate(&mut ctx), Value::Bool(b) if b == expected));
+            assert!(matches!(filter.evaluate(&ctx), Value::Bool(b) if b == expected));
         }
     }
 }
@@ -173,13 +176,13 @@ fn angles_are_live_filter_inputs_and_invalid_in_properties() {
     for (op, dep) in [("pitch", D::PITCH), ("bearing", D::BEARING)] {
         let filter = compile_filter(&json!(["all", ["has", "label"], ["==", [op], 0]]), None).unwrap();
         assert_eq!(filter.dependencies(), D::FEATURE_PROPERTIES | dep);
-        assert_eq!(filter.property_keys(), ml_style_eval::PropertyKeys::Known(["label".into()].into()));
-        let angle = create_expression(&json!([op]), &J::Null, None).unwrap();
+        assert_eq!(filter.property_keys(), ml_style_eval::analysis::PropertyKeys::Known(["label".into()].into()));
+        let angle = compile_expression(&json!([op]), &J::Null, None).unwrap();
         let mut ctx = EvalCtx::default();
-        assert_eq!(angle.evaluate(&mut ctx).as_f64(), Some(0.0));
+        assert_eq!(angle.evaluate(&ctx).as_f64(), Some(0.0));
         ctx.globals.pitch = 31.5;
         ctx.globals.bearing = -12.25;
-        assert_eq!(angle.evaluate(&mut ctx).as_f64(), Some(if op == "pitch" { 31.5 } else { -12.25 }));
+        assert_eq!(angle.evaluate(&ctx).as_f64(), Some(if op == "pitch" { 31.5 } else { -12.25 }));
 
         let style = json!({"layers":[{"id":"label","type":"symbol",
             "layout":{"text-size":["+", 1, [op]]}, "paint":{"text-opacity":[op]}}]});

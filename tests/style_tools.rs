@@ -1,5 +1,7 @@
 use ml_style_eval::{
-    ExecutionPlan, PropertyKeys, create_expression,
+    analysis::ExecutionPath,
+    analysis::PropertyKeys,
+    compile_expression,
     style::{self, DiagnosticCode as C, Document, OptimizationOptions, Severity},
 };
 use serde_json::{Value as J, json};
@@ -83,7 +85,7 @@ fn requirements_union_filters_and_widen_unbounded_inputs() {
         {"id":"z","type":"line","source":"map","source-layer":"ways","minzoom":12,"paint":{"line-width":["get",["get","key"]]}},
         {"id":"none","type":"line","source":"map","source-layer":"other","filter":["all",["==","k",1],["==","k",2]]}
     ]));
-    let doc = Document::parse(input);
+    let doc = Document::parse_lenient(input);
     let groups = doc.requirements(0.0..12.);
     assert_eq!(groups.len(), 1);
     let group = groups.values().next().unwrap();
@@ -101,7 +103,7 @@ fn requirements_union_filters_and_widen_unbounded_inputs() {
 fn nonadjacent_match_labels_require_opt_in_and_preserve_fallback() {
     let mut input = document(json!([{"id":"a","type":"line","source":"map","source-layer":"roads",
         "paint":{"line-width":["match",["get","kind"],"a",1,"b",2,["c","d"],1,3],"line-opacity":["+",0.2,0.3]}}]));
-    let options = OptimizationOptions { reorder_labels: true, ..Default::default() };
+    let options = OptimizationOptions::default().with_reorder_labels(true);
     let mut original = input.clone();
     assert_eq!(style::optimize(&mut original), 1);
     let report = style::optimize_with_options(&mut input, &options);
@@ -115,11 +117,11 @@ fn nonadjacent_match_labels_require_opt_in_and_preserve_fallback() {
 
 #[test]
 fn explain_reports_real_bytecode_and_reads() {
-    let expr = create_expression(&json!(["+", ["get", "n"], 1]), &json!({"type":"number"}), None).unwrap();
+    let expr = compile_expression(&json!(["+", ["get", "n"], 1]), &json!({"type":"number"}), None).unwrap();
     let plan = expr.explain();
     assert_eq!(plan.result_type, "number");
     assert!(plan.properties.contains("n"));
-    assert!(matches!(plan.execution, ExecutionPlan::Vm { instructions: 1.., .. }), "{plan:?}");
+    assert!(matches!(plan.execution, ExecutionPath::Vm { instructions: 1.., .. }), "{plan:?}");
 }
 
 #[test]
@@ -132,7 +134,7 @@ fn simplify_only_selected_literal_cases_and_leave_errors_intact() {
         }
     }]));
     let before = style.clone();
-    let opts = OptimizationOptions { simplify_cases: true, fold_constants: false, ..Default::default() };
+    let opts = OptimizationOptions::default().with_simplify_cases(true).with_fold_constants(false);
     assert_eq!(style::optimize_with_options(&mut style, &opts).constants_folded, 1);
     let paint = &style["layers"][0]["paint"];
     assert_eq!(paint["line-width"], json!(["literal", 2.0]));
@@ -153,7 +155,7 @@ fn filter_specialization_is_local_to_each_layer_and_opt_in() {
     let original = style.clone();
     assert_eq!(style::optimize(&mut style), 0);
     assert_eq!(style, original);
-    let opts = OptimizationOptions { prune_by_filter: true, ..Default::default() };
+    let opts = OptimizationOptions::default().with_prune_by_filter(true);
     let report = style::optimize_with_options(&mut style, &opts);
     assert_eq!((report.changed, report.matches_pruned), (3, 3));
     let layers = &style["layers"];
@@ -171,7 +173,7 @@ fn filter_specialization_prunes_nested_labels_and_keeps_fallback() {
         "id":"line","type":"line","filter":[">",["get","rank"],2],
         "paint":{"line-width":["interpolate",["linear"],["zoom"],2,width,10,["*",2,width]]}
     }]));
-    let opts = OptimizationOptions { prune_by_filter: true, ..Default::default() };
+    let opts = OptimizationOptions::default().with_prune_by_filter(true);
     let report = style::optimize_with_options(&mut style, &opts);
     assert_eq!((report.changed, report.matches_pruned), (1, 2));
     let expected = json!(["match", ["get", "rank"], [3], 4, 5, 7, 8]);
@@ -194,7 +196,35 @@ fn filter_specialization_skips_invalid_ambiguous_and_literal_inputs() {
         {"type":"line","minzoom":8,"filter":["any",["<",["zoom"],8],["==",["get","k"],"a"]],"paint":{"line-width":width}}
     ]));
     let original = style.clone();
-    let opts = OptimizationOptions { prune_by_filter: true, fold_constants: false, ..Default::default() };
+    let opts = OptimizationOptions::default().with_prune_by_filter(true).with_fold_constants(false);
     assert_eq!(style::optimize_with_options(&mut style, &opts).changed, 0);
     assert_eq!(style, original);
+}
+
+#[test]
+fn overzoom_keeps_tile_filter_inputs_in_visible_layers() {
+    let mut input = document(json!([
+        {"id":"over","type":"line","source":"map","source-layer":"roads","minzoom":16,"maxzoom":18,
+         "filter":["all",["<",["zoom"],15],["==",["get","class"],"road"]],
+         "paint":{"line-width":["get","width"]}},
+        {"id":"hidden","type":"line","source":"map","source-layer":"roads","maxzoom":16},
+        {"id":"higher","type":"line","source":"map","source-layer":"roads","minzoom":17,
+         "filter":[">=",["zoom"],15]}
+    ]));
+    input["sources"]["map"]["maxzoom"] = json!(14);
+    assert!(!style::lint(&input).iter().any(|d| d.code == C::ImpossibleFilter));
+    let doc = Document::parse_lenient(input);
+    let tile = 14.0..14.0f64.next_up();
+    assert!(doc.requirements(16.0..17.0).is_empty());
+    let groups = doc.requirements_with_filter_zooms(16.0..18.0, tile.clone());
+    let group = groups.values().next().unwrap();
+    assert_eq!(group.layers, ["over"]);
+    assert_eq!(group.constraints.zoom_ranges(), std::slice::from_ref(&tile));
+    assert_eq!(group.properties, PropertyKeys::Known(["width".into(), "class".into()].into()));
+    assert_eq!(group.properties, doc.filtered_property_keys("map", Some("roads"), 16.0..18.0, Some(tile.clone())));
+    assert!(doc.requirements_with_filter_zooms(18.0..20.0, tile).is_empty());
+    assert!(doc.requirements_with_filter_zooms(16.0..18.0, 14.0..14.0).is_empty());
+    assert!(doc.requirements_with_filter_zooms(17.0..17.0, 14.0..16.0).is_empty());
+    let both = doc.requirements_with_filter_zooms(16.0..18.0, 14.0..16.0);
+    assert_eq!(both.values().next().unwrap().layers, ["over", "higher"]);
 }

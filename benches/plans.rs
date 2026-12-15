@@ -3,7 +3,8 @@
 mod mvt;
 use ml_style_eval::{
     EvalCtx, Value,
-    style::{Document, IncrementalCompiler, LayerPlan, LayerType, Paint, StyleCompiler},
+    plan::LayerPlan,
+    style::{Document, IncrementalCompiler, LayerType, Paint, StyleCompiler},
 };
 use serde_json::{Value as J, json};
 use std::{
@@ -39,7 +40,7 @@ fn edits(style: &J) {
         let result = compiler.update(next);
         reused.push(start.elapsed());
         assert_eq!(reference.1, result.1);
-        assert_eq!(reference.0.layers.len(), result.0.layers.len());
+        assert_eq!(reference.0.layers().len(), result.0.layers().len());
     }
     println!(
         "single edit, validated full {:?}, incremental {:?}, reused {}/{} programs",
@@ -68,11 +69,11 @@ fn scan(style: &J, tile: &mvt::Input) {
                 .iter()
                 .filter(|item| {
                     let l = item.layer();
-                    l.ty == ty
-                        && l.source.as_ref() == Some(&tile.source)
-                        && l.source_layer.as_ref() == Some(source_layer)
-                        && !l.needs_geometry
-                        && !l.is_hidden(tile.zoom, compiler.global_state())
+                    l.layer_type() == &ty
+                        && l.source() == Some(&tile.source)
+                        && l.source_layer() == Some(source_layer)
+                        && !l.needs_geometry()
+                        && !l.is_hidden(&EvalCtx::at_zoom(tile.zoom))
                 })
                 .collect();
             if group.is_empty() {
@@ -91,7 +92,7 @@ fn scan(style: &J, tile: &mvt::Input) {
                     let start = Instant::now();
                     let mut count = 0;
                     for f in features {
-                        ctx.feature = Some(f);
+                        ctx.set_feature(f);
                         let mut accept = |id: &str, values: &[Value]| {
                             black_box((id, values));
                             if round == 0 {
@@ -105,18 +106,18 @@ fn scan(style: &J, tile: &mvt::Input) {
                             count += 1;
                         };
                         if mode == 1 {
-                            scan.evaluate(&mut ctx, |layer, v| accept(&layer.id, v));
+                            scan.evaluate(&ctx, |layer, v| accept(layer.id(), v));
                         } else {
                             for entry in &group {
                                 let layer = entry.layer();
-                                if layer.filter.as_ref().is_some_and(|p| !p.evaluate(&mut ctx).truthy()) {
+                                if layer.filter().is_some_and(|p| !p.evaluate(&ctx).truthy()) {
                                     continue;
                                 }
                                 let mut row = [const { Value::Null }; 6];
                                 for (v, key) in row.iter_mut().zip(keys) {
-                                    *v = layer.paint(*key).evaluate(&mut ctx);
+                                    *v = layer.paint(*key).evaluate(&ctx);
                                 }
-                                accept(&layer.id, &row[..keys.len()]);
+                                accept(layer.id(), &row[..keys.len()]);
                             }
                         }
                     }

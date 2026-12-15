@@ -1,14 +1,34 @@
 # Evaluating styles
 
+## Compile a filter
+
+Use `compile_filter` for a layer's `filter` field. It detects legacy syntax using
+the same rules as MapLibre GL JS. For example, `["==", "class", "class"]` tests
+whether the feature's `class` property equals the string `"class"`.
+Use `compile_filter_expression` to force expression syntax. It reads both operands
+as string literals, so the same input is always true.
+
+## Choose a plan
+
+Use `ml_style_eval::plan` for repeated evaluation. Share a plan across workers and
+create one scan per worker. Choose `FilterPlan` for boolean decisions,
+`PropertyPlan` for selected values, or `LayerPlan` for properties of matching layers.
+`Expression::explain()` returns `analysis::ExpressionInfo`. Its `ExecutionPath`
+describes the compiled expression before runtime checks.
+
 ## Evaluate expressions at a fixed zoom
 
-When evaluating many features at one zoom, call `let prepared = expression.prepare_zoom(zoom);` once and reuse `prepared.evaluate(&mut ctx)`. Keep setting `ctx.globals.zoom` to the actual zoom. For supported composite expressions the compiler selects active steps and precomputes numeric interpolation factors. A different zoom uses the original expression. Preparing a program has a cost, so measure setup separately for small batches.
+`Globals::default()`, `EvalCtx::default()` and `EvalCtx::new(&feature)` use zoom 0.
+Use `EvalCtx::at_zoom(z).with_feature(&feature)` to specify the camera zoom.
+Pass `f64::NAN` only when the zoom is unspecified.
+
+When evaluating many features at one zoom, call `let prepared = expression.prepare_zoom(zoom);` once and reuse `prepared.evaluate(&ctx)`. Keep setting `ctx.globals.zoom` to the actual zoom. For supported composite expressions the compiler selects active steps and precomputes numeric interpolation factors. A different zoom uses the original expression. Preparing a program has a cost, so measure setup separately for small batches.
 
 When the zoom changes, call `prepare_zoom` on the same expression again. Supported `step` and numeric `interpolate` expressions compile each visited stop interval once. For interpolation, each handle stores its own factor. Programs stay with the expression and can be reused when returning to a previous interval. Memory use grows with the number of visited intervals. Expressions that also read zoom in their outputs use the existing per-zoom path.
 
 For zoom color curves with compatible `match` or `case` branches, prepared handles share one program that selects a color by feature attributes. Each handle stores the colors interpolated at its own zoom.
 
-Use `Expression::evaluate_without_error_handling` for runtime errors and `Expression::evaluate` for fallback values. Inspect `is_feature_constant`, `is_zoom_constant` and `needs_geometry` when planning evaluation. Other inputs such as feature state and available images can also affect results.
+Use `Expression::try_evaluate` for runtime errors and `Expression::evaluate` for fallback values. Inspect `is_feature_constant`, `is_zoom_constant` and `needs_geometry` when planning evaluation. Other inputs such as feature state and available images can also affect results.
 
 For multiple layers, `Document::prepare_zoom` specializes each shared composite expression once across filters, paint, and layout. Resolve the handles outside the feature loop. For a single expression, `Expression::prepare_zoom` avoids scanning the other layers.
 
@@ -16,22 +36,22 @@ For multiple layers, `Document::prepare_zoom` specializes each shared composite 
 use ml_style_eval::{EvalCtx, Feature, Object, Properties, Value, style::{Document, Paint}};
 use serde_json::json;
 
-let doc = Document::parse(json!({"version": 8, "layers": [{
-    "id": "roads", "type": "line",
+let doc = Document::parse(json!({"version": 8,
+    "sources": {"map": {"type": "vector", "url": "local://tilejson"}},
+    "layers": [{
+    "id": "roads", "type": "line", "source": "map", "source-layer": "road",
     "filter": ["==", ["get", "class"], "primary"],
     "paint": {"line-width": ["interpolate", ["linear"], ["zoom"], 10, 1, 14, ["get", "width"]]}
-}]}));
-let layer = &doc.layers[0];
+}]})).unwrap();
+let layer = &doc.layers()[0];
 let prepared = doc.prepare_zoom(12.);
-let filter = prepared.expression(layer.filter.as_ref().unwrap());
+let filter = prepared.expression(layer.filter().unwrap());
 let width = prepared.property(layer.paint(Paint::LineWidth));
-let mut ctx = EvalCtx::default();
-ctx.globals.zoom = 12.;
 let props = Object::from_iter([("class".into(), Value::str("primary")), ("width".into(), Value::Number(5.))]);
-let road = Feature { properties: Properties::Object(props.into()), ..Default::default() };
-ctx.feature = Some(&road);
-assert!(filter.evaluate(&mut ctx).truthy());
-assert_eq!(width.evaluate(&mut ctx).as_f64(), Some(3.));
+let road = Feature::new(Properties::Object(props.into()));
+let ctx = EvalCtx::at_zoom(12.).with_feature(&road);
+assert!(filter.evaluate(&ctx).truthy());
+assert_eq!(width.evaluate(&ctx).as_f64(), Some(3.));
 ```
 
 The prepared handles borrow the original expressions. A different zoom, an unsupported expression, or a non-finite preparation zoom uses ordinary evaluation. Constants and legacy functions retain their original behavior. Source expressions and separately built filter batches and line programs are outside the document's prepared view.
@@ -50,20 +70,28 @@ fn widths(width: &PreparedProperty<'_>, features: &[Feature], zoom: f64) -> Vec<
     let mut ctx = EvalCtx::default();
     ctx.globals.zoom = zoom;
     features.iter().map(|feature| {
-        ctx.feature = Some(feature);
-        scan.evaluate(&mut ctx).as_f64().unwrap()
+        ctx.set_feature(feature);
+        scan.evaluate(&ctx).as_f64().unwrap()
     }).collect()
 }
 ```
 
 ## Inspect evaluation inputs
 
-Use `property.evaluate(&mut ctx)` to supply the same feature state, image lookup, and globals as a prepared property. `is_constant()` classifies properties by zoom and feature dependence. A constant property may still read the sprite dictionary. `is_input_independent()` checks whether a property or expression requires any external evaluation input.
+Use `PropValue::from` to wrap a `Value`, `Expression` or `LegacyFunction`.
+Wrapping an existing `Arc<Expression>` or `Arc<LegacyFunction>` shares its program.
+To inspect a property, use `as_literal()`, `as_expression()` or
+`as_legacy_function()`. Each returns a borrowed value when available.
+Use `is_constant()` to check zoom and feature dependence even when the
+property is an expression. Use `PropertyMap::declared` to check how a
+property was written in the original JSON.
+
+Use `property.evaluate(&ctx)` to supply the same feature state, image lookup, and globals as a prepared property. A constant property may still read the sprite dictionary. `is_input_independent()` checks whether a property or expression requires any external evaluation input.
 
 `Expression::dependencies()` and `PropValue::dependencies()` return a set of inputs collected at compile time. The set includes all branches and let bindings. It excludes global state bound at compilation, including the state defaults supplied by `StyleCompiler`.
 
 ```rust
-use ml_style_eval::{Dependencies as D, compile_filter};
+use ml_style_eval::{analysis::Dependencies as D, compile_filter};
 use serde_json::json;
 
 let filter = compile_filter(&json!(["==", ["get", "class"], ["global-state", "selected"]]), None).unwrap();
@@ -76,18 +104,46 @@ assert!(!inputs.intersects(D::GEOMETRY | D::FEATURE_ID));
 
 Symbol layer filters can read `["pitch"]` and `["bearing"]` from `ctx.globals.pitch` and `ctx.globals.bearing` in degrees. Both default to zero. Standalone filters accept both operators. `StyleCompiler` reports an error for other layer types or for paint and layout properties. When caching filter results, include the camera angles indicated by `Dependencies::PITCH` and `Dependencies::BEARING`.
 
+### Supply tile coordinates
+
+For `within` and `distance`, pass the source layer's extent and canonical tile ID to
+`Feature::with_tile_geometry`. Both this method and `with_geojson_geometry` bind the tile ID to the coordinates.
+`EvalCtx::with_canonical` only supplies a fallback for raw coordinates from `with_geometry`.
+An extent of zero is invalid. The builder scales each point in place to an
+extent of 8192, preserving fractional values and coordinates outside the tile.
+Use `Feature::with_geometry` for coordinates already in those units.
+
+```rust
+use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, compile_expression};
+use serde_json::json;
+use std::num::NonZeroU32;
+
+let feature = Feature::default()
+    .with_geometry_type("Point")
+    .with_tile_geometry(vec![vec![[2048., 2048.]]], NonZeroU32::new(4096).unwrap(), CanonicalTileId { z: 0, x: 0, y: 0 });
+let ctx = EvalCtx::new(&feature);
+let distance = compile_expression(
+    &json!(["distance", {"type": "Point", "coordinates": [0, 0]}]),
+    &json!({"type": "number"}),
+    None,
+).unwrap();
+assert_eq!(distance.try_evaluate(&ctx).unwrap().as_f64(), Some(0.));
+```
+
 ### Find the feature properties a style reads
 
 `Expression::property_keys()` and `PropValue::property_keys()` inspect compiled expressions, filters and legacy functions on demand. `Layer::property_keys()` also includes paint, layout and token substitution in `text-field` and `icon-image`. Use `PropertyKeys::for_layers` to combine selected layers, or query a document by source, source layer and a half-open range of style zooms.
 
 ```rust
-use ml_style_eval::{PropertyKeys, style::Document};
+use ml_style_eval::{analysis::PropertyKeys, style::Document};
 use serde_json::json;
 
-let doc = Document::parse(json!({"version": 8, "layers": [{
+let doc = Document::parse(json!({"version": 8,
+    "sources": {"map": {"type": "vector", "url": "local://tilejson"}},
+    "layers": [{
     "id": "places", "type": "symbol", "source": "map", "source-layer": "place",
     "filter": ["==", "class", "city"], "layout": {"text-field": "{name}"}
-}]}));
+}]})).unwrap();
 let keys = doc.property_keys("map", Some("place"), 8.0..12.0);
 assert_eq!(keys, PropertyKeys::Known(["class".into(), "name".into()].into()));
 ```
@@ -128,7 +184,7 @@ The analysis handles direct zoom comparisons, zoom steps, property equality, num
 Use `FilterPlan` when many features share the same set of filters and filter zoom. Select layers for one source layer first. The plan shares ownership of the expressions via `Arc` and can outlive the document. Reuse the plan and the output buffer across features and tiles.
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, FilterPlan, Properties, Value, compile_filter};
+use ml_style_eval::{EvalCtx, Feature, plan::FilterPlan, Properties, Value, compile_filter};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -138,7 +194,7 @@ let filters = ["primary", "path"].map(|class| {
 });
 let features = ["path", "primary"].map(|class| {
     let Value::Object(props) = Value::from_json(&json!({"class": class})) else { unreachable!() };
-    Feature { properties: Properties::Object(props), ..Default::default() }
+    Feature::new(Properties::Object(props))
 });
 let plan = FilterPlan::compile(&filters, zoom);
 let mut ctx = EvalCtx::default();
@@ -148,13 +204,13 @@ ctx.globals.zoom = zoom;
 let mut scan = plan.scan();
 let mut results = vec![false; filters.len()];
 for feature in &features {
-    ctx.feature = Some(feature);
-    scan.evaluate(&mut ctx, &mut results);
+    ctx.set_feature(feature);
+    scan.evaluate(&ctx, &mut results);
     assert_eq!(results.iter().filter(|&&hit| hit).count(), 1);
 }
 
 // Or evaluate all features with the same context, one row per feature.
-ctx.feature = None;
+ctx.set_feature(None);
 let mut rows = vec![false; features.len() * filters.len()];
 plan.evaluate_many(&ctx, &features, &mut rows);
 assert_eq!(rows, [false, true, true, false]);
@@ -162,7 +218,7 @@ assert_eq!(rows, [false, true, true, false]);
 
 For MVT input, `Expression::scan()`, `PreparedExpression::scan()`, `PreparedProperty::scan()`, and `FilterPlan::scan()` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` and `LineProgram::batch` already use local mappings.
 
-The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `plan.dispatch_key()` reports that property. Dynamic state, unsupported expressions and failed guards use the original evaluation context. Supply the same globals, feature state and other inputs used for individual evaluation. The return value counts decisions made without individual evaluation.
+The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `plan.dispatch_key()` reports that property. Dynamic state, unsupported expressions and failed guards use the original evaluation context. `evaluate_many` ignores the feature and feature state in the supplied context. For per-feature state, use a scan and call `ctx.set_feature_with_state(feature, state)` before each evaluation. Calling `ctx.set_feature(feature)` clears previous state. The return value counts decisions made without individual evaluation.
 
 When an entire source layer shares one context, `evaluate_many` writes a row of filter results per feature. It can reuse rows within a run of MVT features that share a dictionary and have identical inputs to the filters. The return value counts copied rows. No tile data is retained between calls.
 
@@ -181,17 +237,18 @@ outputs from different layers without applying their filters.
 use ml_style_eval::{EvalCtx, Feature, Properties, Value, style::{Document, Paint}};
 use serde_json::json;
 
-let doc = Document::parse(json!({"layers":[{"type":"circle","paint":{
+let doc = Document::parse(json!({"version": 8,
+    "sources": {"map": {"type": "vector", "url": "local://tilejson"}},
+    "layers":[{"id":"points","type":"circle","source":"map","source-layer":"points","paint":{
     "circle-radius":["number",["get","size"],2], "circle-opacity":0.8
-}}]}));
-let plan = doc.layers[0].prepare_properties([Paint::CircleRadius, Paint::CircleOpacity]).unwrap();
+}}]})).unwrap();
+let plan = doc.layers()[0].prepare_properties([Paint::CircleRadius, Paint::CircleOpacity]).unwrap();
 let mut scan = plan.scan(12.);
 let feature = Feature::new(Properties::Object(
     [("size".into(), Value::Number(6.))].into_iter().collect::<ml_style_eval::Object>().into()
 ));
-let mut ctx = EvalCtx::new(&feature);
-ctx.globals.zoom = 12.;
-let row = scan.evaluate(&mut ctx);
+let ctx = EvalCtx::at_zoom(12.).with_feature(&feature);
+let row = scan.evaluate(&ctx);
 assert_eq!(row[0].as_f64(), Some(6.));
 assert_eq!(row[1].as_f64(), Some(0.8));
 ```
@@ -211,7 +268,7 @@ order and applies filter-specific paint simplifications only to those matches.
 The callback receives a temporary row of values.
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, style::{LayerPlan, Paint, StyleCompiler}};
+use ml_style_eval::{EvalCtx, Feature, plan::LayerPlan, style::{Paint, StyleCompiler}};
 use serde_json::json;
 
 let input = json!({"layers":[
@@ -222,11 +279,10 @@ let layers = StyleCompiler::new(&input).compile_filtered();
 let plan = LayerPlan::new(&layers, [Paint::LineWidth], 12.).unwrap();
 let mut scan = plan.scan(12.5);
 let feature = Feature::default();
-let mut ctx = EvalCtx::new(&feature);
-ctx.globals.zoom = 12.5;
+let ctx = EvalCtx::at_zoom(12.5).with_feature(&feature);
 let mut ids = Vec::new();
-scan.evaluate_at_filter_zoom(&mut ctx, 12., |layer, row| {
-    ids.push(layer.id.clone());
+scan.evaluate_at_filter_zoom(&ctx, 12., |layer, row| {
+    ids.push(layer.id().to_owned());
     assert_eq!(row[0].as_f64(), Some(6.));
 });
 assert_eq!(ids, ["base"]);
@@ -238,6 +294,8 @@ for different property selections. Property values are evaluated before any
 renderer-specific token substitution.
 
 ## Compile successive revisions
+
+Compiled documents and layers are read-only. Use `doc.layers()` to borrow layers in compilation order and `doc.global_state()` to inspect the bound state. Consume the document with `doc.into_parts()` to move resources such as inline GeoJSON into a renderer. The resulting `CompiledLayers` preserves the same order as `StyleCompiler::compile()`. When moving layers into another collection, keep this order if you use `same_layout()` or `same_ref()` as indices.
 
 Use `IncrementalCompiler` for edits to a style with the built-in reference.
 Supply the complete new JSON on each update. The compiler validates each
@@ -262,15 +320,15 @@ assert!(diagnostics.is_empty());
 style["layers"][0]["id"] = json!("renamed");
 let (second, _) = compiler.update(style);
 assert!(compiler.reused_expressions() > 0);
-assert_eq!(first.layers[0].id, "bg");
-assert_eq!(second.layers[0].id, "renamed");
+assert_eq!(first.layers()[0].id(), "bg");
+assert_eq!(second.layers()[0].id(), "renamed");
 ```
 
 Like `Document::parse_with_diagnostics`, an update returns a document even
 on validation errors. Check the diagnostics before replacing the displayed
 document. Old documents remain usable. Rebuild plans for the new layers.
-Use `LayerPlan::from_layers(&second.layers, keys, zoom)` to scan an updated
-document directly. For a single load, `Document::try_parse` avoids retaining
+Use `LayerPlan::from_layers(second.layers(), keys, zoom)` to scan an updated
+document directly. For a single load, `Document::parse` avoids retaining
 the revision cache.
 
 ### Error handling
@@ -286,15 +344,15 @@ Use `LineProgram::is_shared(layer)` to check whether one evaluation per zoom suf
 
 If only a subset of the properties can be combined, cache the result of `PartialLinePlan::build(layer)` with the layer. The plan owns its inputs. Create a mutable `plan.scan()` for each tile or worker to keep tag mappings and sampled colors local. For a single scan, `LineProgram::build_partial(layer)` combines both steps.
 
-Call `scan.eval(feature, zoom, &document.global_state)` and consume the returned color before the next call. Use `scan.eval_with_tile(feature, zoom, Some(tile_id), &document.global_state)` for properties that need tile coordinates, such as expressions using `within` or `distance`. `scan.individual_count()` reports how many properties are evaluated separately.
+Call `scan.evaluate(&ctx)` and consume the returned color before the next call. Individual properties receive the full context, including feature state and tile coordinates. `scan.individual_count()` reports how many properties are evaluated separately.
 
-For an MVT source layer, create a separate `program.batch(zoom)` for each scan. Call `batch.eval(feature)` in feature order. The batch borrows the program and returns the same `Option<LineValues>` as `program.eval(feature, zoom)`. It can reuse results for matching input tags. Switching dictionaries invalidates cached results. For repeated scans at one paint zoom, `LineProgram::build_at_zoom(layer, zoom)` can specialize steps and numeric interpolation. Its program returns `None` at any other zoom.
+For an MVT source layer, create a separate `program.batch(zoom)` for each scan. Call `batch.evaluate(&ctx)` in feature order. The batch borrows the program and returns the same `Option<LineValues>` as `program.evaluate(&ctx)`. It can reuse results for matching input tags. Switching dictionaries invalidates cached results. A different context zoom bypasses the batch cache. For repeated scans at one paint zoom, `LineProgram::build_at_zoom(layer, zoom)` can specialize steps and numeric interpolation. Its program returns `None` at any other zoom.
 
 ## Evaluate a numeric property
 
-For text size, sort keys or other numeric properties, create a local evaluator with `let mut sizes = property.number_evaluator();` and call `sizes.eval(zoom, feature, canonical, &document.global_state)`. This applies property defaults and returns `Option<f64>`. Keep each evaluator local to one scan so it can reuse results across features with matching inputs.
+For text size, sort keys or other numeric properties, create a local evaluator with `let mut sizes = property.number_evaluator();` and call `sizes.evaluate(&ctx)`. This applies property defaults and returns `Option<f64>`. Keep each evaluator local to one scan so it can reuse results across features with matching inputs.
 
-When many features use the same zoom, `property.number_evaluator_at_zoom(zoom)` also prepares a specialized program for supported composite expressions. Pass the actual zoom to each `eval` call. For example, a text size evaluator prepared at the layout zoom can also sample the original expression at its interpolation stops. Both programs use worker-local MVT mappings.
+When many features use the same zoom, `property.number_evaluator_at_zoom(zoom)` also prepares a specialized program for supported composite expressions. Set the actual zoom in the context for each call. For example, a text size evaluator prepared at the layout zoom can also sample the original expression at its interpolation stops. Both programs use worker-local MVT mappings.
 
 ## Sample a color ramp
 
@@ -303,11 +361,11 @@ When all stops of a color interpolation are constant, the compiler converts them
 For a top-level interpolation with fixed colors, `Expression::color_ramp()` also exposes an iterator over samples. Supply the numeric input of the interpolation directly. For example, a ramp driven by `["*", 2, ["zoom"]]` takes a position of 6 at zoom 3. Positions may be unordered. The iterator reuses the current interval and reports errors per sample.
 
 ```rust
-use ml_style_eval::create_expression;
+use ml_style_eval::compile_expression;
 use serde_json::json;
 
 let input = json!(["interpolate-lab", ["linear"], ["elevation"], 0, "blue", 800, "red"]);
-let expr = create_expression(&input, &json!({"type":"color"}), None).unwrap();
+let expr = compile_expression(&input, &json!({"type":"color"}), None).unwrap();
 let ramp = expr.color_ramp().unwrap();
 let colors = ramp.samples([0., 400., 800.]).collect::<Result<Vec<_>, _>>().unwrap();
 ```
@@ -323,17 +381,17 @@ use serde_json::json;
 let doc = Document::parse(json!({
     "version": 8, "sources": {}, "layers": [],
     "light": {"intensity": ["interpolate", ["linear"], ["zoom"], 0, 0, 10, 1]}
-}));
-let light = doc.light.as_ref().unwrap();
+})).unwrap();
+let light = doc.light().unwrap();
 assert_eq!(light.evaluate(Light::Intensity, 2.5).unwrap().as_f64(), Some(0.25));
 assert_eq!(light.evaluate("anchor", 2.5).unwrap().as_str(), Some("viewport"));
 ```
 
-Light, sky and projection properties accept zoom expressions. Terrain takes a raster DEM source name and a constant exaggeration. The evaluator computes target values. It does not animate transitions, transform coordinates or render terrain.
+Light, sky and projection properties accept zoom expressions, legacy zoom functions and `global-state` expressions bound to the defaults in the document. Terrain takes a raster DEM source name and a constant exaggeration. The evaluator computes target values. It does not animate transitions, transform coordinates or render terrain.
 
 ## Reuse compiled expressions
 
-An omitted paint or layout property and an explicit `null` both evaluate to the property's default. Use `layer.paint.declared(key)` or `layer.layout.declared(key)` to distinguish omission (`None`) from explicit `null` (`Some(Declared::Null)`). The `is_set` method returns false for both and true for an explicit value, even when that value equals the default.
+An omitted paint or layout property and an explicit `null` both evaluate to the property's default. Use `layer.paint_properties().declared(key)` or `layer.layout_properties().declared(key)` to distinguish omission (`None`) from explicit `null` (`Some(Declared::Null)`). The `is_set` method returns false for both and true for an explicit value, even when that value equals the default.
 
 `StyleCompiler::new` borrows the style JSON. `StyleCompiler::with_spec` also borrows the custom property reference. Keep those inputs alive while using the compiler. The compiled layers own their data and can outlive both inputs. Legacy `ref` layers read inherited fields directly from their immediate parent and keep their own paint declarations.
 
@@ -343,13 +401,34 @@ Both `Properties::Object` and `Properties::Tags` can use the same bytecode evalu
 
 For zoom-dependent color interpolation, the VM can select a branch once when the nonconstant stops use the same `match` input and labels with literal colors. At a fixed zoom, `prepare_zoom` can precompute the interpolated color for each branch.
 
-The VM can also select literal arrays and fixed image names. An explicit `image` checks `EvalCtx::image_lookup` on each evaluation, falling back to `EvalCtx::available_images` when no callback is set. Use `Some(&|name| sprites.contains_key(name))` with `PropValue::eval_with_images` to query a sprite dictionary directly. An implicit conversion from a string leaves the image marked unavailable. Image fallbacks using `coalesce` retain the tree evaluator's handling of unavailable names.
+The VM can also select literal arrays and fixed image names. An explicit `image` checks `EvalCtx::image_lookup` on each evaluation, falling back to `EvalCtx::available_images` when no callback is set. Set `ctx.image_lookup = Some(&|name| sprites.contains_key(name))` before calling `property.evaluate(&ctx)` to query a sprite dictionary directly. An implicit conversion from a string leaves the image marked unavailable. Image fallbacks using `coalesce` retain the tree evaluator's handling of unavailable names.
 
-For `global-state`, `StyleCompiler` binds the defaults in the style's `state` table. The standalone expression and filter functions accept a flat object of values. With `Some(&state)`, the VM specializes reads to those values, including comparisons with feature properties. With `None`, it reads `ctx.globals.global_state` on each evaluation. A missing key yields null. Filter batches take no context, so filters that require runtime state are evaluated individually.
+By default, `StyleCompiler` and `Document` bind the values declared in the style's `state` table. The VM can embed these constants. To change state between evaluations, compile layers with `StyleCompiler::with_dynamic_global_state()`. For each key, the context takes precedence over the declared default. An explicit null overrides the default. A key missing from both sources yields null.
+
+```rust
+use ml_style_eval::{EvalCtx, GlobalState, style::{Paint, StyleCompiler}};
+use serde_json::json;
+
+let style = json!({
+    "state": {"width": {"default": 3}},
+    "layers": [{"id":"road", "type":"line", "paint":{
+        "line-width": ["number", ["global-state", "width"]]
+    }}]
+});
+let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile();
+let width = layers[0].paint(Paint::LineWidth);
+let overrides = GlobalState::from_values(&json!({"width": 6}))?;
+let ctx = EvalCtx::at_zoom(12.);
+assert_eq!(width.evaluate(&ctx).as_f64(), Some(3.));
+assert_eq!(width.evaluate(&ctx.with_global_state(overrides)).as_f64(), Some(6.));
+# Ok::<(), ml_style_eval::ParseErrors>(())
+```
+
+Standalone compilers bind a snapshot with `Some(&state)` and read the context at evaluation time with `None`. Choose `GlobalState::from_declarations(&style["state"])` for style defaults or `GlobalState::from_values(&values)` for a flat map. The latter preserves object values, including any field named `default`. Use `layer.is_hidden(&ctx)` to check visibility with the same inputs as the layer properties. Use `FilterPlan` for dynamic filters because `FilterBatch` has no context input.
 
 ## Validate a style document
 
-Use `Document::try_parse(style)` to reject styles with validation errors. A successful result accepts warnings. Use `Document::parse_with_diagnostics(style)` to inspect warnings or recover a document with fallback values. Both reuse the compiled layers and root properties.
+Use `Document::parse(style)` to reject styles with validation errors. A successful result accepts warnings. Use `Document::parse_with_diagnostics(style)` to inspect warnings or recover a document with fallback values. Both reuse the compiled layers and root properties.
 
 Call `style::validate(&style)` for diagnostics alone. Use `severity` to decide whether to reject the style and `code` to categorize findings. A path such as `layers[3].paint["line-width"][2]` identifies an argument in the original document, even when an earlier layer failed to compile.
 
@@ -357,13 +436,15 @@ Call `style::validate(&style)` for diagnostics alone. Use `severity` to decide w
 use ml_style_eval::style::{Document, Severity};
 let style = serde_json::json!({"version":8, "sources":{}, "layers":[]});
 let (document, diagnostics) = Document::parse_with_diagnostics(style);
-assert!(document.layers.is_empty());
+assert!(document.layers().is_empty());
 assert!(!diagnostics.iter().any(|d| d.severity == Severity::Error));
 ```
 
-Checks cover required structure, duplicate IDs, layer references, source compatibility, zoom ranges, literal property types and ranges, and errors from the expression compiler. Legacy functions and unmet property requirements produce warnings. Validation uses known defaults and skips conditions that depend on runtime values.
+Checks cover required structure, duplicate IDs, layer references, source compatibility, zoom ranges, literal property types and ranges, and errors from the expression compiler. Legacy layer functions and unmet property requirements produce warnings. Paint transitions are checked against the reference for the layer type, including nonnegative `duration` and `delay` values. Validation uses known defaults and skips conditions that depend on runtime values.
 
-This is a subset of v8 validation. It does not fetch resources, verify external source layers, validate all root options or prove that expression results stay in range. `Document::parse` remains permissive and skips validation.
+For source types outside the bundled reference, the host is responsible for source validation and layer compatibility. These sources are represented as `Source::Unsupported`.
+
+This is a subset of v8 validation. It does not fetch resources, verify external source layers, validate all root options or prove that expression results stay in range. `Document::parse_lenient` skips validation. Invalid filters leave layers unfiltered and invalid property expressions fall back to defaults.
 
 ## Diagnose layer expressions
 
@@ -426,4 +507,4 @@ The tree evaluator computes a `let` binding on first use and shares the result u
 | `MAX_SPLIT_PARTS` | 65,536 | Parts returned by a single `split`. |
 | `MAX_BOUND_BYTES` | 16 MiB | Estimated size of the values held by all active `let` scopes. Arrays use a per-element estimate. |
 
-Exceeding a limit during constant folding produces a compile error. At runtime, `evaluate_without_error_handling` reports the error and `evaluate` returns the property default. These limits cover the operations above. Total memory use, evaluation time and recursion depth still depend on the input.
+Exceeding a limit during constant folding produces a compile error. At runtime, `try_evaluate` reports the error and `evaluate` returns the property default. These limits cover the operations above. Total memory use, evaluation time and recursion depth still depend on the input.

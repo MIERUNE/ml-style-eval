@@ -24,29 +24,28 @@ fn feature(layer: &str, zoom: f64, i: usize) -> Feature {
     if !i.is_multiple_of(17) {
         attrs["vt_lvorder"] = if i.is_multiple_of(19) { json!("0") } else { json!((i / 5) % 5) };
     }
-    let mut table = TagTable::default();
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    let mut indices = Vec::new();
     for (key, value) in attrs.as_object().unwrap() {
-        let n = table.keys.len() as u32;
-        table.keys.push(key.as_str().into());
-        table.values.push(Value::from_json(value));
-        table.tags.extend([n, n]);
+        let n = keys.len() as u32;
+        keys.push(key.as_str().into());
+        values.push(Value::from_json(value));
+        indices.extend([n, n]);
     }
-    let end = table.tags.len() as u32;
-    Feature {
-        geom_type: Some("LineString"),
-        properties: Properties::Tags(Arc::new(table), 0, end),
-        ..Default::default()
-    }
+    let end = indices.len() as u32;
+    Feature::new(Properties::Tags(Arc::new(TagTable::new(keys, values, indices)), 0, end))
+        .with_geometry_type("LineString")
 }
 
 pub fn measure(doc: &Document) {
     for zoom in [12., 15., 17.] {
         for name in ["RdCL", "RailCL"] {
             let filters: Vec<_> = doc
-                .layers
+                .layers()
                 .iter()
-                .filter(|l| l.source_layer.as_deref() == Some(name) && l.minzoom <= zoom && zoom < l.maxzoom)
-                .filter_map(|l| l.filter.clone())
+                .filter(|l| l.source_layer() == Some(name) && l.minzoom() <= zoom && zoom < l.maxzoom())
+                .filter_map(|l| l.filter().cloned())
                 .collect();
             if filters.is_empty() {
                 continue;

@@ -15,9 +15,14 @@ pub fn optimize(style: &mut J) -> usize {
     optimize_with_options(style, &OptimizationOptions::default()).changed
 }
 
+/// Paint rewrites to apply with [`optimize_with_options`].
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+#[must_use]
 pub struct OptimizationOptions {
+    /// Fold constant numeric and boolean paint expressions. Enabled by default.
     pub fold_constants: bool,
+    /// Combine adjacent match arms with equal scalar outputs. Enabled by default.
     pub merge_matches: bool,
     /// Fold a numeric or boolean case selected by literal conditions, even
     /// when a branch that cannot run reads the feature.
@@ -27,6 +32,38 @@ pub struct OptimizationOptions {
     /// Specialize paint for features passing the current filter. Keep that filter
     /// in place or optimize again from the original style after changing it.
     pub prune_by_filter: bool,
+}
+
+impl OptimizationOptions {
+    /// Fold constant numeric and boolean paint expressions. Enabled by default.
+    pub fn with_fold_constants(mut self, enabled: bool) -> Self {
+        self.fold_constants = enabled;
+        self
+    }
+
+    /// Combine adjacent match arms with equal scalar outputs. Enabled by default.
+    pub fn with_merge_matches(mut self, enabled: bool) -> Self {
+        self.merge_matches = enabled;
+        self
+    }
+
+    /// Fold cases whose selected branch can be determined at compile time.
+    pub fn with_simplify_cases(mut self, enabled: bool) -> Self {
+        self.simplify_cases = enabled;
+        self
+    }
+
+    /// Allow nonadjacent match arms with equal outputs to be combined.
+    pub fn with_reorder_labels(mut self, enabled: bool) -> Self {
+        self.reorder_labels = enabled;
+        self
+    }
+
+    /// Specialize paint for the current filter. Reoptimize the original style if the filter changes.
+    pub fn with_prune_by_filter(mut self, enabled: bool) -> Self {
+        self.prune_by_filter = enabled;
+        self
+    }
 }
 
 impl Default for OptimizationOptions {
@@ -42,6 +79,7 @@ impl Default for OptimizationOptions {
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OptimizationReport {
     pub changed: usize,
     pub constants_folded: usize,
@@ -146,9 +184,9 @@ fn specialize(input: &J, spec: &Spec<'_>, constraints: &crate::FilterConstraints
         return None;
     }
     // Reject invalid input, including duplicate labels and unreachable output errors.
-    crate::compile_expression(input, spec, None, true).ok()?;
+    crate::compile_with_spec(input, spec, None, true).ok()?;
     let (value, count) = prune_validated(input, constraints)?;
-    crate::compile_expression(&value, spec, None, true).ok()?;
+    crate::compile_with_spec(&value, spec, None, true).ok()?;
     Some((value, count))
 }
 
@@ -245,7 +283,7 @@ fn optimize_paint(input: &J, spec: &Spec<'_>, fold_constant: bool, options: &Opt
     if !fold_constant && !simplify_case && compact_match.is_none() {
         return None;
     }
-    let expr = crate::compile_expression(input, spec, None, true).ok()?;
+    let expr = crate::compile_with_spec(input, spec, None, true).ok()?;
     let mut node = &expr.expr.node;
     if simplify_case {
         while let Node::Case { branches, otherwise } = node {

@@ -97,7 +97,7 @@ mod tests {
             json!(["interpolate", ["linear"], ["zoom"], 0, v, 5, ["*", 2, v], 10, v]),
             json!(["step", ["zoom"], v, 5, ["*", 2, v]]),
         ] {
-            let expr = crate::create_expression(&input, &json!({"type":"number"}), None).unwrap();
+            let expr = crate::compile_expression(&input, &json!({"type":"number"}), None).unwrap();
             let first = expr.prepare_zoom(2.).program.unwrap();
             let second = expr.prepare_zoom(5.).program.unwrap();
             assert!(!Arc::ptr_eq(&first, &second));
@@ -111,7 +111,7 @@ mod tests {
         let mut sum = vec![json!("+")];
         sum.extend((0..CAP).map(|i| json!(["number", ["get", i.to_string()]])));
         let input = json!(["interpolate", ["linear"], ["zoom"], 1, sum, 5, 1]);
-        let expr = crate::create_expression(&input, &json!({"type":"number"}), None).unwrap();
+        let expr = crate::compile_expression(&input, &json!({"type":"number"}), None).unwrap();
         let prepared = expr.prepare_zoom(2.);
         assert_eq!(prepared.program.unwrap().inputs.fields.len(), CAP);
     }

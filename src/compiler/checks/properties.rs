@@ -1,4 +1,4 @@
-use super::{EvalCtx, Globals, Json, create_expression, expressions, feature, json, object_feature, same_result};
+use super::{EvalCtx, Globals, Json, compile_expression, expressions, feature, json, object_feature, same_result};
 use crate::{Feature, Properties, TagTable, Value};
 use proptest::prelude::*;
 use std::sync::Arc;
@@ -69,7 +69,7 @@ proptest! {
                 let expected = programs[0].expr.evaluate(&context(&object));
                 for f in [&object, &tags] {
                     for (backend, program) in ["AST", "IR", "VM"].into_iter().zip(&programs) {
-                        let actual = program.evaluate_without_error_handling(&mut context(f));
+                        let actual = program.try_evaluate(&context(f));
                         prop_assert!(
                             same_result(&expected, &actual),
                             "{} evaluating {} with {:?} at {}: {:?} vs {:?}", backend, input, f.properties, z, expected, actual
@@ -155,9 +155,9 @@ proptest! {
             }
             tree
         };
-        prop_assert!(create_expression(&wrap(Json::Array(curve.clone())), &spec, None).is_ok());
+        prop_assert!(compile_expression(&wrap(Json::Array(curve.clone())), &spec, None).is_ok());
         curve[bad] = curve[bad - 2].clone();
-        let result = create_expression(&wrap(Json::Array(curve)), &spec, None);
+        let result = compile_expression(&wrap(Json::Array(curve)), &spec, None);
         prop_assert!(result.is_err(), "accepted duplicate stop at {}", bad);
         let errors = result.err().unwrap();
         prop_assert_eq!(errors.len(), 1);
@@ -166,6 +166,6 @@ proptest! {
 
     #[test]
     fn parser_handles_generated_json(input in parser_input()) {
-        let _ = create_expression(&input, &json!({"type":"number"}), None);
+        let _ = compile_expression(&input, &json!({"type":"number"}), None);
     }
 }

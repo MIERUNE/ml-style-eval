@@ -15,17 +15,17 @@ use std::{
 /// The caller selects layers by display zoom separately.
 ///
 /// ```
-/// use ml_style_eval::{EvalCtx, Feature, FilterPlan, compile_filter};
+/// use ml_style_eval::{EvalCtx, Feature, plan::FilterPlan, compile_filter};
 /// use serde_json::json;
 ///
 /// let roads = compile_filter(&json!(["step", ["zoom"], false, 14, ["has", "class"], 17, false]), None).unwrap();
 /// let plan = FilterPlan::compile(&[std::sync::Arc::new(roads)], 15.);
 /// assert_eq!(plan.zoom_range(), 14.0..17.0);
 /// let feature = Feature::default();
-/// let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+/// let mut ctx = EvalCtx::new(&feature);
 /// ctx.globals.zoom = 16.;
 /// let mut results = [true];
-/// plan.evaluate(&mut ctx, &mut results);
+/// plan.evaluate(&ctx, &mut results);
 /// assert_eq!(results, [false]);
 /// ```
 #[derive(Debug)]
@@ -140,7 +140,7 @@ impl ScanCache {
 
 impl FilterScan<'_> {
     /// Equivalent to [`FilterPlan::evaluate`] with worker-local MVT caches.
-    pub fn evaluate(&mut self, ctx: &mut EvalCtx, out: &mut [bool]) -> usize {
+    pub fn evaluate(&mut self, ctx: &EvalCtx, out: &mut [bool]) -> usize {
         self.plan.evaluate_local(ctx, out, Some(&mut self.cache))
     }
 }
@@ -205,10 +205,10 @@ impl FilterPlan {
     ///
     /// # Panics
     /// Panics if the output length differs from the number of input expressions.
-    pub fn evaluate(&self, ctx: &mut EvalCtx, out: &mut [bool]) -> usize {
+    pub fn evaluate(&self, ctx: &EvalCtx, out: &mut [bool]) -> usize {
         self.evaluate_local(ctx, out, None)
     }
-    fn evaluate_local(&self, ctx: &mut EvalCtx, out: &mut [bool], mut cache: Option<&mut ScanCache>) -> usize {
+    fn evaluate_local(&self, ctx: &EvalCtx, out: &mut [bool], mut cache: Option<&mut ScanCache>) -> usize {
         assert_eq!(out.len(), self.filters.len());
         let z = ctx.globals.zoom;
         let Some(feature) = ctx.feature.filter(|_| z.is_finite() && self.zooms.contains(&z)) else {
@@ -245,7 +245,7 @@ impl Group {
     fn run(
         &self,
         filters: &[Arc<Expression>],
-        ctx: &mut EvalCtx,
+        ctx: &EvalCtx,
         feature: &crate::Feature,
         out: &mut [bool],
         mut cache: Option<&mut ScanCache>,

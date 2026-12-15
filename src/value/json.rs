@@ -44,7 +44,7 @@ impl Value {
             Json::Bool(value) => Self::Bool(*value),
             Json::Number(number) => Self::Number(number.as_f64().unwrap_or(f64::NAN)),
             Json::String(text) => Self::str(text),
-            Json::Array(items) => Self::Array(Arc::new(items.iter().map(Self::from_json).collect())),
+            Json::Array(items) => Self::Array(items.iter().map(Self::from_json).collect()),
             Json::Object(entries) => {
                 let properties = entries.iter().map(|(key, value)| (key.as_str().into(), Self::from_json(value)));
                 Self::Object(Arc::new(properties.collect()))
@@ -102,11 +102,6 @@ impl Value {
     }
 }
 
-/// Quote a string, including the surrounding double quotes.
-pub fn quoted(text: &str) -> String {
-    serde_json::to_string(text).expect("strings can always be serialized")
-}
-
 /// Write compact JSON with the number spelling used in style expressions.
 /// All nested values share the same output buffer.
 pub fn stringify(value: &Json) -> String {
@@ -156,10 +151,10 @@ mod tests {
     fn typed_arrays_keep_their_wrapper_only_in_json() {
         for (value, text) in [
             (Value::Padding([1., 2., 3., 4.]), "[1,2,3,4]"),
-            (Value::NumberArray(Arc::new(vec![-0., f64::NAN, f64::INFINITY])), "[0,null,null]"),
-            (Value::ColorArray(Arc::new(vec![Color::BLACK])), r#"[{"r":0,"g":0,"b":0,"a":1}]"#),
+            (Value::NumberArray(Arc::from(vec![-0., f64::NAN, f64::INFINITY])), "[0,null,null]"),
+            (Value::ColorArray(Arc::from(vec![Color::BLACK])), r#"[{"r":0,"g":0,"b":0,"a":1}]"#),
             (
-                Value::VariableAnchorOffsetCollection(Arc::new(vec![
+                Value::VariableAnchorOffsetCollection(Arc::from(vec![
                     Value::str("top"),
                     Value::from_json(&json!([0, 2])),
                 ])),
@@ -168,7 +163,7 @@ mod tests {
         ] {
             assert_eq!(value.to_js_string(), text);
             assert_eq!(value.json_text(), format!(r#"{{"values":{text}}}"#));
-            let nested = Value::Array(Arc::new(vec![value]));
+            let nested = Value::Array(Arc::from(vec![value]));
             assert_eq!(nested.to_js_string(), format!(r#"[{{"values":{text}}}]"#));
         }
     }

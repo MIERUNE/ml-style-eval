@@ -3,8 +3,8 @@
 use super::{
     Bin, Boolean, CAP, Choice, Function, InputLayout, Number, Op, R, Type, bin, branch, count, lit, mode, same,
 };
-use crate::{CanonicalTileId, Expression, Feature, Object, PropValue, Properties, Value};
-use std::sync::Arc;
+use crate::property::PropertyRepr;
+use crate::{Dependencies, EvalCtx, Expression, Feature, PropValue, Properties, Value};
 
 use super::tile_inputs::BoundDictionary;
 mod line_batch;
@@ -43,6 +43,7 @@ pub struct LineValues<'a> {
 }
 
 /// Joint evaluation of the six common line properties.
+/// Builders return `None` if a custom reference omits any required property.
 pub struct LineProgram {
     fixed_zoom: Option<f64>,
     inputs: InputLayout,
@@ -129,10 +130,12 @@ impl std::fmt::Debug for LineProgram {
     }
 }
 impl LineProgram {
-    /// True when one evaluation suffices for every feature of the line layer.
+    /// True when all six properties exist and depend at most on zoom.
     pub fn is_shared(layer: &crate::style::Layer) -> bool {
         layer.ty == crate::style::LayerType::Line
-            && LineOutput::ALL.iter().all(|output| layer.paint(output.property().0).is_feature_constant())
+            && LineOutput::ALL.iter().all(|output| {
+                layer.paint.get(output.property().0).is_some_and(|p| Dependencies::ZOOM.contains(p.dependencies()))
+            })
     }
 
     /// Use one input layout for numeric line paint and a lookup into the original color values.
@@ -164,28 +167,28 @@ impl LineProgram {
         }
         let props = LineOutput::ALL.map(|output| {
             let (key, kind) = output.property();
-            (output, layer.paint(key), kind)
+            (output, layer.paint.get(key), kind)
         });
-        if enabled() & PAINT == 0 || props.iter().all(|(_, p, _)| p.is_feature_constant()) {
+        if enabled() & PAINT == 0 || props.iter().all(|(_, p, _)| p.is_none_or(PropValue::is_feature_constant)) {
             return None;
         }
         // Only fixed zoom can precompute interpolated colors, and only partial
         // plans can sample a ramp. Reject before lowering the numeric outputs.
         if !partial
             && zoom.is_none()
-            && let PropValue::Expr(color) = props[LineOutput::Color as usize].1
+            && let Some(color) = props[LineOutput::Color as usize].1?.as_expression()
             && matches!(color.expr.node, super::Node::Interpolate(_))
         {
             return None;
         }
         let mut inputs = InputLayout::default();
-        let lower = |inputs: &mut InputLayout, p: &PropValue, kind| match (p, kind) {
-            (PropValue::Constant(Value::Number(n)), Number) => Some(lit(*n)),
-            (PropValue::Constant(v @ Value::Color(_)), Choice) => {
+        let lower = |inputs: &mut InputLayout, p: &PropValue, kind| match (&p.0, kind) {
+            (PropertyRepr::Constant(Value::Number(n)), Number) => Some(lit(*n)),
+            (PropertyRepr::Constant(v @ Value::Color(_)), Choice) => {
                 inputs.literals.push(v.clone());
                 Some(lit((inputs.literals.len() - 1) as f64))
             }
-            (PropValue::Expr(e), _) => {
+            (PropertyRepr::Expr(e), _) => {
                 // A combined paint program can evaluate camera inputs alongside feature inputs without building separate programs.
                 if !matches!((&e.expr.ty, kind), (Type::Number, Number) | (Type::Color, Choice)) {
                     return None;
@@ -202,15 +205,22 @@ impl LineProgram {
         let mut compiled = 0;
         let mut ops = [const { None }; LineOutput::ALL.len()];
         for (output, p, kind) in props {
+            let p = p?;
             let i = output as usize;
-            let curve = match p {
-                PropValue::Expr(e) if partial && output == LineOutput::Color => match &e.expr.node {
+            let curve = match p.as_expression() {
+                Some(e) if partial && output == LineOutput::Color => match &e.expr.node {
                     super::Node::Interpolate(n) if n.labels.len() > 1 && e.expr.ty == Type::Color => Some((n, e)),
                     _ => None,
                 },
                 _ => None,
             };
             let op = inputs.try_lower(|inputs| {
+                // run() receives only these inputs. Leave all other properties
+                // to the full context, even if lowering gains new operators.
+                let supported = Dependencies::FEATURE_PROPERTIES | Dependencies::GEOMETRY_TYPE | Dependencies::ZOOM;
+                if !supported.contains(p.dependencies()) {
+                    return None;
+                }
                 let (op, curve) = match curve {
                     Some((n, e)) => {
                         let mut lower =
@@ -253,15 +263,13 @@ impl LineProgram {
     }
 
     /// Evaluate the whole group, returning `None` if the caller must evaluate each property separately.
-    pub fn eval(&self, feature: &Feature, zoom: f64) -> Option<LineValues<'_>> {
+    /// A feature is required. Fixed-zoom programs also require the prepared zoom.
+    pub fn evaluate(&self, ctx: &EvalCtx) -> Option<LineValues<'_>> {
+        let feature = ctx.feature?;
         count(2);
-        let result = self.evaluate(feature, zoom);
+        let result = self.run(feature, ctx.globals.zoom, None).and_then(|v| self.values(v));
         count(if result.is_some() { 3 } else { 4 });
         result
-    }
-
-    fn evaluate(&self, feature: &Feature, zoom: f64) -> Option<LineValues<'_>> {
-        self.values(self.run(feature, zoom, None)?)
     }
 
     fn values(&self, values: LineResults) -> Option<LineValues<'_>> {
@@ -314,25 +322,15 @@ impl<'a> PartialLineProgram<'a> {
         self.plan().remaining.len()
     }
 
-    /// Evaluate all six values, including the individual properties. A failed
-    /// runtime guard returns `None` for the caller to evaluate the layer normally.
-    pub fn eval(&mut self, feature: &Feature, zoom: f64, state: &Arc<Object>) -> Option<LineValues<'_>> {
-        self.eval_with_tile(feature, zoom, None, state)
-    }
-
-    /// Supply tile coordinates for individual properties using `within` or `distance`.
-    pub fn eval_with_tile(
-        &mut self,
-        feature: &Feature,
-        zoom: f64,
-        canonical: Option<CanonicalTileId>,
-        state: &Arc<Object>,
-    ) -> Option<LineValues<'_>> {
+    /// Evaluate all six properties with the same context. A missing feature
+    /// or failed guard returns None so the caller can evaluate them individually.
+    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Option<LineValues<'_>> {
         let plan = self.plan.get();
-        let mut values = plan.program.run(feature, zoom, Some(&mut self.dictionary))?;
+        let zoom = ctx.globals.zoom;
+        let mut values = plan.program.run(ctx.feature?, zoom, Some(&mut self.dictionary))?;
         let mut computed = false;
         for (output, p) in &plan.remaining {
-            let v = p.eval(zoom, Some(feature), canonical, state);
+            let v = p.evaluate(ctx);
             if *output == LineOutput::Color {
                 self.color = v;
                 computed = true;

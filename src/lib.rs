@@ -1,6 +1,20 @@
 //! Parse MapLibre styles and evaluate their typed expressions.
 //!
 //! Use [`style::Document`] for a complete style or [`style::StyleCompiler`] to compile layer declarations.
+//! For a single expression, compile the JSON once and supply an [`EvalCtx`] for each evaluation.
+//!
+//! ```
+//! use ml_style_eval::{EvalCtx, compile_expression};
+//! use serde_json::json;
+//!
+//! let expr = compile_expression(&json!(["+", ["zoom"], 1]), &json!({"type": "number"}), None)?;
+//! assert_eq!(expr.evaluate(&EvalCtx::at_zoom(12.)).as_f64(), Some(13.));
+//! # Ok::<(), ml_style_eval::ParseErrors>(())
+//! ```
+//!
+//! [`Expression::evaluate`] applies the default on failure. [`Expression::try_evaluate`]
+//! returns the runtime error. See [`analysis`] for input dependencies and [`plan`]
+//! for evaluating batches of filters and properties.
 
 // Run the Markdown examples without making the guides part of the public rustdoc.
 #[cfg(doctest)]
@@ -16,17 +30,29 @@ mod compiler;
 mod constraints;
 mod dependencies;
 mod errors;
+/// Reusable plans and worker-local scans for filters, properties and layers.
+pub mod plan {
+    pub use crate::compiler::fused::{FilterPlan, FilterScan};
+    pub use crate::style::batch::{LayerPlan, LayerScan, PropertyPlan, PropertyScan};
+}
+
+/// Expression metadata and conservative constraints for selecting input data.
+pub mod analysis {
+    pub use crate::compiler::{ExecutionPath, ExpressionInfo};
+    pub use crate::constraints::FilterConstraints;
+    pub use crate::dependencies::Dependencies;
+    pub use crate::property_keys::PropertyKeys;
+}
+
+use analysis::{Dependencies, FilterConstraints, PropertyKeys};
 pub use compiler::fused::{
-    FilterBatch, FilterPlan, FilterResult, FilterScan, FilterSet, FilterSlot, LineBatch, LineProgram, LineValues,
-    PartialLinePlan, PartialLineProgram,
+    FilterBatch, FilterResult, FilterSet, FilterSlot, LineBatch, LineProgram, LineValues, PartialLinePlan,
+    PartialLineProgram,
 };
-pub use compiler::{ExecutionPlan, ExpressionPlan};
-pub use constraints::FilterConstraints;
 pub use convert::{convert_function, convert_token_string};
-pub use dependencies::Dependencies;
 pub use errors::{Errors, ParseErrors};
 pub use function::LegacyFunction;
-pub use intl::{Collator, NumberFormatOptions, format_number};
+pub use intl::Collator;
 /// Internal test and benchmark controls. Outside the crate's SemVer guarantees.
 #[cfg(any(feature = "internal-verify-vm", feature = "internal-testing"))]
 #[doc(hidden)]
@@ -45,8 +71,10 @@ mod expression;
 mod filter;
 mod function;
 mod geometry;
+mod global_state;
+pub use global_state::GlobalState;
 #[doc(hidden)]
-pub mod hash;
+mod hash;
 mod intl;
 mod spec;
 use spec::Spec;
@@ -54,6 +82,7 @@ use spec::Spec;
 macro_rules! property_enum {
     ($name:ident { $($variant:ident => $value:literal,)* }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
         pub enum $name { $($variant,)* }
 
         impl $name {
@@ -80,6 +109,17 @@ pub mod style;
 mod types;
 pub mod value;
 
+/// JavaScript number conversions shared by style expressions and GL JS rendering code.
+///
+/// ```
+/// use ml_style_eval::js;
+/// assert_eq!(js::round(-2.5), -2.0);
+/// assert_eq!(js::number_to_string(1e-7), "1e-7");
+/// ```
+pub mod js {
+    pub use crate::value::number::{js_number_to_string as number_to_string, js_round as round};
+}
+
 pub use expression::{
     CanonicalTileId, ColorRamp, EvalCtx, Feature, Globals, Interpolation, MAX_BOUND_BYTES, MAX_BUILT_STRING,
     MAX_SPLIT_PARTS, Properties, RuntimeError, TagTable,
@@ -87,7 +127,6 @@ pub use expression::{
 pub use filter::compile_filter;
 pub use parse::ParseError;
 pub use property::{NumberEvaluator, PropValue};
-pub use property_keys::PropertyKeys;
 pub use value::{Object, Value};
 
 use expression::{Expr, Node};
@@ -96,15 +135,31 @@ use serde_json::Value as J;
 use std::sync::Arc;
 pub use types::Type;
 
+/// Classifies an expression by its use of feature data and zoom.
+/// Other inputs, such as dynamic global state and available images, can vary
+/// even for [`Kind::Constant`]. See [`Expression::dependencies`] for the full set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// Reads neither feature data nor zoom.
     Constant,
+    /// Reads feature data without reading zoom.
     Source,
+    /// Reads zoom without reading feature data.
     Camera,
+    /// Reads both feature data and zoom.
     Composite,
 }
 
 /// A type-checked expression with metadata and a default result.
+///
+/// The compiler derives [`Self::kind`], [`Self::zoom_stops`] and [`Self::interpolation`]
+/// from the expression. These values are read-only.
+///
+/// ```compile_fail
+/// fn change_kind(expr: &mut ml_style_eval::Expression) {
+///     expr.kind = ml_style_eval::Kind::Constant;
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct Expression {
     zoom_programs: compiler::zoom::ZoomPrograms,
@@ -112,15 +167,14 @@ pub struct Expression {
     label: Option<Arc<compiler::label::Label>>,
     number_input: Option<Box<property::NumberInput>>,
     expr: Expr,
-    /// Classification by feature and zoom only. See [`Self::dependencies`] for other inputs.
-    pub kind: Kind,
+    kind: Kind,
     dependencies: Dependencies,
-    /// Zoom thresholds declared by the outer curve, in ascending order.
-    pub zoom_stops: Vec<f64>,
-    pub interpolation: Option<Interpolation>,
+    zoom_stops: Vec<f64>,
+    interpolation: Option<Interpolation>,
     default: Value,
     enum_values: Option<spec::EnumValues>,
     global_state: Option<std::sync::Arc<Object>>,
+    dynamic_defaults: Option<Arc<Object>>,
 }
 
 /// An expression specialized for one zoom, for repeated use across features.
@@ -142,7 +196,7 @@ impl PreparedExpression<'_> {
 
     /// Evaluate with the supplied context, preserving runtime errors. Other
     /// zooms and unsupported expressions use the original program.
-    pub fn evaluate_without_error_handling(&self, ctx: &mut EvalCtx) -> Result<Value, RuntimeError> {
+    pub fn try_evaluate(&self, ctx: &EvalCtx) -> Result<Value, RuntimeError> {
         self.evaluate_local(ctx, None)
     }
 
@@ -166,7 +220,7 @@ impl PreparedExpression<'_> {
 
     /// Apply the same defaults as [`Expression::evaluate`].
     /// For parallel MVT evaluation, use [`Self::scan`] once per worker to avoid dictionary contention.
-    pub fn evaluate(&self, ctx: &mut EvalCtx) -> Value {
+    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
         self.evaluate_with_defaults(ctx, None)
     }
 
@@ -190,12 +244,12 @@ pub struct PreparedExpressionScan<'a> {
 
 impl PreparedExpressionScan<'_> {
     /// Preserve runtime errors, including errors from the tree evaluator.
-    pub fn evaluate_without_error_handling(&mut self, ctx: &mut EvalCtx) -> Result<Value, RuntimeError> {
+    pub fn try_evaluate(&mut self, ctx: &EvalCtx) -> Result<Value, RuntimeError> {
         self.prepared.evaluate_local(ctx, Some(&mut self.bindings))
     }
 
     /// Apply the same defaults as [`PreparedExpression::evaluate`].
-    pub fn evaluate(&mut self, ctx: &mut EvalCtx) -> Value {
+    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Value {
         self.prepared.evaluate_with_defaults(ctx, Some(&mut self.bindings))
     }
 }
@@ -209,30 +263,49 @@ pub struct ExpressionScan<'a> {
 }
 
 impl ExpressionScan<'_> {
+    /// Return the raw value or runtime error, as in [`Expression::try_evaluate`].
+    pub fn try_evaluate(&mut self, ctx: &EvalCtx) -> Result<Value, RuntimeError> {
+        self.expression.try_evaluate_scanned(ctx, Some(&mut self.dictionary), compiler::Palette::Scan(&mut self.colors))
+    }
+
     /// Evaluate with the same defaults and error handling as [`Expression::evaluate`].
-    pub fn evaluate(&mut self, ctx: &mut EvalCtx) -> Value {
-        self.expression.evaluate_scanned(ctx, Some(&mut self.dictionary), compiler::Palette::Scan(&mut self.colors))
+    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Value {
+        self.expression.with_default(self.try_evaluate(ctx))
     }
 }
 
 impl Expression {
+    /// Classification by feature and zoom only. See [`Self::dependencies`] for other inputs.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Zoom thresholds declared by the outer curve, in ascending order.
+    pub fn zoom_stops(&self) -> &[f64] {
+        &self.zoom_stops
+    }
+
+    /// Interpolation method of the outer zoom curve, if present.
+    pub fn interpolation(&self) -> Option<Interpolation> {
+        self.interpolation
+    }
+
     /// Create one scan per worker and reuse it across features.
     pub fn scan(&self) -> ExpressionScan<'_> {
         ExpressionScan { expression: self, dictionary: Default::default(), colors: Default::default() }
     }
 
-    fn evaluate_local(&self, ctx: &mut EvalCtx, local: Option<&mut compiler::tile_inputs::BoundDictionary>) -> Value {
-        self.evaluate_scanned(ctx, local, compiler::Palette::Direct)
+    fn evaluate_local(&self, ctx: &EvalCtx, local: Option<&mut compiler::tile_inputs::BoundDictionary>) -> Value {
+        self.with_default(self.try_evaluate_scanned(ctx, local, compiler::Palette::Direct))
     }
 
-    fn evaluate_scanned(
+    fn try_evaluate_scanned(
         &self,
-        ctx: &mut EvalCtx,
+        ctx: &EvalCtx,
         local: Option<&mut compiler::tile_inputs::BoundDictionary>,
         palette: compiler::Palette<'_>,
-    ) -> Value {
-        let result = compiler::dispatch_local(self, ctx, local, palette).map(Ok).unwrap_or_else(|| self.eval_tree(ctx));
-        self.with_default(result)
+    ) -> Result<Value, RuntimeError> {
+        compiler::dispatch_local(self, ctx, local, palette).map_or_else(|| self.eval_tree(ctx), Ok)
     }
 
     /// Specialize for many features at this zoom. The context still supplies
@@ -241,18 +314,18 @@ impl Expression {
     /// interpolations retain a program for each visited stop interval.
     ///
     /// ```
-    /// use ml_style_eval::{EvalCtx, Feature, Properties, Value, create_expression};
+    /// use ml_style_eval::{EvalCtx, Feature, Properties, Value, compile_expression};
     /// use serde_json::json;
-    /// let width = create_expression(
+    /// let width = compile_expression(
     ///     &json!(["interpolate", ["linear"], ["zoom"], 10, 1, 14, ["number", ["get", "width"]]]),
     ///     &json!({"type":"number"}), None,
     /// ).unwrap();
     /// let prepared = width.prepare_zoom(12.);
     /// let Value::Object(o) = Value::from_json(&json!({"width": 5})) else { unreachable!() };
-    /// let feature = Feature { properties: Properties::Object(o), ..Default::default() };
-    /// let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+    /// let feature = Feature::new(Properties::Object(o));
+    /// let mut ctx = EvalCtx::new(&feature);
     /// ctx.globals.zoom = 12.;
-    /// assert_eq!(prepared.evaluate(&mut ctx).as_f64(), Some(3.));
+    /// assert_eq!(prepared.evaluate(&ctx).as_f64(), Some(3.));
     /// ```
     pub fn prepare_zoom(&self, zoom: f64) -> PreparedExpression<'_> {
         let (program, zoom_input) = if zoom.is_finite() && self.kind == Kind::Composite {
@@ -298,12 +371,13 @@ impl Expression {
     }
 
     /// Find the properties and geometry type that may influence the filter result.
-    /// Only feature inputs count: a filter is usually evaluated on many features with the same
-    /// globals and zoom.
+    /// Assumes fixed globals and zoom. Returns `None` when these inputs cannot
+    /// identify a result, including when an image lookup may change between calls.
     pub fn filter_inputs(&self) -> Option<(Vec<std::sync::Arc<str>>, bool)> {
         use Dependencies as D;
         if self.dependencies.intersects(
             D::FEATURE_ID
+                | D::AVAILABLE_IMAGES
                 | D::FEATURE_STATE
                 | D::GEOMETRY
                 | D::ACCUMULATED
@@ -318,6 +392,7 @@ impl Expression {
         Some((keys, self.dependencies.contains(D::GEOMETRY_TYPE)))
     }
 
+    /// Whether changing the feature or its state leaves the result unchanged.
     pub fn is_feature_constant(&self) -> bool {
         matches!(self.kind, Kind::Constant | Kind::Camera)
     }
@@ -339,6 +414,7 @@ impl Expression {
         self.dependencies.contains(Dependencies::GEOMETRY)
     }
 
+    /// Whether the expression can be evaluated independently of zoom.
     pub fn is_zoom_constant(&self) -> bool {
         matches!(self.kind, Kind::Constant | Kind::Source)
     }
@@ -358,19 +434,31 @@ impl Expression {
     }
 
     // A binding belongs to this expression, even when the caller reuses the context.
-    fn eval_tree(&self, ctx: &EvalCtx) -> expression::EvalResult {
+    fn with_bound_state<T>(&self, ctx: &EvalCtx, evaluate: impl FnOnce(&EvalCtx) -> T) -> T {
         if let Some(state) = &self.global_state
             && !ctx.globals.global_state.as_ref().is_some_and(|s| Arc::ptr_eq(s, state))
         {
-            return self.expr.evaluate(&EvalCtx {
+            return evaluate(&EvalCtx {
                 globals: Globals { global_state: Some(state.clone()), ..ctx.globals.clone() },
                 ..*ctx
             });
         }
-        self.expr.evaluate(ctx)
+        if let Some(defaults) = &self.dynamic_defaults {
+            return evaluate(&EvalCtx {
+                globals: Globals { state_defaults: Some(defaults.clone()), ..ctx.globals.clone() },
+                ..*ctx
+            });
+        }
+        evaluate(ctx)
     }
 
-    pub fn evaluate_without_error_handling(&self, ctx: &mut EvalCtx) -> Result<Value, RuntimeError> {
+    fn eval_tree(&self, ctx: &EvalCtx) -> expression::EvalResult {
+        self.with_bound_state(ctx, |ctx| self.expr.evaluate(ctx))
+    }
+
+    /// Return the raw evaluation result, including null or NaN, or a runtime error.
+    /// Use [`Self::evaluate`] to apply property defaults.
+    pub fn try_evaluate(&self, ctx: &EvalCtx) -> Result<Value, RuntimeError> {
         // The compiled program already embeds bound globals. Only a tree
         // evaluation needs to overlay them on the caller's context.
         match compiler::dispatch(self, ctx) {
@@ -381,8 +469,8 @@ impl Expression {
 
     /// Substitute the property's default if evaluation yields null, NaN or an error.
     /// For parallel MVT evaluation, use [`Self::scan`] once per worker to avoid dictionary contention.
-    pub fn evaluate(&self, ctx: &mut EvalCtx) -> Value {
-        self.with_default(self.evaluate_without_error_handling(ctx))
+    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
+        self.with_default(self.try_evaluate(ctx))
     }
 
     fn with_default(&self, result: expression::EvalResult) -> Value {
@@ -400,10 +488,10 @@ impl Expression {
     /// Sampling supplies the interpolation input directly and skips its input expression.
     ///
     /// ```
-    /// use ml_style_eval::create_expression;
+    /// use ml_style_eval::compile_expression;
     /// use serde_json::json;
     /// let input = json!(["interpolate-lab", ["linear"], ["elevation"], 0, "blue", 800, "red"]);
-    /// let expr = create_expression(&input, &json!({"type":"color"}), None).unwrap();
+    /// let expr = compile_expression(&input, &json!({"type":"color"}), None).unwrap();
     /// let ramp = expr.color_ramp().unwrap();
     /// let colors = ramp.samples([0., 400., 800.]).collect::<Result<Vec<_>, _>>().unwrap();
     /// assert_eq!(colors.len(), 3);
@@ -447,11 +535,6 @@ fn expected_type(spec: &Spec<'_>) -> Option<Type> {
         "array" => Some(Type::array(base(spec.item).unwrap_or(Type::Value), spec.length)),
         t => base(t),
     }
-}
-
-/// Convert the declaration's default to a runtime value.
-pub fn default_value(spec: &J) -> Value {
-    spec_default(&Spec::from_json(spec))
 }
 
 fn spec_default(spec: &Spec<'_>) -> Value {
@@ -544,19 +627,47 @@ fn find_zoom_curve(expr: &Expr) -> ZoomCurve<'_> {
 }
 
 /// Compile an expression or legacy function against a property's JSON declaration.
-pub fn create_property_expression(input: &J, spec: &J, global_state: Option<&J>) -> Result<Expression, ParseErrors> {
-    create(input, spec, state_from_json(global_state), true).map_err(Into::into)
+///
+/// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
+pub fn compile_property_expression(
+    input: &J,
+    spec: &J,
+    global_state: Option<&GlobalState>,
+) -> Result<Expression, ParseErrors> {
+    create(input, spec, global_state.cloned().map(Into::into), true).map_err(Into::into)
 }
 
 /// Compile against a result type without applying the property-specific camera restrictions.
-pub fn create_expression(input: &J, spec: &J, global_state: Option<&J>) -> Result<Expression, ParseErrors> {
-    create(input, spec, state_from_json(global_state), false).map_err(Into::into)
+///
+/// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
+pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState>) -> Result<Expression, ParseErrors> {
+    create(input, spec, global_state.cloned().map(Into::into), false).map_err(Into::into)
 }
 
-/// A boolean layer filter that may read `zoom` anywhere. Standalone filters can also
-/// read `pitch` and `bearing`. [`style::StyleCompiler`] restricts those to symbol filters.
-pub fn create_filter_expression(input: &J, global_state: Option<&J>) -> Result<Expression, ParseErrors> {
-    create_filter_with_state(input, state_from_json(global_state)).map_err(Into::into)
+/// Compile a boolean expression without translating legacy filter syntax.
+/// Use [`compile_filter`] for a layer's `filter` field. The same JSON can have
+/// different meanings under the two syntaxes.
+///
+/// A filter may read `zoom` anywhere. Standalone filters can also read `pitch`
+/// and `bearing`. [`style::StyleCompiler`] restricts those to symbol filters.
+///
+/// ```
+/// use ml_style_eval::{EvalCtx, Feature, compile_filter, compile_filter_expression};
+/// use serde_json::json;
+///
+/// let feature = Feature::default();
+/// let ctx = EvalCtx::new(&feature);
+/// let input = json!(["==", "class", "class"]);
+/// // Legacy syntax reads the missing property named "class".
+/// assert!(!compile_filter(&input, None)?.evaluate(&ctx).truthy());
+/// // Expression syntax compares two identical string literals.
+/// assert!(compile_filter_expression(&input, None)?.evaluate(&ctx).truthy());
+/// # Ok::<(), ml_style_eval::ParseErrors>(())
+/// ```
+///
+/// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
+pub fn compile_filter_expression(input: &J, global_state: Option<&GlobalState>) -> Result<Expression, ParseErrors> {
+    create_filter_with_state(input, global_state.cloned().map(Into::into)).map_err(Into::into)
 }
 
 fn create_filter_with_state(input: &J, global_state: Option<Arc<Object>>) -> Result<Expression, Vec<ParseError>> {
@@ -572,7 +683,7 @@ fn create_filter_with_state(input: &J, global_state: Option<Arc<Object>>) -> Res
     if convert::is_function(input) {
         return create(input, &SPEC, global_state, false);
     }
-    compile_expression(input, &FILTER, global_state, false)
+    compile_with_spec(input, &FILTER, global_state, false)
 }
 
 fn state_from_json(global_state: Option<&J>) -> Option<Arc<Object>> {
@@ -596,7 +707,7 @@ fn create(
     } else {
         input
     };
-    compile_expression(input, &Spec::from_json(spec), global_state, property)
+    compile_with_spec(input, &Spec::from_json(spec), global_state, property)
 }
 
 const ANGLE_ERROR: &str = r#""pitch" and "bearing" expressions are only supported in symbol layer filters."#;
@@ -629,7 +740,7 @@ fn check_depth(input: &J, enclosing: usize) -> Result<(), Vec<ParseError>> {
     }
 }
 
-fn compile_expression(
+fn compile_with_spec(
     input: &J,
     spec: &Spec<'_>,
     global_state: Option<Arc<Object>>,
@@ -699,6 +810,7 @@ fn compile_expression(
         default: spec_default(spec),
         enum_values,
         global_state,
+        dynamic_defaults: None,
     };
     expression.number_input = property::NumberInput::new(&expression).map(Box::new);
     Ok(expression)

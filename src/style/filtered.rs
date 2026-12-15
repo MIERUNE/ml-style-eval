@@ -3,6 +3,7 @@
 use super::{
     Builtin, Key, Layer, Paint, optimize,
     programs::{Declaration, Programs},
+    properties::Storage,
 };
 use crate::{EvalCtx, Node, PropValue, Value};
 use serde_json::Value as J;
@@ -26,7 +27,7 @@ impl Specializations {
         let mut constraints = None;
         for (name, input) in entries {
             let Some(key) = Paint::from_name(name) else { continue };
-            let Some(PropValue::Expr(original)) = layer.paint.get(key) else { continue };
+            let Some(original) = layer.paint.get(key).and_then(PropValue::as_expression) else { continue };
             if !original.dependencies().contains(crate::Dependencies::FEATURE_PROPERTIES)
                 || !optimize::contains_match(input)
             {
@@ -48,16 +49,18 @@ impl Specializations {
         let mut programs = Programs::default();
         for (i, key, id, input) in &self.0 {
             let layer = &mut layers[*i];
-            let PropValue::Expr(original) = layer.layer.paint(*key) else { unreachable!() };
+            let original = layer.layer.paint(*key).as_expression().unwrap();
             let spec = &crate::keys::SPECS[*id as usize];
             let Ok(expr) = programs.get(Declaration::Builtin(*id), input, || {
-                crate::compile_expression(input, spec, original.global_state.clone(), true)
+                let mut expression = crate::compile_with_spec(input, spec, original.global_state.clone(), true)?;
+                expression.dynamic_defaults = original.dynamic_defaults.clone();
+                Ok(expression)
             }) else {
                 continue;
             };
             let value = match &expr.expr.node {
-                Node::Literal(value) => PropValue::Constant(expr.with_default(Ok(value.clone()))),
-                _ => PropValue::Expr(expr),
+                Node::Literal(value) => PropValue::from(expr.with_default(Ok(value.clone()))),
+                _ => PropValue::from(expr),
             };
             layer.overrides.push((*key, value));
         }
@@ -84,17 +87,14 @@ impl FilteredLayer {
     /// let style = json!({"layers":[{"type":"line","filter":["==",["get","class"],"road"],
     ///     "paint":{"line-width":["match",["get","class"],"road",6,1]}}]});
     /// let layers = StyleCompiler::new(&style).compile_filtered();
-    /// let feature = Feature {
-    ///     properties: Properties::Object(std::sync::Arc::new(
-    ///         [("class".into(), Value::str("road"))].into_iter().collect()
-    ///     )),
-    ///     ..Default::default()
-    /// };
-    /// let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
-    /// let mut paint = layers[0].select(&mut ctx).unwrap();
+    /// let feature = Feature::new(Properties::Object(std::sync::Arc::new(
+    ///     [("class".into(), Value::str("road"))].into_iter().collect()
+    /// )));
+    /// let ctx = EvalCtx::new(&feature);
+    /// let paint = layers[0].select(&ctx).unwrap();
     /// assert_eq!(paint.evaluate(Paint::LineWidth).unwrap().as_f64(), Some(6.));
     /// ```
-    pub fn select<'a, 'f>(&'a self, ctx: &'a mut EvalCtx<'f>) -> Option<MatchedPaint<'a, 'f>> {
+    pub fn select<'a, 'f>(&'a self, ctx: &'a EvalCtx<'f>) -> Option<MatchedPaint<'a, 'f>> {
         if self.layer.filter.as_ref().is_some_and(|filter| !filter.evaluate(ctx).truthy()) {
             return None;
         }
@@ -107,13 +107,13 @@ impl FilteredLayer {
 pub struct MatchedPaint<'a, 'f> {
     layer: &'a Layer,
     overrides: &'a [(Paint, PropValue)],
-    ctx: &'a mut EvalCtx<'f>,
+    ctx: &'a EvalCtx<'f>,
 }
 
 impl MatchedPaint<'_, '_> {
     /// Evaluate a paint property with the layer's normal default handling.
     /// Returns `None` if the property is unavailable on this layer.
-    pub fn evaluate(&mut self, key: Paint) -> Option<Value> {
+    pub fn evaluate(&self, key: Paint) -> Option<Value> {
         let property =
             self.overrides.iter().find(|(k, _)| *k == key).map(|(_, p)| p).or_else(|| self.layer.paint.get(key))?;
         Some(property.evaluate(self.ctx))
@@ -139,18 +139,37 @@ mod tests {
         let before = style.clone();
         let roads = StyleCompiler::new(&style).compile_filtered();
         assert_eq!(style, before);
-        assert!(matches!(roads[0].overrides.as_slice(), [(Paint::LineWidth, PropValue::Constant(Value::Number(6.)))]));
+        assert!(
+            matches!(roads[0].overrides.as_slice(), [(Paint::LineWidth, p)] if matches!(p.as_literal(), Some(Value::Number(6.))))
+        );
         style["layers"][0]["filter"][2] = json!("path");
         let paths = StyleCompiler::new(&style).compile_filtered();
         let path = feature("path");
-        let mut ctx = EvalCtx { feature: Some(&path), ..Default::default() };
-        assert!(roads[0].select(&mut ctx).is_none());
-        let PropValue::Expr(original) = roads[0].layer().paint(Paint::LineWidth) else { panic!() };
-        assert_eq!(original.evaluate(&mut ctx).as_f64(), Some(2.));
-        let mut paint = paths[0].select(&mut ctx).unwrap();
+        let ctx = EvalCtx { feature: Some(&path), ..Default::default() };
+        assert!(roads[0].select(&ctx).is_none());
+        let original = roads[0].layer().paint(Paint::LineWidth).as_expression().unwrap();
+        assert_eq!(original.evaluate(&ctx).as_f64(), Some(2.));
+        let paint = paths[0].select(&ctx).unwrap();
         assert_eq!(paint.evaluate(Paint::LineWidth).unwrap().as_f64(), Some(2.));
         assert_eq!(paint.evaluate(Paint::LineOpacity).unwrap().as_f64(), Some(1.));
         assert!(paint.evaluate(Paint::FillOpacity).is_none());
+    }
+
+    #[test]
+    fn specialization_preserves_dynamic_defaults() {
+        let style = json!({"state":{"base":{"default":3}}, "layers":[
+            {"type":"line","filter":["==","class","road"],"paint":{
+                "line-width":["+", ["number", ["global-state", "base"]], ["match", ["get", "class"], "road", 2, 0]]
+            }}
+        ]});
+        let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile_filtered();
+        assert!(layers[0].specialized(Paint::LineWidth).is_some());
+        let road = feature("road");
+        for (values, expected) in [(json!({}), 5.), (json!({"base":9}), 11.)] {
+            let ctx = EvalCtx::new(&road).with_global_state(crate::GlobalState::from_values(&values).unwrap());
+            let paint = layers[0].select(&ctx).unwrap();
+            assert_eq!(paint.evaluate(Paint::LineWidth).unwrap().as_f64(), Some(expected));
+        }
     }
 
     #[test]
@@ -163,8 +182,8 @@ mod tests {
         ]});
         let layers = StyleCompiler::new(&style).compile_filtered();
         let program = |i: usize| {
-            let PropValue::Expr(e) = &layers[i].overrides[0].1 else { panic!() };
-            std::sync::Arc::as_ptr(e)
+            let e = layers[i].overrides[0].1.as_expression().unwrap();
+            std::ptr::from_ref(e)
         };
         assert_eq!(program(0), program(1));
         assert_ne!(program(0), program(2));
@@ -194,9 +213,9 @@ mod tests {
         let mut ctx = EvalCtx { feature: Some(&road), ..Default::default() };
         for zoom in [0., 3.75, 10., 12., f64::NAN] {
             ctx.globals.zoom = zoom;
-            let PropValue::Expr(original) = layers[1].layer().paint(Paint::LineWidth) else { panic!() };
-            let expected = original.evaluate(&mut ctx);
-            let mut paint = layers[1].select(&mut ctx).unwrap();
+            let original = layers[1].layer().paint(Paint::LineWidth).as_expression().unwrap();
+            let expected = original.evaluate(&ctx);
+            let paint = layers[1].select(&ctx).unwrap();
             assert_eq!(paint.overrides.is_empty(), zoom.is_nan());
             assert!(paint.evaluate(Paint::LineWidth).unwrap().strict_eq(&expected));
         }

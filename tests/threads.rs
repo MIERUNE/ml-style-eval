@@ -1,6 +1,4 @@
-use ml_style_eval::{
-    CanonicalTileId, EvalCtx, Expression, Feature, Globals, Properties, TagTable, Value, create_expression,
-};
+use ml_style_eval::{CanonicalTileId, EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -21,7 +19,7 @@ fn tables() -> Vec<Arc<TagTable>> {
                 tags.extend([key("class"), pos(&Value::from_json(&json!(classes[(f + t) % 5])))]);
                 tags.extend([key("rank"), pos(&Value::from_json(&json!((f % 5) * 10 + t)))]);
             }
-            Arc::new(TagTable { keys, values, tags })
+            Arc::new(TagTable::new(keys, values, tags))
         })
         .collect()
 }
@@ -36,7 +34,7 @@ fn expressions() -> Vec<Expression> {
         json!(["case", ["within", polygon], ["number", ["get", "rank"]], -5]),
     ]
     .iter()
-    .map(|e| create_expression(e, &spec, None).unwrap())
+    .map(|e| compile_expression(e, &spec, None).unwrap())
     .collect()
 }
 
@@ -46,21 +44,16 @@ fn run(exprs: &[Expression], tables: &[Arc<TagTable>], order: &[usize]) -> Vec<S
     for &t in order {
         let table = &tables[t];
         for f in 0..40u32 {
-            let feature = Feature {
-                geom_type: Some("Point"),
-                properties: Properties::Tags(table.clone(), f * 4, f * 4 + 4),
-                geometry: Some(vec![vec![[(f * 200) as f64, (t * 1000) as f64]]]),
-                ..Default::default()
-            };
+            let mut feature = Feature::new(Properties::Tags(table.clone(), f * 4, f * 4 + 4));
+            feature.geom_type = Some("Point");
+            feature = feature.with_geometry(vec![vec![[(f * 200) as f64, (t * 1000) as f64]]]);
+
             for (i, e) in exprs.iter().enumerate() {
-                let mut ctx = EvalCtx {
-                    globals: Globals { zoom: (t % 3) as f64, ..Default::default() },
-                    feature: Some(&feature),
-                    canonical: Some(CanonicalTileId { z: (t % 3) as u8, x: 0, y: 0 }),
-                    ..Default::default()
-                };
-                let result = e.evaluate(&mut ctx);
-                assert_eq!(scans[i].evaluate(&mut ctx).as_f64(), result.as_f64());
+                let mut ctx = EvalCtx::at_zoom((t % 3) as f64).with_feature(&feature);
+                ctx.canonical = Some(CanonicalTileId { z: (t % 3) as u8, x: 0, y: 0 });
+
+                let result = e.evaluate(&ctx);
+                assert_eq!(scans[i].evaluate(&ctx).as_f64(), result.as_f64());
                 out.push(format!("{t}/{f}/{i}={}", result.to_json()));
             }
         }
@@ -90,7 +83,8 @@ fn shared_expressions_match_sequential_results() {
 #[test]
 fn traits() {
     use ml_style_eval::{
-        FilterBatch, FilterPlan, LineProgram,
+        FilterBatch, LineProgram,
+        plan::FilterPlan,
         style::{Document, Layer, StyleCompiler},
     };
     fn share<T: Send + Sync>() {}
@@ -107,10 +101,7 @@ fn traits() {
 
 #[test]
 fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
-    use ml_style_eval::{
-        PropValue,
-        style::{Document, Paint},
-    };
+    use ml_style_eval::style::{Document, Paint};
     let width = json!([
         "interpolate",
         ["linear"],
@@ -120,14 +111,14 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
         18,
         ["match", ["get", "class"], "road", 6, "rail", 4, 2]
     ]);
-    let doc = Document::parse(json!({"version":8,"layers":[
+    let doc = Document::parse_lenient(json!({"version":8,"layers":[
         {"id":"a","type":"line","paint":{"line-width":width}},
         {"id":"b","type":"line","paint":{"line-width":width}}
     ]}));
     let prepared = doc.prepare_zoom(14.);
-    let properties = [0, 1].map(|i| prepared.property(doc.layers[i].paint(Paint::LineWidth)));
+    let properties = [0, 1].map(|i| prepared.property(doc.layers()[i].paint(Paint::LineWidth)));
     let widths = [0, 1].map(|i| {
-        let PropValue::Expr(e) = doc.layers[i].paint(Paint::LineWidth) else { panic!() };
+        let e = doc.layers()[i].paint(Paint::LineWidth).as_expression().unwrap();
         prepared.expression(e)
     });
     let tiles = tables();
@@ -145,11 +136,8 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
                     let t = (worker + i) % tiles.len();
                     for row in 0..40 {
                         let start = row * 4;
-                        let f = Feature {
-                            properties: Properties::Tags(tiles[t].clone(), start, start + 4),
-                            ..Default::default()
-                        };
-                        let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                        let f = Feature::new(Properties::Tags(tiles[t].clone(), start, start + 4));
+                        let mut ctx = EvalCtx::default().with_feature(&f);
                         let low = f64::from(row % 5 * 10) + t as f64;
                         let high = match (row as usize + t) % 5 {
                             0 => 6.,
@@ -158,15 +146,15 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
                         };
                         for (zoom, expected) in [(14., (low + high) / 2.), (10., low), (18., high)] {
                             ctx.globals.zoom = zoom;
-                            assert_eq!(scan.evaluate(&mut ctx).as_f64(), Some(expected));
-                            assert_eq!(property_scan.evaluate(&mut ctx).as_f64(), Some(expected));
+                            assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
+                            assert_eq!(property_scan.evaluate(&ctx).as_f64(), Some(expected));
                         }
                     }
                 }
                 let mut ctx = EvalCtx::default();
                 ctx.globals.zoom = 14.;
-                assert!(scan.evaluate_without_error_handling(&mut ctx).is_err());
-                assert_eq!(scan.evaluate(&mut ctx).as_f64(), Some(1.));
+                assert!(scan.try_evaluate(&ctx).is_err());
+                assert_eq!(scan.evaluate(&ctx).as_f64(), Some(1.));
             });
         }
     });

@@ -17,6 +17,20 @@ fn wrong(out: &mut Report, path: &str, expected: &str, v: &J) {
     out.error(Structure, path, format!("{expected} expected, {} found", kind(v)));
 }
 
+// A consumer can enable serde_json's arbitrary_precision feature, so a JSON
+// number need not fit in the evaluator's double-precision representation.
+fn number(out: &mut Report, value: &J, path: impl FnOnce() -> String) -> Option<f64> {
+    if let Some(n) = value.as_f64() {
+        return Some(n);
+    }
+    if value.is_number() {
+        out.error(PropertyRange, path(), "Number exceeds the finite range of a double-precision value.");
+    } else {
+        wrong(out, &path(), "number", value);
+    }
+    None
+}
+
 pub(super) fn fields(out: &mut Report, object: &J, section: &str, path: &str) {
     let Some(rules) = RULES[section].as_object() else { return };
     for (name, v) in object.as_object().into_iter().flatten() {
@@ -46,13 +60,13 @@ pub(super) fn fields(out: &mut Report, object: &J, section: &str, path: &str) {
                     continue;
                 }
                 for (i, item) in a.iter().enumerate() {
-                    if !item.is_number() {
-                        wrong(out, &format!("{}[{i}]", key()), "number", item);
-                    }
+                    number(out, item, || format!("{}[{i}]", key()));
                 }
             }
             "number" => {
-                if let Some((bound, limit)) = violated_limit(rule, v.as_f64().unwrap()) {
+                if let Some(n) = number(out, v, key)
+                    && let Some((bound, limit)) = violated_limit(rule, n)
+                {
                     let relation = if bound == "minimum" { "less" } else { "greater" };
                     out.error(PropertyRange, key(), format!("{v} is {relation} than the {bound} value {limit}"));
                 }
@@ -64,7 +78,18 @@ pub(super) fn fields(out: &mut Report, object: &J, section: &str, path: &str) {
 
 pub(super) fn root(out: &mut Report, style: &J) {
     fields(out, style, "$root", "");
-    for name in ["state", "transition", "font-faces"] {
+    if let Some(state) = style.get("state")
+        && let Err(errors) = crate::GlobalState::check_declarations(state)
+    {
+        if state.is_object() {
+            for error in errors {
+                out.error(Structure, format!("state{}", error.key), error.message);
+            }
+        } else {
+            wrong(out, "state", "object", state);
+        }
+    }
+    for name in ["transition", "font-faces"] {
         if let Some(v) = style.get(name)
             && !v.is_object()
         {

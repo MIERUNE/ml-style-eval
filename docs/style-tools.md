@@ -9,6 +9,7 @@ ml-style lint style.json
 ml-style inspect style.json
 ml-style explain style.json --layer roads
 ml-style requirements style.json --zoom 14
+ml-style requirements style.json --zoom 16 --filter-zoom 14
 ml-style migrate style.json -o modern.json
 ml-style optimize style.json --reorder-labels --simplify-cases -o compact.json
 ml-style optimize style.json --prune-by-filter -o filtered.json
@@ -58,7 +59,7 @@ assert_eq!(diagnostics[0].path, "layers[0].filter");
 
 `style::validate` checks a subset of the v8 document structure, source declarations, duplicate layer IDs, direct references, source compatibility, layer zoom limits and layer compilation. It checks numeric literals against the bundled ranges and warns about legacy functions and conflicting or missing property declarations. The [bundled reference](../reference/v8.json) supplies the property tables and constraints for all layer types, including `fill-extrusion`. The validator checks camera fields, sprite IDs and URLs, glyph templates, font face declarations, Unicode ranges, transition timing, source options and the shape of the state object. It also checks `light`, `sky`, `terrain` and `projection` declarations and verifies that terrain references a raster DEM source. Dynamic expressions can make a requirement undecidable. The validator does not check all resource fields, remote TileJSON, GeoJSON contents, actual tile schemas or all possible expression results.
 
-`style::lint` adds unused sources, filters folded to true and filters provably impossible at the layer's zooms. It assumes the filter and display zoom are equal. Warnings describe the input as supplied. Applications can change filters, source usage and global state later.
+`style::lint` adds unused sources, filters folded to true and filters provably impossible at every zoom. A layer can filter at a tile zoom below its display range. Warnings describe the input as supplied. Applications can change filters, source usage and global state later.
 
 ## Evaluation plans and tile inputs
 
@@ -66,11 +67,13 @@ assert_eq!(diagnostics[0].path, "layers[0].filter");
 
 `Document::requirements(12.0..15.0)` groups layers by source ID and optional source-layer name. The upper bound is exclusive. The CLI accepts one exact zoom or, without `--zoom`, considers all zooms. A null range endpoint denotes an unbounded end. The group includes any feature that could pass at least one layer's filter. Finite value sets widen across alternatives. Missing constraints indicate an unrestricted or unknown input. Dynamic property names or incomplete compilation can produce `PropertyKeys::All`, printed as `"*"`. The geometry flag covers spatial evaluation. Renderers may also need geometry for drawing.
 
-Validate before extracting requirements. The analysis covers compiled layer reads at matching display and filter zooms. Retain source processing inputs such as `promoteId`, clustering attributes and application reads separately. Use `Document::filtered_property_keys` with explicit ranges when filter zoom differs from display zoom. Continue evaluating each layer's filter on candidate features.
+Use `doc.requirements_with_filter_zooms(16.0..19.0, 14.0..14.0_f64.next_up())` when a z14 tile is filtered at z14 and reused from display zoom 16 up to but excluding 19. Include every display zoom where the tile can be used. The two ranges are independent. The CLI equivalent for a single display zoom is `--zoom 16 --filter-zoom 14`. The returned `zoom_ranges` refer to filter zooms. The caller chooses the filter zoom because renderers can use different overzoom policies.
+
+Validate before extracting requirements. Retain source processing inputs such as `promoteId`, clustering attributes and application reads separately. Use `Document::filtered_property_keys` with explicit ranges when filter zoom differs from display zoom. Continue evaluating each layer's filter on candidate features.
 
 ## Optional paint rewrites
 
-For runtime use, `StyleCompiler::compile_filtered()` preserves the input JSON and the original programs. Call `layer.select(&mut ctx)` to check the filter once, then use `paint.evaluate(Paint::LineWidth)` on the returned selection. The selection borrows the matching context. Check layer visibility and zoom bounds separately. Use `layer.layer()` for ordinary evaluation on any feature.
+For runtime use, `StyleCompiler::compile_filtered()` preserves the input JSON and the original programs. Call `layer.select(&ctx)` to check the filter once, then use `paint.evaluate(Paint::LineWidth)` on the returned selection. The selection borrows the matching context. Check layer visibility and zoom bounds separately. Use `layer.layer()` for ordinary evaluation on any feature.
 
 This mode spends extra compilation time and memory on specialized programs. It shares identical rewrites across layers. Custom references use the original programs. Recompile from the original style after changing a filter.
 
@@ -78,4 +81,4 @@ This mode spends extra compilation time and memory on specialized programs. It s
 
 This option is off by default. The result assumes paint is evaluated only for features passing the original layer filter. If you change or remove the filter, optimize again from the original style.
 
-`style::optimize_with_options(&mut input, &options)` returns counts of folded constants and compacted matches. The default options preserve the behavior of `style::optimize`. Set `OptimizationOptions::reorder_labels` to group nonadjacent match arms with identical scalar outputs. Set `simplify_cases` to fold numeric and boolean cases whose selected output and preceding conditions are literals after compilation. The optimizer leaves invalid expressions, filters and layout declarations intact.
+`style::optimize_with_options(&mut input, &options)` returns counts of folded constants and compacted matches. The default options preserve the behavior of `style::optimize`. Use `OptimizationOptions::default().with_reorder_labels(true)` to group nonadjacent match arms with identical scalar outputs. Use `with_simplify_cases(true)` to fold numeric and boolean cases whose selected output and preceding conditions are literals after compilation. The optimizer leaves invalid expressions, filters and layout declarations intact.

@@ -5,8 +5,8 @@ const rules: Record<string, unknown> = {};
 for (const section of Object.keys(reference).sort()) {
     if (!/^(paint|layout)_/.test(section)) continue;
     const entries = Object.entries(reference[section] as Record<string, Record<string, unknown>>)
-        .filter(([, p]) => p.minimum !== undefined || p.maximum !== undefined || p.requires !== undefined)
-        .map(([key, {minimum, maximum, requires}]) => [key, {minimum, maximum, requires}]);
+        .filter(([, p]) => p.minimum !== undefined || p.maximum !== undefined || p.requires !== undefined || p.transition === true)
+        .map(([key, {minimum, maximum, requires, transition}]) => [key, {minimum, maximum, requires, transition}]);
     if (entries.length) rules[section] = Object.fromEntries(entries);
 }
 // Resource shapes, type-specific checks and required fields live in validation.rs.

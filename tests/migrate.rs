@@ -1,12 +1,12 @@
 use ml_style_eval::{
-    EvalCtx, Feature, LegacyFunction, Properties, Value, compile_filter, create_property_expression,
+    EvalCtx, Feature, LegacyFunction, Properties, Value, compile_filter, compile_property_expression,
     style::{DiagnosticCode, Severity, migrate},
 };
 use serde_json::{Value as J, json};
 
 fn feature(properties: J) -> Feature {
     let Value::Object(props) = Value::from_json(&properties) else { unreachable!() };
-    Feature { properties: Properties::Object(props), ..Default::default() }
+    Feature::new(Properties::Object(props))
 }
 
 #[test]
@@ -25,13 +25,13 @@ fn functions_keep_zoom_values_and_missing_property_defaults() {
         let report = migrate(&mut style);
         assert_eq!(report.converted_functions, 1, "{report:?}");
         let old = LegacyFunction::new(&function, &spec).unwrap();
-        let new = create_property_expression(&style["layers"][0]["paint"]["line-width"], &spec, None).unwrap();
+        let new = compile_property_expression(&style["layers"][0]["paint"]["line-width"], &spec, None).unwrap();
         for props in [json!({}), json!({"k":"road"}), json!({"k":2}), json!({"k":true}), json!({"k":null})] {
             let f = feature(props);
-            let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+            let mut ctx = EvalCtx::default().with_feature(&f);
             for z in [0., 2., 5.5, 9., 16.] {
                 ctx.globals.zoom = z;
-                assert_eq!(old.evaluate(z, Some(&f)).to_json(), new.evaluate(&mut ctx).to_json(), "{style}");
+                assert_eq!(old.evaluate(&ctx).to_json(), new.evaluate(&ctx).to_json(), "{style}");
             }
         }
         assert_eq!(migrate(&mut style), Default::default());
@@ -60,12 +60,8 @@ fn filter_groups_preserve_missing_mistyped_and_metadata_inputs() {
             for id in [None, Some(Value::Number(7.))] {
                 f.geom_type = Some(if id.is_some() { "Point" } else { "Polygon" });
                 f.id = id;
-                let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-                assert_eq!(
-                    old.evaluate(&mut ctx).to_json(),
-                    new.evaluate_without_error_handling(&mut ctx).unwrap().to_json(),
-                    "{style}"
-                );
+                let ctx = EvalCtx::default().with_feature(&f);
+                assert_eq!(old.evaluate(&ctx).to_json(), new.try_evaluate(&ctx).unwrap().to_json(), "{style}");
             }
         }
         assert_eq!(migrate(&mut style), Default::default());

@@ -1,6 +1,6 @@
 use ml_style_eval::{
-    EvalCtx, Feature, FilterConstraints, Globals, Properties, PropertyKeys, TagTable, Value, compile_filter,
-    create_expression, style::Document,
+    EvalCtx, Feature, Properties, TagTable, Value, analysis::FilterConstraints, analysis::PropertyKeys,
+    compile_expression, compile_filter, style::Document,
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ fn required_property_and_mvt_lookup() {
     let a = analyze(json!(["all", [">=", ["zoom"], 12], ["==", ["get", "class"], "motorway"]]));
     assert!(!a.property_allows("class", None));
     assert!(!a.property_allows("class", Some(&Value::str("track"))));
-    let table = TagTable { keys: vec!["class".into()], values: vec![Value::str("motorway")], tags: vec![0, 0] };
+    let table = TagTable::new(vec!["class".into()], vec![Value::str("motorway")], vec![0, 0]);
     let properties = Properties::Tags(Arc::new(table), 0, 2);
     assert!(!a.may_match(12.0_f64.next_down(), &properties));
     assert!(a.may_match(12., &properties));
@@ -89,7 +89,8 @@ fn steps_cases_matches_let_and_bound_state() {
             ["match", ["get", "kind"], ["a", "b"], true, "c", ["has", "other"], false]
         ]
     ]);
-    let filter = compile_filter(&e, Some(&json!({"min":8}))).unwrap();
+    let filter =
+        compile_filter(&e, Some(&ml_style_eval::GlobalState::from_values(&json!({"min":8})).unwrap())).unwrap();
     assert!(filter.filter_constraints(0.0..8.0).is_impossible());
     let a = filter.filter_constraints(8.0..10.0);
     assert!(a.property_allows("kind", Some(&Value::str("b"))));
@@ -111,19 +112,19 @@ fn preserve_fallbacks_and_unknown_inputs() {
     ] {
         assert!(analyze(input.clone()).may_match(14., &Properties::default()), "{input}");
     }
-    let custom = create_expression(
+    let custom = compile_expression(
         &json!(["all", [">", ["get", "n"], 0], false]),
         &json!({"type":"boolean","default":true}),
         None,
     )
     .unwrap();
-    assert!(custom.evaluate(&mut EvalCtx::default()).truthy());
+    assert!(custom.evaluate(&EvalCtx::default()).truthy());
     assert!(!custom.filter_constraints(0.0..24.).is_impossible());
 }
 
 #[test]
 fn document_pruning_is_opt_in_and_can_use_distinct_zoom_inputs() {
-    let doc = Document::parse(json!({"layers":[
+    let doc = Document::parse_lenient(json!({"layers":[
         {"type":"line","source":"v","source-layer":"roads","minzoom":8,"maxzoom":16,
          "filter":["all",[">=",["zoom"],12],["==",["get","class"],"motorway"]],
          "paint":{"line-width":["get","width"]}},
@@ -176,15 +177,10 @@ fn successful_evaluations_are_never_pruned() {
                         Some(Value::Number(f64::NAN)),
                     ] {
                         let entries = x.clone().map(|v| (Arc::from("x"), v)).into_iter().collect();
-                        let feature =
-                            Feature { properties: Properties::Object(Arc::new(entries)), ..Default::default() };
+                        let feature = Feature::new(Properties::Object(Arc::new(entries)));
                         for zoom in [0., 8f64.next_down(), 8., 8f64.next_up(), 12.] {
-                            let mut ctx = EvalCtx {
-                                globals: Globals { zoom, ..Default::default() },
-                                feature: Some(&feature),
-                                ..Default::default()
-                            };
-                            if filter.evaluate(&mut ctx).truthy() {
+                            let ctx = EvalCtx::at_zoom(zoom).with_feature(&feature);
+                            if filter.evaluate(&ctx).truthy() {
                                 assert!(c.may_match(zoom, &feature.properties), "{input} on {x:?} at {zoom}");
                             }
                         }

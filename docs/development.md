@@ -6,13 +6,38 @@ Run the commands below from the repository root.
 
 - [ADR 0001. Keep the bytecode VM and remove the Cranelift JIT](adr/0001-bytecode-vm.md)
 
+## Public API compatibility
+
+Tag stable releases as `vX.Y.Z`. CI compares the default public API with the highest
+stable version tag reachable from the pull request’s base commit or the pushed
+commit on main. Until the first tag, the job records a skip in the Actions summary.
+To reproduce the comparison locally, run `cargo semver-checks --default-features --baseline-rev v0.1.0`
+with the relevant release tag.
+
 ## Compatibility cases
 
 Record optimizer behavior that the upstream reference tables cannot express in [`tests/compatibility/optimizer.json`](../tests/compatibility/optimizer.json). Give each case a stable name, the reason it matters, an input style, and the expected output. Include a source or reproducible observation in the reason when it depends on another implementation. `cargo test --test compatibility` checks the output, repeated optimization and layer sharing. The same fixture can cover later rewrites that rely on the recorded behavior. Use `expected_sharing` for cases that depend on a particular MapLibre layout grouping. List layer IDs in each group in document order, and list groups by their first layer.
 
+### Filter syntax
+
+The filter syntax fixture records `isExpressionFilter` decisions from
+`@maplibre/maplibre-gl-style-spec` 26.4.4. It combines ambiguous and invalid
+filters with layer filters from MapLibre GL JS render tests at
+`99db4c8b80c0c2edd160fb753468cc6c2d7987a8`. To regenerate it, point the first
+argument at the installed package and the second at the render test directory.
+
+```sh
+node scripts/filter-syntax.ts "$style_spec_package" "$render_tests" > tests/compatibility/filter-syntax.json
+cargo test --lib syntax_matches_upstream_is_expression_filter
+```
+
 ## Tests and generated data
 
 Run `cargo test --locked` for unit tests, documentation examples and 641 expression fixtures. Use `cargo test --locked --features internal-verify-vm` to cross-check successful compiled expression results against the tree evaluator.
+
+Run `cargo package --locked` followed by `node scripts/test-package.ts` to test the unpacked crate from a separate Cargo project. The consumer enables `serde_json/arbitrary_precision` so the tests can exercise JSON numbers outside the range of `f64`.
+
+Run `node scripts/test-wasm.ts` with Node 26 and the Rust `wasm32-unknown-unknown` target installed. CI runs this command on Ubuntu. It uses the same fixture loop, expected results, six-significant-digit comparison and known failure list as the native test.
 
 The `internal-testing` feature exposes evaluator controls, inspection methods and counters for tests and comparative benchmarks. The hidden `ml_style_eval::internal_testing` module also exposes counters with `internal-verify-vm` alone. Only `internal-verify-vm` enables automatic cross-checks. Leave it off when measuring performance.
 

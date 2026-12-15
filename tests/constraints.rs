@@ -1,5 +1,6 @@
 use ml_style_eval::{
-    EvalCtx, Feature, FilterConstraints, Properties, PropertyKeys, Value, compile_filter, style::Document,
+    EvalCtx, Feature, Properties, Value, analysis::FilterConstraints, analysis::PropertyKeys, compile_filter,
+    style::Document,
 };
 use serde_json::{Value as J, json};
 
@@ -58,19 +59,19 @@ fn unknown_branches_do_not_exclude_matches() {
 
 #[test]
 fn same_zoom_and_overzoom_have_different_domains() {
-    let doc = Document::parse(json!({"layers":[
+    let doc = Document::parse_lenient(json!({"layers":[
         {"type":"line","source":"s","minzoom":10,"maxzoom":16,"filter":["all",["<",["zoom"],12],["==",["get","kind"],"road"]]},
         {"type":"line","source":"s","filter":["has","always"]},
         {"type":"line","source":"s","minzoom":18,"filter":[">",["zoom"],30],"paint":{"unknown":1}}
     ]}));
-    let layer = &doc.layers[0];
+    let layer = &doc.layers()[0];
     assert!(layer.filter_constraints(12.0..16.0).is_impossible());
-    assert!(!layer.filter.as_ref().unwrap().filter_constraints(9.0..10.0).is_impossible());
+    assert!(!layer.filter().unwrap().filter_constraints(9.0..10.0).is_impossible());
     assert!(doc.property_keys("s", None, 12.0..16.0).contains("kind"));
     let keys =
-        PropertyKeys::for_layers(doc.layers.iter().filter(|l| !l.filter_constraints(12.0..16.0).is_impossible()));
+        PropertyKeys::for_layers(doc.layers().iter().filter(|l| !l.filter_constraints(12.0..16.0).is_impossible()));
     assert_eq!(keys, PropertyKeys::Known(["always".to_owned()].into()));
-    assert!(!doc.layers[2].filter_constraints(18.0..20.0).is_impossible());
+    assert!(!doc.layers()[2].filter_constraints(18.0..20.0).is_impossible());
 }
 
 #[test]
@@ -114,11 +115,11 @@ fn every_successful_evaluation_is_included() {
                         json!({"x":false}),
                     ] {
                         let Value::Object(obj) = Value::from_json(&props) else { unreachable!() };
-                        let feature = Feature { properties: Properties::Object(obj), ..Default::default() };
-                        let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+                        let feature = Feature::new(Properties::Object(obj));
+                        let mut ctx = EvalCtx::default().with_feature(&feature);
                         for z in [0., 8f64.next_down(), 8., 8f64.next_up(), 23.] {
                             ctx.globals.zoom = z;
-                            if matches!(filter.evaluate(&mut ctx), Value::Bool(true)) {
+                            if matches!(filter.evaluate(&ctx), Value::Bool(true)) {
                                 assert!(c.zoom_ranges().iter().any(|r| r.contains(&z)), "{input} at {z}");
                                 if let Some(values) = c.property_values("x") {
                                     let v = feature.properties.get("x").unwrap_or(&Value::Null);

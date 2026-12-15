@@ -1,5 +1,5 @@
 use super::{
-    Layer, LayerRefs, LayerType, Layout, Paint, inherited,
+    CompiledLayers, Layer, LayerRefs, LayerType, Layout, Paint, inherited,
     programs::{Declaration, ExpressionState, Programs, compile_properties},
 };
 use crate::{Object, ParseError, PropValue, Value, filter::compile_filter_with_state, hash::HashMap};
@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 impl Layer {
     /// Create a layer for the given source with all properties supplied by the built-in defaults.
-    pub fn with_defaults(id: &str, ty: LayerType, source: &str) -> Layer {
+    pub(super) fn with_defaults(id: &str, ty: LayerType, source: &str) -> Layer {
         let state = Arc::default();
         let mut layer = compile_layer_as(
             None,
@@ -27,6 +27,7 @@ impl Layer {
 /// A problem that made the compiler skip a layer, or compile part of it to a fallback: the
 /// default of a property, or no filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayerDiagnostic {
     /// Index in the original `layers` array.
     pub layer_index: usize,
@@ -56,7 +57,7 @@ pub struct LayerDiagnostic {
 /// });
 /// let compiled = StyleCompiler::new(&style);
 /// let water = &compiled.compile()[0];
-/// let opacity = water.paint(Paint::FillOpacity).eval(8., None, None, compiled.global_state());
+/// let opacity = water.paint(Paint::FillOpacity).evaluate(&ml_style_eval::EvalCtx::at_zoom(8.));
 /// assert!(matches!(opacity, Value::Number(value) if value == 0.6));
 /// ```
 pub struct StyleCompiler<'a> {
@@ -65,6 +66,7 @@ pub struct StyleCompiler<'a> {
     pub(super) parents: LayerRefs<'a>,
     state: Arc<Object>,
     separate_state: Option<J>,
+    dynamic: bool,
 }
 
 impl<'a> StyleCompiler<'a> {
@@ -82,24 +84,34 @@ impl<'a> StyleCompiler<'a> {
     fn build(style: &'a J, spec: Option<&'a J>) -> Self {
         let layers = style["layers"].as_array().map(Vec::as_slice).unwrap_or_default();
         let parents = LayerRefs::new(layers);
-        let mut state = Object::default();
-        for (key, value) in style["state"].as_object().into_iter().flatten() {
-            state.insert(key.as_str().into(), Value::from_json(&value["default"]));
-        }
+        let state = crate::GlobalState::defaults(&style["state"]);
         // Array and object equality uses identity. Preserve independent objects across
         // expressions, while sharing the common case of scalar-only state (including empty).
         let separate_state = state
             .values()
             .any(|v| matches!(v, Value::Array(_) | Value::Object(_)))
             .then(|| J::Object(state.iter().map(|(key, value)| (key.to_string(), value.to_json())).collect()));
-        Self { spec, layers, parents, state: Arc::new(state), separate_state }
+        Self { spec, layers, parents, state: Arc::new(state), separate_state, dynamic: false }
     }
 
+    /// Leave global state reads dynamic in layer properties and filters.
+    /// Each key supplied by the evaluation context overrides the declared default,
+    /// including explicit nulls. By default the compiler binds the declared values.
+    #[must_use]
+    pub fn with_dynamic_global_state(mut self) -> Self {
+        self.dynamic = true;
+        self
+    }
+
+    /// The initial values declared by the style.
     pub fn global_state(&self) -> &Arc<Object> {
         &self.state
     }
 
     fn expression_state(&self) -> ExpressionState<'_> {
+        if self.dynamic {
+            return ExpressionState::Dynamic(&self.state);
+        }
         match &self.separate_state {
             Some(state) => ExpressionState::Separate(state),
             None => ExpressionState::Shared(&self.state),
@@ -107,21 +119,24 @@ impl<'a> StyleCompiler<'a> {
     }
 
     /// Return compiled layers in their original order, omitting entries without a layer type.
-    pub fn compile(&self) -> Vec<Layer> {
-        self.compile_reporting(&mut |_, _, _| {})
+    /// [`Layer::same_layout`] and [`Layer::same_ref`] refer to this original order.
+    /// Consume the collection in order to preserve these indices.
+    pub fn compile(&self) -> CompiledLayers {
+        CompiledLayers(self.compile_reporting(&mut |_, _, _| {}))
     }
 
     /// Keep the original programs and prepare additional paint expressions for
     /// features passing each layer's filter. Recompile after editing the style.
     /// Custom property references use the original programs throughout.
-    pub fn compile_filtered(&self) -> Vec<super::FilteredLayer> {
+    /// Sharing indices refer to the original order, as in [`Self::compile`].
+    pub fn compile_filtered(&self) -> CompiledLayers<super::FilteredLayer> {
         let mut plans = super::filtered::Specializations::default();
         let layers = self.compile_layers(None, &mut |_, _, _| {}, |i, layer, paint| {
             if self.spec.is_none() {
                 plans.collect(i, layer, paint);
             }
         });
-        plans.compile(layers)
+        CompiledLayers(plans.compile(layers))
     }
 
     /// The layers, as [`compile`](Self::compile) returns them, and the problems compiling them:
@@ -133,14 +148,14 @@ impl<'a> StyleCompiler<'a> {
     /// Locations refer to the layer receiving the value, including values inherited through
     /// `ref`. This reports what compilation meets and does not validate the full style
     /// document.
-    pub fn compile_with_diagnostics(&self) -> (Vec<Layer>, Vec<LayerDiagnostic>) {
+    pub fn compile_with_diagnostics(&self) -> (CompiledLayers, Vec<LayerDiagnostic>) {
         self.compile_cached(None)
     }
 
     pub(super) fn compile_cached(
         &self,
         reuse: Option<super::incremental::Reuse<'a>>,
-    ) -> (Vec<Layer>, Vec<LayerDiagnostic>) {
+    ) -> (CompiledLayers, Vec<LayerDiagnostic>) {
         let mut diagnostics = Vec::new();
         let layers = self.compile_layers(
             reuse,
@@ -150,7 +165,7 @@ impl<'a> StyleCompiler<'a> {
             },
             |_, _, _| {},
         );
-        (layers, diagnostics)
+        (CompiledLayers(layers), diagnostics)
     }
 
     /// The problems [`compile_with_diagnostics`](Self::compile_with_diagnostics) reports.
@@ -276,7 +291,7 @@ fn compile_layer_as<'a>(
     };
     let filter = layer.filter.filter(|f| !f.is_null()).and_then(|f| {
         programs
-            .get(Declaration::Filter, f, || compile_filter_with_state(f, state.prepare()))
+            .get(Declaration::Filter, f, || state.compile(|bound| compile_filter_with_state(f, bound)))
             .and_then(|e| {
                 if !accepts_filter(&ty, &e) {
                     return Err(vec![ParseError { key: String::new(), message: crate::ANGLE_ERROR.into() }]);

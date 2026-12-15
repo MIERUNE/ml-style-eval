@@ -45,7 +45,7 @@ node scripts/bench.ts ../ml-style-eval-base
 
 ### Style compilation
 
-`compile` measures `Document::parse` and `StyleCompiler::new` plus `compile` separately. It reports the median of 11 runs for 64, 256 and 1,024 layers with distinct filters or 16 shared filters. Optional JSON files run first. Pass absolute paths because Cargo starts the benchmark in the crate directory. The existing `cargo run --release --example compile -- style.json` also accepts paths relative to the calling directory.
+`compile` measures `Document::parse_lenient` and `StyleCompiler::new` plus `compile` separately. It reports the median of 11 runs for 64, 256 and 1,024 layers with distinct filters or 16 shared filters. Optional JSON files run first. Pass absolute paths because Cargo starts the benchmark in the crate directory. The existing `cargo run --release --example compile -- style.json` also accepts paths relative to the calling directory.
 
 Timing starts with parsed JSON and excludes file access, input preparation and destruction of the compiled output.
 

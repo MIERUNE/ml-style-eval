@@ -87,8 +87,8 @@ impl<'a> Programs<'a> {
         spec: &Spec<'a>,
         state: ExpressionState<'_>,
     ) -> Result<PropValue, Vec<ParseError>> {
-        self.get(declaration, input, || crate::compile_expression(input, spec, state.prepare(), true))
-            .map(PropValue::Expr)
+        self.get(declaration, input, || state.compile(|bound| crate::compile_with_spec(input, spec, bound, true)))
+            .map(PropValue::from)
     }
 
     fn property_default(
@@ -108,10 +108,10 @@ impl<'a> Programs<'a> {
             .default_json()
             .filter(|v| crate::is_expression(v))
             .and_then(|v| self.property_expression(declaration, v, spec, state).ok())
-            .unwrap_or_else(|| PropValue::Constant(crate::spec_default(spec)));
+            .unwrap_or_else(|| PropValue::from(crate::spec_default(spec)));
         // Array and object values compare by identity. Keep a fresh value for each layer.
         if let Declaration::Builtin(id) = declaration
-            && !matches!(value, PropValue::Constant(Value::Array(_) | Value::Object(_)))
+            && !matches!(value.as_literal(), Some(Value::Array(_) | Value::Object(_)))
         {
             self.defaults[id as usize] = Some(value.clone());
         }
@@ -122,7 +122,7 @@ impl<'a> Programs<'a> {
 /// Convert literal property values to the runtime type required by their declaration.
 pub(super) fn compile_non_expression(value: &J, spec: &Spec<'_>) -> Option<PropValue> {
     if crate::convert::is_function(value) {
-        return crate::function::LegacyFunction::compile(value, spec).map(|f| PropValue::Function(Arc::new(f)));
+        return crate::function::LegacyFunction::compile(value, spec).map(PropValue::from);
     }
     let v = match (spec.ty, value) {
         ("color", J::String(s)) => Value::Color(crate::color::Color::parse(s)?),
@@ -134,20 +134,31 @@ pub(super) fn compile_non_expression(value: &J, spec: &Spec<'_>) -> Option<PropV
         ("formatted", J::String(s)) => Value::Formatted(Arc::new(crate::value::Formatted::from_string(s.to_string()))),
         _ => Value::from_json(value),
     };
-    Some(PropValue::Constant(v))
+    Some(PropValue::from(v))
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum ExpressionState<'a> {
+    Dynamic(&'a Arc<Object>),
     Shared(&'a Arc<Object>),
     Separate(&'a J),
 }
 
 impl ExpressionState<'_> {
-    pub(super) fn prepare(self) -> Option<Arc<Object>> {
+    pub(super) fn compile(
+        self,
+        build: impl FnOnce(Option<Arc<Object>>) -> Result<Expression, Vec<ParseError>>,
+    ) -> Result<Expression, Vec<ParseError>> {
         match self {
-            Self::Shared(state) => Some(state.clone()),
-            Self::Separate(state) => crate::state_from_json(Some(state)),
+            Self::Shared(state) => build(Some(state.clone())),
+            Self::Separate(state) => build(crate::state_from_json(Some(state))),
+            Self::Dynamic(defaults) => {
+                let mut expression = build(None)?;
+                if expression.dependencies().contains(crate::Dependencies::GLOBAL_STATE) {
+                    expression.dynamic_defaults = Some(defaults.clone());
+                }
+                Ok(expression)
+            }
         }
     }
 }
@@ -174,6 +185,13 @@ pub(super) fn compile_properties<'a, K: Builtin>(
         let mut map = PropertyMap::new(ty.index(), Arc::new([]));
         let Some(props) = spec.get(format!("{kind}_{}", ty.name())).and_then(J::as_object) else { return map };
         for (name, value) in written {
+            if kind == "paint"
+                && name
+                    .strip_suffix("-transition")
+                    .is_some_and(|base| props.get(base).is_some_and(|p| p["transition"] == true))
+            {
+                continue;
+            }
             let Some(pspec) = props.get(name) else {
                 unknown(report, name);
                 continue;
@@ -207,6 +225,9 @@ pub(super) fn compile_properties<'a, K: Builtin>(
         map.reserve(props.len());
     }
     for (name, value) in written {
+        if kind == "paint" && super::validation::paint_transition(ty.name(), name) {
+            continue;
+        }
         let Some(key) = K::from_name(name).filter(|k| map.has_slot(*k)) else {
             unknown(report, name);
             continue;
@@ -219,7 +240,7 @@ pub(super) fn compile_properties<'a, K: Builtin>(
     // these types.
     for (slot, default) in defaults.iter().enumerate() {
         if map.uses_shared_default(slot)
-            && matches!(default, Some(PropValue::Constant(Value::Array(_) | Value::Object(_))))
+            && matches!(default.as_ref().and_then(PropValue::as_literal), Some(Value::Array(_) | Value::Object(_)))
         {
             let (value, how, _) = builtin_entry::<K>(index, slot, None, state, programs).unwrap();
             map.write(slot, value, how);

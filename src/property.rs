@@ -1,36 +1,98 @@
 //! Evaluation of compiled style properties with camera and feature inputs.
 
 use crate::function::LegacyFunction;
-use crate::{CanonicalTileId, Dependencies, EvalCtx, Expression, Feature, Globals, Interpolation, Kind, Object, Value};
-use std::sync::Arc;
+use crate::{Dependencies, EvalCtx, Expression, Interpolation, Kind, Value};
+use std::{borrow::Cow, sync::Arc};
 
 const INITIAL_NUMBER_BUCKETS: usize = 8;
 const MAX_NUMBER_BUCKETS: usize = 128;
 
+/// A compiled property. Use [`Self::evaluate`] for the effective value and
+/// [`Self::as_expression`] to inspect an expression without cloning it.
+///
+/// Constants, expressions and legacy functions can be supplied via [`From`].
 #[derive(Debug, Clone)]
-pub enum PropValue {
+pub struct PropValue(pub(crate) PropertyRepr);
+
+#[derive(Debug, Clone)]
+pub(crate) enum PropertyRepr {
     Constant(Value),
     Expr(Arc<Expression>),
     /// A function declared using the older stop-table syntax.
     Function(Arc<LegacyFunction>),
 }
 
+impl From<Value> for PropValue {
+    fn from(value: Value) -> Self {
+        Self(PropertyRepr::Constant(value))
+    }
+}
+
+impl From<Expression> for PropValue {
+    fn from(expr: Expression) -> Self {
+        Self::from(Arc::new(expr))
+    }
+}
+
+impl From<Arc<Expression>> for PropValue {
+    fn from(expr: Arc<Expression>) -> Self {
+        Self(PropertyRepr::Expr(expr))
+    }
+}
+
+impl From<LegacyFunction> for PropValue {
+    fn from(function: LegacyFunction) -> Self {
+        Self::from(Arc::new(function))
+    }
+}
+
+impl From<Arc<LegacyFunction>> for PropValue {
+    fn from(function: Arc<LegacyFunction>) -> Self {
+        Self(PropertyRepr::Function(function))
+    }
+}
+
 impl PropValue {
+    /// Borrow a stored value, including a literal default. An expression can
+    /// be [`constant`](Self::is_constant) without storing a literal.
+    pub fn as_literal(&self) -> Option<&Value> {
+        match &self.0 {
+            PropertyRepr::Constant(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Borrow the compiled expression, if present.
+    pub fn as_expression(&self) -> Option<&Expression> {
+        match &self.0 {
+            PropertyRepr::Expr(expr) => Some(expr),
+            _ => None,
+        }
+    }
+
+    /// Borrow a function written in legacy stop-table syntax, if present.
+    pub fn as_legacy_function(&self) -> Option<&LegacyFunction> {
+        match &self.0 {
+            PropertyRepr::Function(function) => Some(function),
+            _ => None,
+        }
+    }
+
     /// Evaluation inputs for constants, compiled expressions and legacy functions.
     pub fn dependencies(&self) -> Dependencies {
-        match self {
-            Self::Constant(_) => Dependencies::default(),
-            Self::Expr(e) => e.dependencies(),
-            Self::Function(f) if f.is_composite() => Dependencies::ZOOM | Dependencies::FEATURE_PROPERTIES,
-            Self::Function(f) if f.is_zoom_dependent() => Dependencies::ZOOM,
-            Self::Function(_) => Dependencies::FEATURE_PROPERTIES,
+        match &self.0 {
+            PropertyRepr::Constant(_) => Dependencies::default(),
+            PropertyRepr::Expr(e) => e.dependencies(),
+            PropertyRepr::Function(f) if f.is_composite() => Dependencies::ZOOM | Dependencies::FEATURE_PROPERTIES,
+            PropertyRepr::Function(f) if f.is_zoom_dependent() => Dependencies::ZOOM,
+            PropertyRepr::Function(_) => Dependencies::FEATURE_PROPERTIES,
         }
     }
 
     /// Whether this is a constant or an expression classified as [`Kind::Constant`].
     /// Use [`Self::is_input_independent`] to check for additional runtime inputs.
     pub fn is_constant(&self) -> bool {
-        matches!(self, PropValue::Constant(_)) || matches!(self, PropValue::Expr(e) if e.kind == Kind::Constant)
+        matches!(&self.0, PropertyRepr::Constant(_)) || self.as_expression().is_some_and(|e| e.kind == Kind::Constant)
     }
 
     /// True if no external evaluation inputs are required, including image availability.
@@ -46,97 +108,43 @@ impl PropValue {
 
     /// Evaluate with all runtime inputs, including feature state and image availability.
     /// Expressions apply the same defaults as [`Expression::evaluate`].
-    pub fn evaluate(&self, ctx: &mut EvalCtx) -> Value {
-        self.eval_at(ctx.globals.zoom, ctx.feature, |expr| expr.evaluate(ctx))
-    }
-
-    /// Sample the property at a distance along a line.
-    pub fn eval_line_progress(&self, progress: f64, global_state: &Arc<Object>) -> Value {
-        self.eval_at(f64::NAN, None, |expr| {
-            expr.evaluate(&mut EvalCtx {
-                globals: Globals {
-                    zoom: f64::NAN,
-                    line_progress: Some(progress),
-                    global_state: Some(global_state.clone()),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-        })
+    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
+        match &self.0 {
+            PropertyRepr::Constant(value) => value.clone(),
+            PropertyRepr::Expr(expression) => expression.evaluate(ctx),
+            PropertyRepr::Function(function) => function.evaluate(ctx),
+        }
     }
 
     /// Describe the zoom dependency and thresholds of the outer camera curve.
-    pub fn curve(&self) -> (Kind, Vec<f64>, Option<Interpolation>) {
-        match self {
-            PropValue::Constant(_) => (Kind::Constant, vec![], None),
-            PropValue::Expr(e) => (e.kind, e.zoom_stops.clone(), e.interpolation),
-            PropValue::Function(f) => {
+    /// Expressions borrow the compiled stops. Legacy functions extract them from the stop table.
+    pub fn curve(&self) -> (Kind, Cow<'_, [f64]>, Option<Interpolation>) {
+        match &self.0 {
+            PropertyRepr::Constant(_) => (Kind::Constant, Cow::Borrowed(&[]), None),
+            PropertyRepr::Expr(e) => (e.kind(), Cow::Borrowed(e.zoom_stops()), e.interpolation()),
+            PropertyRepr::Function(f) => {
                 let kind = match (f.is_zoom_dependent(), f.is_composite()) {
                     (_, true) => Kind::Composite,
                     (true, false) => Kind::Camera,
                     (false, _) => Kind::Source,
                 };
                 let (stops, interp) = f.zoom_curve();
-                (kind, stops, interp)
+                (kind, Cow::Owned(stops), interp)
             }
         }
     }
 
-    /// Evaluate with camera or operator-specific globals and no feature.
-    pub fn eval_globals(&self, globals: Globals) -> Value {
-        self.evaluate(&mut EvalCtx { globals, ..Default::default() })
-    }
-
     pub fn is_feature_constant(&self) -> bool {
-        match self {
-            PropValue::Constant(_) => true,
-            PropValue::Expr(e) => e.is_feature_constant(),
-            PropValue::Function(f) => f.is_zoom_dependent() && !f.is_composite(),
+        match &self.0 {
+            PropertyRepr::Constant(_) => true,
+            PropertyRepr::Expr(e) => e.is_feature_constant(),
+            PropertyRepr::Function(f) => f.is_zoom_dependent() && !f.is_composite(),
         }
     }
 
     /// Check whether evaluating requires the feature's coordinates.
     pub fn needs_geometry(&self) -> bool {
-        matches!(self, PropValue::Expr(e) if e.needs_geometry())
-    }
-
-    pub fn eval(
-        &self,
-        zoom: f64,
-        feature: Option<&Feature>,
-        canonical: Option<CanonicalTileId>,
-        global_state: &Arc<Object>,
-    ) -> Value {
-        self.eval_with_images(zoom, feature, canonical, global_state, None)
-    }
-
-    /// Evaluate with a borrowed image lookup, for example `Some(&|name| sprites.contains_key(name))`.
-    pub fn eval_with_images(
-        &self,
-        zoom: f64,
-        feature: Option<&Feature>,
-        canonical: Option<CanonicalTileId>,
-        global_state: &Arc<Object>,
-        image_lookup: Option<&dyn Fn(&str) -> bool>,
-    ) -> Value {
-        self.eval_at(zoom, feature, |expr| {
-            expr.evaluate(&mut EvalCtx {
-                globals: Globals { zoom, global_state: Some(global_state.clone()), ..Default::default() },
-                feature,
-                canonical,
-                image_lookup,
-                ..Default::default()
-            })
-        })
-    }
-
-    // Only expressions need a context. Keep global-state clones off the constant path.
-    fn eval_at(&self, zoom: f64, feature: Option<&Feature>, evaluate: impl FnOnce(&Expression) -> Value) -> Value {
-        match self {
-            Self::Constant(value) => value.clone(),
-            Self::Expr(expression) => evaluate(expression),
-            Self::Function(function) => function.evaluate(zoom, feature),
-        }
+        self.as_expression().is_some_and(Expression::needs_geometry)
     }
 }
 
@@ -304,12 +312,9 @@ impl NumberInput {
 impl PropValue {
     /// Prepare numeric evaluations. A fixed-key numeric read can bypass the VM.
     /// More complex expressions of one numeric attribute and zoom can reuse
-    /// results. Other inputs still use [`PropValue::eval`].
+    /// results. Other inputs still use [`PropValue::evaluate`].
     pub fn number_evaluator(&self) -> NumberEvaluator<'_> {
-        let input = match self {
-            Self::Expr(e) => e.number_input.as_deref(),
-            _ => None,
-        };
+        let input = self.as_expression().and_then(|e| e.number_input.as_deref());
         let curve = input.and_then(|i| i.curve.as_deref()).map(Curve::new);
         NumberEvaluator { property: self, input, curve, results: Vec::new(), specialization: Specialization::Disabled }
     }
@@ -319,7 +324,7 @@ impl PropValue {
     /// original expression. Numeric input and endpoint caches work at every zoom.
     pub fn number_evaluator_at_zoom(&self, zoom: f64) -> NumberEvaluator<'_> {
         let mut scan = self.number_evaluator();
-        if zoom.is_finite() && matches!(self, Self::Expr(e) if e.kind == Kind::Composite) {
+        if zoom.is_finite() && matches!(&self.0, PropertyRepr::Expr(e) if e.kind == Kind::Composite) {
             scan.specialization = Specialization::Pending(zoom);
         }
         scan
@@ -327,20 +332,14 @@ impl PropValue {
 }
 
 impl<'a> Specialization<'a> {
-    fn eval(
-        &mut self,
-        property: &'a PropValue,
-        zoom: f64,
-        feature: &Feature,
-        canonical: Option<CanonicalTileId>,
-        global_state: &Arc<Object>,
-    ) -> Option<f64> {
+    fn eval(&mut self, property: &'a PropValue, ctx: &EvalCtx) -> Option<f64> {
+        let zoom = ctx.globals.zoom;
         // Direct reads and cached endpoints never reach this fallback.
         // Consume the request even if lowering fails, but only at its own zoom.
         if let Specialization::Pending(z) = *self
             && z.to_bits() == zoom.to_bits()
         {
-            let PropValue::Expr(expr) = property else { unreachable!() };
+            let expr = property.as_expression().expect("only expressions can be specialized");
             let expression = expr.prepare_zoom(zoom);
             *self = if expression.program.is_some() {
                 Specialization::Ready(Box::new(NumberProgram { expression, bindings: Default::default() }))
@@ -349,30 +348,19 @@ impl<'a> Specialization<'a> {
             };
         }
         let Specialization::Ready(program) = self else {
-            return property.eval(zoom, Some(feature), canonical, global_state).as_f64();
+            return property.evaluate(ctx).as_f64();
         };
-        let ctx = EvalCtx {
-            feature: Some(feature),
-            canonical,
-            globals: Globals { zoom, global_state: Some(global_state.clone()), ..Default::default() },
-            ..Default::default()
-        };
-        program.expression.evaluate_with_defaults(&ctx, Some(&mut program.bindings)).as_f64()
+        program.expression.evaluate_with_defaults(ctx, Some(&mut program.bindings)).as_f64()
     }
 }
 
 impl NumberEvaluator<'_> {
-    /// Equivalent to evaluating the property on this feature and calling
-    /// [`Value::as_f64`] on its result, including property defaults.
-    pub fn eval(
-        &mut self,
-        zoom: f64,
-        feature: &Feature,
-        canonical: Option<CanonicalTileId>,
-        global_state: &Arc<Object>,
-    ) -> Option<f64> {
-        let mut evaluate = || self.specialization.eval(self.property, zoom, feature, canonical, global_state);
-        let Some(input) = self.input else {
+    /// Equivalent to calling [PropValue::evaluate] with this context and
+    /// extracting the number with [Value::as_f64], including property defaults.
+    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Option<f64> {
+        let zoom = ctx.globals.zoom;
+        let mut evaluate = || self.specialization.eval(self.property, ctx);
+        let (Some(input), Some(feature)) = (self.input, ctx.feature) else {
             return evaluate();
         };
         let Some(Value::Number(n)) = feature.properties.get(&input.key) else {
@@ -395,7 +383,7 @@ impl NumberEvaluator<'_> {
                 return Some(entry.value);
             }
         }
-        let value = self.miss(zoom, bits, feature, canonical, global_state)?;
+        let value = self.miss(ctx, bits)?;
         if self.results[slot][1].is_some() && self.results.len() == INITIAL_NUMBER_BUCKETS {
             grow_number_cache(&mut self.results);
         }
@@ -407,33 +395,15 @@ impl NumberEvaluator<'_> {
 
     // Keep the endpoint evaluation context off the WASM stack on cache hits.
     #[inline(never)]
-    fn miss(
-        &mut self,
-        zoom: f64,
-        bits: u64,
-        feature: &Feature,
-        canonical: Option<CanonicalTileId>,
-        global_state: &Arc<Object>,
-    ) -> Option<f64> {
-        let mut evaluate = || self.specialization.eval(self.property, zoom, feature, canonical, global_state);
+    fn miss(&mut self, ctx: &EvalCtx, bits: u64) -> Option<f64> {
+        let zoom = ctx.globals.zoom;
+        let mut evaluate = || self.specialization.eval(self.property, ctx);
         let value = if let Some(c) = &mut self.curve
             && let Some((i, t)) = c.select(zoom)
         {
             let Some([lo, hi]) = c.endpoints(bits, i, self.results.len(), || {
-                let PropValue::Expr(e) = self.property else { unreachable!() };
-                e.expr.numeric_endpoints(
-                    &EvalCtx {
-                        feature: Some(feature),
-                        canonical,
-                        globals: Globals {
-                            zoom,
-                            global_state: Some(e.global_state.as_ref().unwrap_or(global_state).clone()),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
-                    i,
-                )
+                let e = self.property.as_expression().expect("only expressions have numeric inputs");
+                e.with_bound_state(ctx, |ctx| e.expr.numeric_endpoints(ctx, i))
             }) else {
                 return evaluate();
             };
@@ -453,26 +423,26 @@ mod tests {
     #[test]
     fn numeric_scans_share_analysis_but_only_specialize_on_demand() {
         use serde_json::json;
-        let expr = crate::create_expression(
+        let expr = crate::compile_expression(
             &json!(["interpolate", ["linear"], ["zoom"], 1, 0, 3, ["number", ["get", "v"]]]),
             &json!({"type":"number","default":13}),
             None,
         )
         .unwrap();
-        let p = PropValue::Expr(Arc::new(expr));
+        let p = PropValue::from(expr);
         let mut scan = p.number_evaluator_at_zoom(2.);
         let other = p.number_evaluator();
         assert!(std::ptr::eq(scan.input.unwrap(), other.input.unwrap()));
-        let state = Arc::new(Object::default());
+        use crate::Feature;
         let Value::Object(props) = Value::from_json(&json!({"v": 8})) else { unreachable!() };
         let f = Feature { properties: crate::Properties::Object(props), ..Default::default() };
-        assert_eq!(scan.eval(2., &f, None, &state), Some(4.));
-        assert_eq!(scan.eval(2., &f, None, &state), Some(4.));
+        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(2.).with_feature(&f)), Some(4.));
+        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(2.).with_feature(&f)), Some(4.));
         assert!(other.results.is_empty());
         let missing = Feature::default();
-        assert_eq!(scan.eval(4., &missing, None, &state), Some(13.));
+        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(4.).with_feature(&missing)), Some(13.));
         assert!(matches!(scan.specialization, Specialization::Pending(_)));
-        assert_eq!(scan.eval(2., &missing, None, &state), Some(13.));
+        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(2.).with_feature(&missing)), Some(13.));
         assert!(matches!(scan.specialization, Specialization::Ready(_)));
     }
 

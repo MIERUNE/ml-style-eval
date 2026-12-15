@@ -80,24 +80,22 @@ impl Input {
         let tile = Tile::decode(bytes).expect("Expected an uncompressed MVT");
         let mut layers = BTreeMap::new();
         for layer in tile.layers {
-            let mut table = TagTable {
-                keys: layer.keys.into_iter().map(Into::into).collect(),
-                values: layer.values.into_iter().map(Value::from).collect(),
-                tags: Vec::new(),
-            };
+            let keys: Vec<_> = layer.keys.into_iter().map(Into::into).collect();
+            let values: Vec<_> = layer.values.into_iter().map(Value::from).collect();
+            let mut indices = Vec::new();
             for f in &layer.features {
                 let (pairs, remainder) = f.tags.as_chunks::<2>();
                 assert!(
                     remainder.is_empty()
-                        && pairs.iter().all(
-                            |pair| (pair[0] as usize) < table.keys.len() && (pair[1] as usize) < table.values.len()
-                        ),
+                        && pairs
+                            .iter()
+                            .all(|pair| (pair[0] as usize) < keys.len() && (pair[1] as usize) < values.len()),
                     "Invalid MVT tags in {}",
                     layer.name
                 );
-                table.tags.extend_from_slice(&f.tags);
+                indices.extend_from_slice(&f.tags);
             }
-            let table = Arc::new(table);
+            let table = Arc::new(TagTable::new(keys, values, indices));
             let mut end = 0u32;
             let features = layer
                 .features
@@ -111,11 +109,11 @@ impl Input {
                         3 => "Polygon",
                         _ => "Unknown",
                     };
-                    Feature {
-                        id: f.id.map(|id| Value::Number(id as f64)),
-                        geom_type: Some(kind),
-                        properties: Properties::Tags(table.clone(), start, end),
-                        geometry: None,
+                    {
+                        let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
+                        input.id = f.id.map(|id| Value::Number(id as f64));
+                        input.geom_type = Some(kind);
+                        input
                     }
                 })
                 .collect();

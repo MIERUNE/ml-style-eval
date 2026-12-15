@@ -2,19 +2,17 @@
 //! distinct representations for colors, formatted labels and typed arrays.
 
 mod json;
-mod number;
+pub(crate) mod number;
+mod object;
 mod text;
 pub(crate) use json::json_truthy;
-pub use json::{quoted as json_string, stringify as js_stringify};
-pub use number::{js_number_to_string, js_round, js_string_to_number};
+pub(crate) use json::stringify as js_stringify;
+pub(crate) use number::{js_number_to_string, js_round, js_string_to_number};
+pub use object::Object;
 
 use super::color::Color;
 use super::types::Type;
-use crate::hash::IndexMap;
 use std::sync::Arc;
-
-/// Insertion order is observable when expressions convert an object to text.
-pub type Object = IndexMap<Arc<str>, Value>;
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -27,13 +25,13 @@ pub enum Value {
     Collator(Arc<super::intl::Collator>),
     Formatted(Arc<Formatted>),
     Padding([f64; 4]),
-    NumberArray(Arc<Vec<f64>>),
-    ColorArray(Arc<Vec<Color>>),
+    NumberArray(Arc<[f64]>),
+    ColorArray(Arc<[Color]>),
     /// Pairs of anchor names and corresponding horizontal and vertical offsets.
-    VariableAnchorOffsetCollection(Arc<Vec<Value>>),
+    VariableAnchorOffsetCollection(Arc<[Value]>),
     ResolvedImage(Arc<ResolvedImage>),
     ProjectionDefinition(Arc<ProjectionDefinition>),
-    Array(Arc<Vec<Value>>),
+    Array(Arc<[Value]>),
     Object(Arc<Object>),
 }
 
@@ -204,7 +202,7 @@ impl Value {
             Value::Bool(b) => f64::from(*b),
             Value::Number(n) => *n,
             Value::String(s) => js_string_to_number(s),
-            Value::Array(items) => match items.as_slice() {
+            Value::Array(items) => match &**items {
                 [] | [Value::Null] => 0.0,
                 [Value::Number(n)] => {
                     if *n == 0.0 {

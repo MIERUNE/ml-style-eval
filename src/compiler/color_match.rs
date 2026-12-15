@@ -238,7 +238,7 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalCtx, LineProgram, compiler::checks::feature, create_expression, style::Document};
+    use crate::{EvalCtx, LineProgram, compile_expression, compiler::checks::feature, style::Document};
     use serde_json::json;
 
     fn bits(v: &Value) -> [u64; 4] {
@@ -263,9 +263,9 @@ mod tests {
                 10,
                 "orange"
             ]);
-            let e = create_expression(&curve, &json!({"type":"color"}), None).unwrap();
+            let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
             let vm = e.compiled.as_ref().unwrap();
-            let doc = Document::parse(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
+            let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
             let mut scan = e.scan();
             let mut partial = LineProgram::build_partial(&doc.layers[0]).unwrap();
             assert_eq!(partial.individual_count(), 0);
@@ -279,20 +279,20 @@ mod tests {
                     ctx.globals.zoom = z;
                     let expected = bits(&e.expr.evaluate(&ctx).unwrap());
                     assert_eq!(bits(&vm.eval(&ctx).unwrap()), expected);
-                    assert_eq!(bits(&scan.evaluate(&mut ctx)), expected);
-                    assert_eq!(bits(partial.eval(&f, z, &doc.global_state).unwrap().color), expected);
-                    assert_eq!(bits(&prepared.evaluate_without_error_handling(&mut ctx).unwrap()), expected);
-                    assert_eq!(bits(line.eval(&f, z).unwrap().color), expected);
+                    assert_eq!(bits(&scan.evaluate(&ctx)), expected);
+                    assert_eq!(bits(partial.evaluate(&ctx).unwrap().color), expected);
+                    assert_eq!(bits(&prepared.try_evaluate(&ctx).unwrap()), expected);
+                    assert_eq!(bits(line.evaluate(&ctx).unwrap().color), expected);
                 }
             }
             let mut ctx = EvalCtx::default();
             let f = feature(json!({"class":"a"}));
-            ctx.feature = Some(&f);
+            ctx.set_feature(&f);
             ctx.globals.zoom = f64::NAN;
             assert!(vm.eval(&ctx).is_none());
-            assert!(partial.eval(&f, f64::NAN, &doc.global_state).is_none());
-            assert_eq!(scan.evaluate(&mut ctx).to_json(), e.evaluate(&mut ctx).to_json());
-            assert_eq!(e.evaluate_without_error_handling(&mut ctx).unwrap_err(), e.expr.evaluate(&ctx).unwrap_err());
+            assert!(partial.evaluate(&ctx).is_none());
+            assert_eq!(scan.evaluate(&ctx).to_json(), e.evaluate(&ctx).to_json());
+            assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.expr.evaluate(&ctx).unwrap_err());
         }
     }
 
@@ -309,13 +309,13 @@ mod tests {
             15,
             ["match", key, ["rail", "path"], sub, "white"]
         ]);
-        let e = create_expression(&curve, &json!({"type":"color"}), None).unwrap();
+        let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
         let a = e.prepare_zoom(10.);
         let b = e.prepare_zoom(14.);
         assert!(Arc::ptr_eq(a.program.as_ref().unwrap(), b.program.as_ref().unwrap()));
         assert!(!Arc::ptr_eq(a.palette.as_ref().unwrap(), b.palette.as_ref().unwrap()));
         assert!(Arc::ptr_eq(e.compiled.as_ref().unwrap(), a.program.as_ref().unwrap()));
-        let doc = Document::parse(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
+        let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
         let mut scan = a.scan();
         let mut ordinary = e.scan();
         let mut partial = LineProgram::build_partial(&doc.layers[0]).unwrap();
@@ -332,12 +332,12 @@ mod tests {
                 let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
                 ctx.globals.zoom = z;
                 let expected = bits(&e.expr.evaluate(&ctx).unwrap());
-                assert_eq!(bits(&ordinary.evaluate(&mut ctx)), expected);
-                assert_eq!(bits(partial.eval(&f, z, &doc.global_state).unwrap().color), expected);
+                assert_eq!(bits(&ordinary.evaluate(&ctx)), expected);
+                assert_eq!(bits(partial.evaluate(&ctx).unwrap().color), expected);
                 assert_eq!(bits(&e.compiled.as_ref().unwrap().eval(&ctx).unwrap()), expected);
-                assert_eq!(bits(&scan.evaluate_without_error_handling(&mut ctx).unwrap()), expected);
-                assert_eq!(bits(&b.evaluate_without_error_handling(&mut ctx).unwrap()), expected);
-                assert_eq!(bits(line.eval(&f, z).unwrap().color), expected);
+                assert_eq!(bits(&scan.try_evaluate(&ctx).unwrap()), expected);
+                assert_eq!(bits(&b.try_evaluate(&ctx).unwrap()), expected);
+                assert_eq!(bits(line.evaluate(&ctx).unwrap().color), expected);
             }
         }
     }
@@ -364,8 +364,8 @@ mod tests {
             9,
             stop("#1234", "yellow", "purple")
         ]);
-        let e = create_expression(&curve, &json!({"type":"color"}), None).unwrap();
-        let doc = Document::parse(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
+        let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
+        let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
         let layer = &doc.layers[0];
         assert!(LineProgram::build(layer).is_none());
         let mut partial = LineProgram::build_partial(layer).unwrap();
@@ -381,10 +381,10 @@ mod tests {
                 let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
                 ctx.globals.zoom = z;
                 let expected = bits(&e.expr.evaluate(&ctx).unwrap());
-                assert_eq!(bits(&scan.evaluate(&mut ctx)), expected);
-                assert_eq!(bits(&prepared.evaluate(&mut ctx)), expected);
-                assert_eq!(bits(partial.eval(&f, z, &doc.global_state).unwrap().color), expected);
-                assert_eq!(bits(fixed.eval(&f, z).unwrap().color), expected);
+                assert_eq!(bits(&scan.evaluate(&ctx)), expected);
+                assert_eq!(bits(&prepared.evaluate(&ctx)), expected);
+                assert_eq!(bits(partial.evaluate(&ctx).unwrap().color), expected);
+                assert_eq!(bits(fixed.evaluate(&ctx).unwrap().color), expected);
             }
         }
     }
@@ -399,7 +399,7 @@ mod tests {
             json!(["match", ["get", "x"], 1, "red", "green"]),
         ] {
             let curve = json!(["interpolate", ["linear"], ["zoom"], 0, first, 8, other]);
-            let e = create_expression(&curve, &json!({"type":"color"}), None).unwrap();
+            let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
             assert!(e.compiled.is_none());
             assert!(e.prepare_zoom(2.).program.is_none());
         }
@@ -417,7 +417,7 @@ mod tests {
             json!(["match", key, 1, "red", 2, ["get", "color"], "black"]),
         ] {
             let curve = json!(["interpolate", ["linear"], ["zoom"], 0, first, 8, other]);
-            let e = create_expression(&curve, &json!({"type":"color"}), None).unwrap();
+            let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
             assert!(e.compiled.is_none());
             assert!(e.prepare_zoom(2.).program.is_none());
         }

@@ -179,8 +179,8 @@ struct Emitter<'a> {
 }
 
 impl Bytecode {
-    pub(super) fn plan(&self) -> super::ExecutionPlan {
-        super::ExecutionPlan::Vm { instructions: self.instruction_count() }
+    pub(super) fn plan(&self) -> super::ExecutionPath {
+        super::ExecutionPath::Vm { instructions: self.instruction_count() }
     }
 
     pub(super) fn instruction_count(&self) -> usize {

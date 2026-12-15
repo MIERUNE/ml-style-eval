@@ -205,6 +205,11 @@ impl Layer {
     /// Visibility and uncompiled inputs never provide extra restrictions.
     pub fn filter_constraints(&self, zooms: Range<f64>) -> FilterConstraints {
         let domain = self.minzoom.max(zooms.start)..self.maxzoom.min(zooms.end);
+        self.constraints_at_filter_zooms(domain)
+    }
+
+    // The caller has already checked display visibility.
+    pub(crate) fn constraints_at_filter_zooms(&self, domain: Range<f64>) -> FilterConstraints {
         if !self.has_uncompiled_inputs
             && let Some(f) = &self.filter
         {

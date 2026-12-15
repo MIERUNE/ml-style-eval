@@ -7,7 +7,7 @@ use crate::expression::{self, Interpolation};
 use crate::hash::HashMap;
 use crate::spec::EnumValues;
 use crate::value::{Formatted, ResolvedImage, js_number_to_string};
-use crate::{Feature, Spec, Value};
+use crate::{EvalCtx, Spec, Value};
 use serde_json::Value as J;
 use std::sync::Arc;
 
@@ -264,7 +264,8 @@ impl LegacyFunction {
         (labels, interpolation)
     }
 
-    pub fn evaluate(&self, zoom: f64, feature: Option<&Feature>) -> Value {
+    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
+        let (zoom, feature) = (ctx.globals.zoom, ctx.feature);
         let input = || feature?.properties.get(self.property()?);
         match &self.domain {
             Domain::Camera(table) => table.evaluate(&Value::Number(zoom), self.base, self),
@@ -309,17 +310,17 @@ fn interpolate(spec_type: &str, a: &Value, b: &Value, t: f64, space: ColorSpace)
         ("color", Value::Color(x), Value::Color(y)) => Value::Color(Color::interpolate(x, y, t, space)),
         ("padding", Value::Padding(x), Value::Padding(y)) => Value::Padding(expression::lerp_padding(x, y, t)),
         ("numberArray", Value::NumberArray(x), Value::NumberArray(y)) if x.len() == y.len() => {
-            Value::NumberArray(Arc::new(x.iter().zip(y.iter()).map(|(p, q)| lerp(*p, *q)).collect()))
+            Value::NumberArray(x.iter().zip(y.iter()).map(|(p, q)| lerp(*p, *q)).collect())
         }
-        ("colorArray", Value::ColorArray(x), Value::ColorArray(y)) if x.len() == y.len() => Value::ColorArray(
-            Arc::new(x.iter().zip(y.iter()).map(|(p, q)| Color::interpolate(p, q, t, space)).collect()),
-        ),
-        ("array", Value::Array(x), Value::Array(y)) => Value::Array(Arc::new(
+        ("colorArray", Value::ColorArray(x), Value::ColorArray(y)) if x.len() == y.len() => {
+            Value::ColorArray(x.iter().zip(y.iter()).map(|(p, q)| Color::interpolate(p, q, t, space)).collect())
+        }
+        ("array", Value::Array(x), Value::Array(y)) => Value::Array(
             x.iter()
                 .zip(y.iter())
                 .map(|(p, q)| Value::Number(lerp(p.as_f64().unwrap_or(f64::NAN), q.as_f64().unwrap_or(f64::NAN))))
                 .collect(),
-        )),
+        ),
         _ => a.clone(),
     }
 }

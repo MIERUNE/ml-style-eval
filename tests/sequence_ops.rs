@@ -1,13 +1,13 @@
-use ml_style_eval::{EvalCtx, Feature, Properties, Value, create_expression};
+use ml_style_eval::{EvalCtx, Feature, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
 fn evaluate(expression: Json, props: Json) -> Result<Value, String> {
-    let compiled = create_expression(&expression, &Json::Null, None).unwrap();
+    let compiled = compile_expression(&expression, &Json::Null, None).unwrap();
     let Value::Object(properties) = Value::from_json(&props) else { unreachable!() };
-    let feature = Feature { properties: Properties::Object(properties), ..Feature::default() };
-    let mut ctx = EvalCtx { feature: Some(&feature), ..EvalCtx::default() };
-    compiled.evaluate_without_error_handling(&mut ctx).map_err(|err| err.message)
+    let feature = Feature::new(Properties::Object(properties));
+    let ctx = EvalCtx::default().with_feature(&feature);
+    compiled.try_evaluate(&ctx).map_err(|err| err.message)
 }
 
 #[test]
@@ -53,11 +53,11 @@ fn whole_slices_reuse_feature_storage() {
     let Value::Object(properties) = Value::from_json(&json!({"text": "東京🚉", "items": [1, 2, 3]})) else {
         unreachable!()
     };
-    let feature = Feature { properties: Properties::Object(properties), ..Feature::default() };
-    let mut ctx = EvalCtx { feature: Some(&feature), ..EvalCtx::default() };
+    let feature = Feature::new(Properties::Object(properties));
+    let ctx = EvalCtx::default().with_feature(&feature);
     for key in ["text", "items"] {
-        let expression = create_expression(&json!(["slice", ["get", key], 0]), &Json::Null, None).unwrap();
-        let result = expression.evaluate_without_error_handling(&mut ctx).unwrap();
+        let expression = compile_expression(&json!(["slice", ["get", key], 0]), &Json::Null, None).unwrap();
+        let result = expression.try_evaluate(&ctx).unwrap();
         match (feature.properties.get(key).unwrap(), result) {
             (Value::String(source), Value::String(result)) => assert!(Arc::ptr_eq(source, &result)),
             (Value::Array(source), Value::Array(result)) => assert!(Arc::ptr_eq(source, &result)),

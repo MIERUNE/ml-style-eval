@@ -1,5 +1,5 @@
 //! MapLibre Style Spec expression conformance tests.
-use ml_style_eval::{self as ex, create_property_expression};
+use ml_style_eval::{self as ex, compile_property_expression};
 use serde_json::{Value, json};
 
 const ROOT_KEY: &str = "layers[0].paint.some-property";
@@ -9,6 +9,25 @@ const DECIMAL_SIGNIFICANT_FIGURES: i32 = 6;
 
 #[test]
 fn upstream_expressions() {
+    check_expressions(|id, expected, actual| eprintln!("{id} expected {expected}, got {actual}"));
+}
+
+// Node calls this export on the same test binary. Report the failing fixture
+// before a Rust assertion traps, since wasm32-unknown-unknown has no stderr.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn run_expressions() -> usize {
+    #[link(wasm_import_module = "env")]
+    unsafe extern "C" {
+        fn mismatch(ptr: *const u8, len: usize);
+    }
+    check_expressions(|id, _, _| {
+        // SAFETY: the host reads this UTF-8 slice synchronously and never retains it.
+        unsafe { mismatch(id.as_ptr(), id.len()) }
+    })
+}
+
+fn check_expressions(mut mismatch: impl FnMut(&str, &Value, &Value)) -> usize {
     let fixtures: Value = serde_json::from_str(include_str!("expressions.json")).unwrap();
     let mut failed = Vec::new();
     let cases = fixtures.as_object().unwrap();
@@ -19,7 +38,7 @@ fn upstream_expressions() {
         if !deep_equal(&actual["compiled"], &expected["compiled"])
             || !deep_equal(&actual["outputs"], &expected["outputs"])
         {
-            eprintln!("{id} expected {expected}, got {actual}");
+            mismatch(id, expected, &actual);
             failed.push(id.as_str());
         }
     }
@@ -27,20 +46,25 @@ fn upstream_expressions() {
     failed.sort_unstable();
     known.sort_unstable();
     assert_eq!(failed, known);
+    cases.len()
 }
 
-fn evaluate_fixture(fixture: &Value) -> Value {
+fn compile_fixture(fixture: &Value) -> (Result<ex::Expression, ex::ParseErrors>, &'static str) {
     let expression = &fixture["expression"];
-    let state = fixture.get("globalState");
-    let (compiled, root_key) = if fixture["propertySpec"]["type"] == "filter" {
-        (ex::create_filter_expression(expression, state), FILTER_ROOT_KEY)
+    let state = fixture.get("globalState").map(ex::GlobalState::from_values).transpose().unwrap();
+    let state = state.as_ref();
+    if fixture["propertySpec"]["type"] == "filter" {
+        (ex::compile_filter_expression(expression, state), FILTER_ROOT_KEY)
     } else {
         let mut spec = fixture["propertySpec"].as_object().cloned().unwrap_or_default();
         spec.entry("property-type").or_insert(json!("data-driven"));
         spec.entry("expression").or_insert(json!({"interpolated": true, "parameters": ["zoom", "feature"]}));
-        (create_property_expression(expression, &Value::Object(spec), state), ROOT_KEY)
-    };
+        (compile_property_expression(expression, &Value::Object(spec), state), ROOT_KEY)
+    }
+}
 
+fn evaluate_fixture(fixture: &Value) -> Value {
+    let (compiled, root_key) = compile_fixture(fixture);
     let expr = match compiled {
         Ok(expr) => expr,
         Err(errors) => {
@@ -69,6 +93,17 @@ fn items(value: &Value) -> impl Iterator<Item = &Value> {
 // Each fixture input is a [globals, feature] pair. Preserve absent inputs
 // such as a missing image list or an unspecified zoom (NaN).
 fn evaluate_input(expr: &ex::Expression, input: &Value, root_key: &str, is_color: bool) -> Value {
+    with_input(input, |ctx| {
+        match expr.try_evaluate(&ctx) {
+            // The fixture format uses RGBA tuples only for declared color results.
+            Ok(ex::Value::Color(color)) if is_color => json!([color.r, color.g, color.b, color.a]),
+            Ok(value) => value.to_json(),
+            Err(error) => json!({"error": format!("{root_key}{}: {}", error.path, error.message)}),
+        }
+    })
+}
+
+fn with_input<T>(input: &Value, evaluate: impl FnOnce(ex::EvalCtx) -> T) -> T {
     let (globals, data) = (&input[0], &input[1]);
     let canonical = globals["canonicalID"].as_object().map(|tile| ex::CanonicalTileId {
         z: tile["z"].as_u64().unwrap_or_default() as u8,
@@ -81,27 +116,73 @@ fn evaluate_input(expr: &ex::Expression, input: &Value, root_key: &str, is_color
         .as_array()
         .map(|names| names.iter().filter_map(Value::as_str).map(String::from).collect());
 
-    let mut ctx = ex::EvalCtx {
-        globals: ex::Globals {
-            pitch: globals["pitch"].as_f64().unwrap_or_default(),
-            bearing: globals["bearing"].as_f64().unwrap_or_default(),
-            zoom: globals["zoom"].as_f64().unwrap_or(f64::NAN),
-            heatmap_density: globals["heatmapDensity"].as_f64(),
-            elevation: globals["elevation"].as_f64(),
-            line_progress: globals["lineProgress"].as_f64(),
-            ..Default::default()
-        },
-        feature: Some(&feature),
-        feature_state: feature_state.as_deref(),
-        canonical,
-        available_images: images.as_deref(),
-        image_lookup: None,
-    };
-    match expr.evaluate_without_error_handling(&mut ctx) {
-        // The fixture format uses RGBA tuples only for declared color results.
-        Ok(ex::Value::Color(color)) if is_color => json!([color.r, color.g, color.b, color.a]),
-        Ok(value) => value.to_json(),
-        Err(error) => json!({"error": format!("{root_key}{}: {}", error.path, error.message)}),
+    let mut ctx = ex::EvalCtx::default().with_feature(&feature);
+    ctx.globals.zoom = globals["zoom"].as_f64().unwrap_or(f64::NAN);
+    ctx.globals.pitch = globals["pitch"].as_f64().unwrap_or_default();
+    ctx.globals.bearing = globals["bearing"].as_f64().unwrap_or_default();
+    ctx.globals.heatmap_density = globals["heatmapDensity"].as_f64();
+    ctx.globals.elevation = globals["elevation"].as_f64();
+    ctx.globals.line_progress = globals["lineProgress"].as_f64();
+
+    ctx.set_feature_state(feature_state.as_deref());
+    ctx.canonical = canonical;
+    ctx.available_images = images.as_deref();
+    ctx.image_lookup = None;
+
+    evaluate(ctx)
+}
+
+#[test]
+fn fixture_programs_agree_when_inputs_change() {
+    use ex::{plan::PropertyPlan, style::PreparedProperty};
+    let fixtures: Value = serde_json::from_str(include_str!("expressions.json")).unwrap();
+    let changed = fixture_object(&json!({"active":true,"offset":7})).unwrap();
+    let images = ["default".to_owned()];
+    let table = ex::TagTable::new(vec!["x".into()], vec![ex::Value::Number(3.)], vec![0, 0]);
+    let tagged = ex::Feature::new(ex::Properties::Tags(table.into(), 0, 2)).with_geometry_type("Point");
+    let plain = ex::EvalCtx::at_zoom(8.).with_feature(&tagged);
+    for (id, fixture) in fixtures.as_object().unwrap() {
+        let (Ok(expr), _) = compile_fixture(fixture) else { continue };
+        let property = ex::PropValue::from(expr);
+        let expr = property.as_expression().unwrap();
+        let mut scan = expr.scan();
+        let prepared = expr.prepare_zoom(8.);
+        let mut prepared_scan = prepared.scan();
+        let fixed = PreparedProperty::from(expr.prepare_zoom(8.));
+        let mut fixed_scan = fixed.scan();
+        let plan = PropertyPlan::new([&property]);
+        let mut batch = plan.scan(8.);
+        let mut numbers = property.number_evaluator_at_zoom(8.);
+        for input in items(&fixture["inputs"]) {
+            with_input(input, |original| {
+                let mut altered = ex::EvalCtx::at_zoom(8.);
+                altered.set_feature(original.feature());
+                altered.set_feature_state(changed.as_ref());
+                altered.available_images = Some(&images);
+                altered.canonical = original.canonical;
+                altered.globals.line_progress = Some(0.75);
+                // Revisit identical tags at the prepared zoom after changing only
+                // context inputs. A cache keyed solely by the tags would miss this.
+                let other = ex::EvalCtx::at_zoom(8.)
+                    .with_feature(&tagged)
+                    .with_feature_state(&changed)
+                    .with_image_lookup(&|_| true);
+                for ctx in [&original, &altered, &plain, &other, &plain, &original] {
+                    let raw = expr.try_evaluate(ctx).map(|v| v.to_json());
+                    #[cfg(feature = "internal-testing")]
+                    assert_eq!(expr.evaluate_tree(ctx).map(|v| v.to_json()), raw, "{id}");
+                    for result in [scan.try_evaluate(ctx), prepared.try_evaluate(ctx), prepared_scan.try_evaluate(ctx)]
+                    {
+                        assert_eq!(result.map(|v| v.to_json()), raw, "{id}");
+                    }
+                    let expected = property.evaluate(ctx);
+                    for value in [fixed.evaluate(ctx), fixed_scan.evaluate(ctx), batch.evaluate(ctx)[0].clone()] {
+                        assert_eq!(value.to_json(), expected.to_json(), "{id}");
+                    }
+                    assert_eq!(numbers.evaluate(ctx).map(f64::to_bits), expected.as_f64().map(f64::to_bits), "{id}");
+                }
+            });
+        }
     }
 }
 
@@ -113,10 +194,11 @@ fn fixture_object(value: &Value) -> Option<std::sync::Arc<ex::Object>> {
 }
 
 fn fixture_feature(data: &Value, canonical: Option<ex::CanonicalTileId>) -> ex::Feature {
-    let mut feature = ex::Feature {
-        id: data.get("id").map(ex::Value::from_json),
-        properties: ex::Properties::Object(fixture_object(&data["properties"]).unwrap_or_default()),
-        ..Default::default()
+    let mut feature = {
+        let mut input =
+            ex::Feature::new(ex::Properties::Object(fixture_object(&data["properties"]).unwrap_or_default()));
+        input.id = data.get("id").map(ex::Value::from_json);
+        input
     };
     let geometry = &data["geometry"];
     let Some(kind) = geometry["type"].as_str() else { return feature };
@@ -130,7 +212,7 @@ fn fixture_feature(data: &Value, canonical: Option<ex::CanonicalTileId>) -> ex::
             if let Some(coordinates) = geometry.get("coordinates") {
                 let (base_type, parts) = tile_geometry(tile, kind, coordinates);
                 feature.geom_type = Some(base_type);
-                feature.geometry = Some(parts);
+                feature = feature.with_geometry(parts);
             }
         }
     }
@@ -212,16 +294,15 @@ mod tests {
     #[test]
     fn string_ordering_uses_utf16_for_supplementary_characters() {
         let expression =
-            ex::create_expression(&json!(["<", ["get", "a"], ["get", "b"]]), &json!({"type":"boolean"}), None).unwrap();
+            ex::compile_expression(&json!(["<", ["get", "a"], ["get", "b"]]), &json!({"type":"boolean"}), None)
+                .unwrap();
         for (a, b, expected) in
             [("street-10", "street-2", true), ("\u{10000}", "\u{E000}", true), ("x\u{E000}", "x\u{10000}", false)]
         {
             let ex::Value::Object(props) = ex::Value::from_json(&json!({"a":a,"b":b})) else { unreachable!() };
-            let feature = ex::Feature { properties: ex::Properties::Object(props), ..Default::default() };
-            let mut ctx = ex::EvalCtx { feature: Some(&feature), ..Default::default() };
-            assert!(
-                matches!(expression.evaluate_without_error_handling(&mut ctx), Ok(ex::Value::Bool(result)) if result == expected)
-            );
+            let feature = ex::Feature::new(ex::Properties::Object(props));
+            let ctx = ex::EvalCtx::default().with_feature(&feature);
+            assert!(matches!(expression.try_evaluate(&ctx), Ok(ex::Value::Bool(result)) if result == expected));
         }
     }
 }

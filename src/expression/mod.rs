@@ -90,9 +90,12 @@ pub struct CanonicalTileId {
     pub y: u32,
 }
 
+/// Camera and operator inputs. Start from [`Globals::at_zoom`] and chain the `with_` methods.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+#[must_use]
 pub struct Globals {
-    /// The evaluator uses NaN to represent an unspecified zoom.
+    /// Defaults to zoom 0. Pass `f64::NAN` to represent an unspecified zoom.
     pub zoom: f64,
     /// Camera pitch in degrees for symbol filters. Defaults to zero.
     pub pitch: f64,
@@ -102,21 +105,29 @@ pub struct Globals {
     pub elevation: Option<f64>,
     pub line_progress: Option<f64>,
     pub accumulated: Option<Value>,
+    /// Overrides for expressions compiled with dynamic global state.
     pub global_state: Option<Arc<Object>>,
+    pub(crate) state_defaults: Option<Arc<Object>>,
 }
 
+/// A feature to evaluate. Start from [`Feature::new`] and chain the `with_` methods.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+#[must_use]
 pub struct Feature {
     pub id: Option<Value>,
     /// Geometry name supplied by the caller, such as `Point` or `LineString`.
     pub geom_type: Option<&'static str>,
     pub properties: Properties,
-    /// Tile coordinates, in the units of the tile's extent (8192 in the expression tests).
-    pub geometry: Option<Vec<Vec<[f64; 2]>>>,
+    /// Tile coordinates in an extent of 8192. Use [`Feature::with_tile_geometry`]
+    /// to supply coordinates in the source layer's extent.
+    pub(crate) geometry: Option<Vec<Vec<[f64; 2]>>>,
+    pub(crate) geometry_tile: Option<CanonicalTileId>,
 }
 
 /// Feature attributes stored in an object or as pairs of indices into a shared tile dictionary.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Properties {
     Object(Arc<Object>),
     /// Use a half-open range in the shared tag buffer. Reversed or out-of-bounds
@@ -127,12 +138,33 @@ pub enum Properties {
 /// Shared dictionary and flat tag storage for an MVT layer.
 #[derive(Debug, Default)]
 pub struct TagTable {
-    pub keys: Vec<Arc<str>>,
-    pub values: Vec<Value>,
-    pub tags: Vec<u32>,
+    pub(crate) keys: Vec<Arc<str>>,
+    pub(crate) values: Vec<Value>,
+    pub(crate) tags: Vec<u32>,
 }
 
 impl TagTable {
+    /// Take ownership of an MVT dictionary and its flat key/value index pairs.
+    /// Indices and feature ranges are checked when attributes are read.
+    pub fn new(keys: Vec<Arc<str>>, values: Vec<Value>, tags: Vec<u32>) -> Self {
+        Self { keys, values, tags }
+    }
+
+    /// Property names in dictionary order.
+    pub fn keys(&self) -> &[Arc<str>] {
+        &self.keys
+    }
+
+    /// Property values in dictionary order.
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    /// Flat key/value indices addressed by the ranges in [Properties::Tags].
+    pub fn tags(&self) -> &[u32] {
+        &self.tags
+    }
+
     #[inline]
     pub(crate) fn pairs(&self, start: u32, end: u32) -> Option<&[[u32; 2]]> {
         let range = self.tags.get(start as usize..end as usize)?;
@@ -145,12 +177,111 @@ impl Feature {
     pub fn new(properties: Properties) -> Self {
         Self { properties, ..Self::default() }
     }
+
+    pub fn with_id(mut self, id: Value) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    /// Set the geometry name, such as `Point` or `LineString`.
+    pub fn with_geometry_type(mut self, geometry_type: &'static str) -> Self {
+        self.geom_type = Some(geometry_type);
+        self
+    }
+
+    /// Coordinates in an extent of 8192, grouped by point, line or ring.
+    pub fn geometry(&self) -> Option<&[Vec<[f64; 2]>]> {
+        self.geometry.as_deref()
+    }
+
+    /// Tile bound to the coordinates by the GeoJSON or tile input builder.
+    pub fn geometry_tile(&self) -> Option<CanonicalTileId> {
+        self.geometry_tile
+    }
+
+    /// Set points, lines or rings already expressed in an extent of 8192.
+    /// This clears any bound tile and uses [EvalCtx::with_canonical] for spatial operators.
+    pub fn with_geometry(mut self, geometry: Vec<Vec<[f64; 2]>>) -> Self {
+        self.geometry = Some(geometry);
+        self.geometry_tile = None;
+        self
+    }
+
+    /// Set tile coordinates in the source layer's extent. Convert in place once,
+    /// without rounding fractional coordinates or clipping buffered geometry.
+    /// The supplied tile takes precedence over the evaluation context.
+    pub fn with_tile_geometry(
+        self,
+        mut geometry: Vec<Vec<[f64; 2]>>,
+        extent: std::num::NonZeroU32,
+        tile: CanonicalTileId,
+    ) -> Self {
+        let scale = geometry::EXTENT / f64::from(extent.get());
+        if scale != 1.0 {
+            for [x, y] in geometry.iter_mut().flatten() {
+                *x *= scale;
+                *y *= scale;
+            }
+        }
+        self.with_projected_geometry(geometry, tile)
+    }
+
+    pub(crate) fn with_projected_geometry(mut self, geometry: Vec<Vec<[f64; 2]>>, tile: CanonicalTileId) -> Self {
+        self.geometry = Some(geometry);
+        self.geometry_tile = Some(tile);
+        self
+    }
 }
 
 impl Globals {
+    pub(crate) fn lookup_state<'a>(&'a self, key: &str, defaults: Option<&'a Object>) -> &'a Value {
+        self.global_state
+            .as_ref()
+            .and_then(|s| s.get(key))
+            .or_else(|| defaults.and_then(|s| s.get(key)))
+            .unwrap_or(&Value::Null)
+    }
+
     /// Use the supplied camera zoom and defaults for the other inputs.
     pub fn at_zoom(zoom: f64) -> Self {
         Self { zoom, ..Self::default() }
+    }
+
+    pub fn with_global_state(mut self, state: impl Into<Arc<Object>>) -> Self {
+        self.global_state = Some(state.into());
+        self
+    }
+
+    /// Camera pitch in degrees for symbol filters.
+    pub fn with_pitch(mut self, pitch: f64) -> Self {
+        self.pitch = pitch;
+        self
+    }
+
+    /// Camera bearing in degrees for symbol filters.
+    pub fn with_bearing(mut self, bearing: f64) -> Self {
+        self.bearing = bearing;
+        self
+    }
+
+    pub fn with_heatmap_density(mut self, density: f64) -> Self {
+        self.heatmap_density = Some(density);
+        self
+    }
+
+    pub fn with_elevation(mut self, elevation: f64) -> Self {
+        self.elevation = Some(elevation);
+        self
+    }
+
+    pub fn with_line_progress(mut self, progress: f64) -> Self {
+        self.line_progress = Some(progress);
+        self
+    }
+
+    pub fn with_accumulated(mut self, value: Value) -> Self {
+        self.accumulated = Some(value);
+        self
     }
 }
 
@@ -182,7 +313,7 @@ impl Properties {
             Properties::Tags(table, start, end) => {
                 let pairs = table.pairs(*start, *end).unwrap_or_default();
                 let capacity = pairs.len().min(table.keys.len());
-                let mut object = Object::with_capacity_and_hasher(capacity, Default::default());
+                let mut object = Object::with_capacity(capacity);
                 for &[k, v] in pairs {
                     if let (Some(key), Some(value)) = (table.keys.get(k as usize), table.values.get(v as usize)) {
                         object.insert(key.clone(), value.clone());
@@ -194,11 +325,15 @@ impl Properties {
     }
 }
 
+/// Inputs for one evaluation. Build it once with [`EvalCtx::at_zoom`] and the `with_`
+/// methods, then reuse it across features with [`EvalCtx::set_feature`].
 #[derive(Default)]
+#[non_exhaustive]
+#[must_use]
 pub struct EvalCtx<'a> {
     pub globals: Globals,
-    pub feature: Option<&'a Feature>,
-    pub feature_state: Option<&'a Object>,
+    pub(crate) feature: Option<&'a Feature>,
+    pub(crate) feature_state: Option<&'a Object>,
     pub canonical: Option<CanonicalTileId>,
     /// Image names used when no lookup callback is supplied.
     pub available_images: Option<&'a [String]>,
@@ -207,9 +342,87 @@ pub struct EvalCtx<'a> {
 }
 
 impl<'a> EvalCtx<'a> {
-    /// Start with the given feature and the default globals.
+    /// Start at zoom 0 with one feature. Use [`Self::at_zoom`] and [`Self::with_feature`] for other zooms.
     pub fn new(feature: &'a Feature) -> Self {
-        Self { feature: Some(feature), ..Self::default() }
+        Self::default().with_feature(feature)
+    }
+
+    /// Use the supplied camera zoom and defaults for the other inputs.
+    pub fn at_zoom(zoom: f64) -> Self {
+        Self::with_globals(Globals::at_zoom(zoom))
+    }
+
+    pub fn with_globals(globals: Globals) -> Self {
+        Self { globals, ..Self::default() }
+    }
+
+    /// The current feature, if any.
+    pub fn feature(&self) -> Option<&'a Feature> {
+        self.feature
+    }
+
+    /// State supplied for the current evaluation.
+    pub fn feature_state(&self) -> Option<&'a Object> {
+        self.feature_state
+    }
+
+    /// Select a feature and clear the previous feature state. Pass `None` to clear both.
+    pub fn set_feature(&mut self, feature: impl Into<Option<&'a Feature>>) {
+        self.feature = feature.into();
+        self.feature_state = None;
+    }
+
+    /// Set the current feature's state, or clear it with `None`.
+    pub fn set_feature_state(&mut self, state: impl Into<Option<&'a Object>>) {
+        self.feature_state = state.into();
+    }
+
+    /// Replace both inputs together when iterating over features with individual state.
+    pub fn set_feature_with_state(&mut self, feature: &'a Feature, state: &'a Object) {
+        self.feature = Some(feature);
+        self.feature_state = Some(state);
+    }
+
+    /// Select a feature, clearing any previous state. Call [`Self::with_feature_state`] afterwards.
+    pub fn with_feature(mut self, feature: &'a Feature) -> Self {
+        self.set_feature(feature);
+        self
+    }
+
+    /// Attach state to the selected feature.
+    pub fn with_feature_state(mut self, state: &'a Object) -> Self {
+        self.set_feature_state(state);
+        self
+    }
+
+    fn spatial_input(&self) -> Option<(&[Vec<[f64; 2]>], CanonicalTileId)> {
+        let feature = self.feature?;
+        Some((feature.geometry()?, feature.geometry_tile().or(self.canonical)?))
+    }
+
+    /// Fallback tile for unbound coordinates supplied by [Feature::with_geometry].
+    pub fn with_canonical(mut self, tile: CanonicalTileId) -> Self {
+        self.canonical = Some(tile);
+        self
+    }
+
+    pub fn with_global_state(mut self, state: impl Into<Arc<Object>>) -> Self {
+        self.globals.global_state = Some(state.into());
+        self
+    }
+
+    /// Image names used when no lookup callback is supplied.
+    pub fn with_available_images(mut self, images: &'a [String]) -> Self {
+        self.available_images = Some(images);
+        self
+    }
+
+    /// Query an existing sprite dictionary. Takes precedence over the available images.
+    /// Each image availability check calls the lookup, including repeated
+    /// checks of the same name during a batch. Skipped branches make no calls.
+    pub fn with_image_lookup(mut self, lookup: &'a dyn Fn(&str) -> bool) -> Self {
+        self.image_lookup = Some(lookup);
+        self
     }
 
     fn has_image(&self, name: &str) -> bool {
@@ -707,11 +920,13 @@ impl Expr {
                 let eval_precision = |e: &Option<Box<Expr>>| -> Result<Option<f64>, RuntimeError> {
                     e.as_ref().map(|e| e.eval_number(ctx)).transpose()
                 };
-                let locale = locale.as_deref().map(|e| e.eval_text(ctx)).transpose()?;
+                // Evaluate the requested locale for its errors even though formatting uses US separators.
+                if let Some(locale) = locale {
+                    locale.eval_text(ctx)?;
+                }
                 let currency = currency.as_deref().map(|e| e.eval_text(ctx)).transpose()?;
                 let unit = unit.as_deref().map(|e| e.eval_text(ctx)).transpose()?;
                 let options = intl::NumberFormatOptions {
-                    locale: locale.as_deref(),
                     currency: currency.as_deref(),
                     unit: unit.as_deref(),
                     min_fraction_digits: eval_precision(min)?,
@@ -721,24 +936,18 @@ impl Expr {
                 Ok(Value::str(&intl::format_number(number.eval_number(ctx)?, &options)))
             }
             Node::Image(e) => Ok(ctx.resolve_image(e.eval_text(ctx)?.into_owned())),
-            Node::GlobalState(key) => {
-                Ok(ctx.globals.global_state.as_ref().and_then(|s| s.get(key.as_str()).cloned()).unwrap_or(Value::Null))
-            }
-            Node::Within(polygons) => {
-                Ok(Value::Bool(match (ctx.feature.and_then(|f| f.geometry.as_ref()), ctx.canonical) {
-                    (Some(g), Some(c)) => polygons.contains(ctx.geometry_type(), g, c),
-                    _ => false,
-                }))
-            }
-            Node::Distance { geometries, key } => {
-                Ok(Value::Number(match (ctx.feature.and_then(|f| f.geometry.as_ref()), ctx.canonical) {
-                    (Some(g), Some(c)) => geometry::distance(ctx.geometry_type(), g, c, geometries)
-                        .ok_or_else(|| runtime_error("A geometry is missing a point required by 'distance'.", key))?,
-                    _ => f64::NAN,
-                }))
-            }
+            Node::GlobalState(key) => Ok(ctx.globals.lookup_state(key, ctx.globals.state_defaults.as_deref()).clone()),
+            Node::Within(polygons) => Ok(Value::Bool(match ctx.spatial_input() {
+                Some((g, c)) => polygons.contains(ctx.geometry_type(), g, c),
+                _ => false,
+            })),
+            Node::Distance { geometries, key } => Ok(Value::Number(match ctx.spatial_input() {
+                Some((g, c)) => geometry::distance(ctx.geometry_type(), g, c, geometries)
+                    .ok_or_else(|| runtime_error("A geometry is missing a point required by 'distance'.", key))?,
+                _ => f64::NAN,
+            })),
             Node::Semiliteral(items) => {
-                Ok(Value::Array(Arc::new(items.iter().map(|e| e.evaluate(ctx)).collect::<Result<_, _>>()?)))
+                Ok(Value::Array(items.iter().map(|e| e.evaluate(ctx)).collect::<Result<_, _>>()?))
             }
         }
     }
@@ -781,7 +990,7 @@ mod traversal_tests {
     #[test]
     fn stopping_in_a_match_arm_skips_later_arms_and_fallback() {
         let input = serde_json::json!(["match", ["get", "k"], "a", 1, "b", 2, 3]);
-        let expr = crate::create_expression(&input, &serde_json::Value::Null, None).unwrap();
+        let expr = crate::compile_expression(&input, &serde_json::Value::Null, None).unwrap();
         let mut visited = 0;
         let result = expr.expr.try_each_child(|child| {
             visited += 1;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Expression, Feature, Globals, Properties, create_expression};
+use crate::{Expression, Feature, Globals, Properties, compile_expression};
 use serde_json::{Value as Json, json};
 
 pub(super) fn feature(v: Json) -> Feature {
@@ -19,7 +19,7 @@ fn expressions(s: &Json, ty: &str) -> [Expression; 3] {
     std::array::from_fn(|mode| {
         MODE.set(u8::from(mode != 0));
         VM_ENABLED.set(mode == 2);
-        let e = create_expression(s, &json!({"type":ty}), None).unwrap();
+        let e = compile_expression(s, &json!({"type":ty}), None).unwrap();
         assert_eq!(e.compiled.is_some(), mode != 0, "{s}: {:?}", e.expr);
         e
     })
@@ -63,10 +63,10 @@ fn image_choices_resolve_only_explicit_images_and_check_availability_on_each_cal
         }
     }
     let coalesce = json!(["coalesce", ["image", ["get", "name"]], ["image", "fallback"]]);
-    let expr = create_expression(&coalesce, &json!({"type":"resolvedImage"}), None).unwrap();
+    let expr = compile_expression(&coalesce, &json!({"type":"resolvedImage"}), None).unwrap();
     assert!(expr.compiled.is_none());
     let single = json!(["coalesce", ["image", ["match", ["get", "kind"], "a", "a", "b"]]]);
-    let expr = create_expression(&single, &json!({"type":"resolvedImage"}), None).unwrap();
+    let expr = compile_expression(&single, &json!({"type":"resolvedImage"}), None).unwrap();
     assert!(expr.compiled.is_none());
 }
 
@@ -78,7 +78,7 @@ fn constant_array_choices_preserve_literal_identity() {
         (json!({"type":"numberArray"}), json!([1, 2]), json!([3, 4])),
     ] {
         let input = json!(["match", ["get", "kind"], "a", ["literal", a], ["literal", b]]);
-        let expr = create_expression(&input, &spec, None).unwrap();
+        let expr = compile_expression(&input, &spec, None).unwrap();
         let program = expr.compiled.as_ref().expect("constant arrays should compile");
         for props in [json!({"kind":"a"}), json!({"kind":1}), json!({})] {
             let f = feature(props);
@@ -113,7 +113,7 @@ fn coalesced_match_and_color_positions_agree_with_the_tree() {
             json!({"x":3}),
         ] {
             for f in [feature(props.clone()), object_feature(props)] {
-                let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
                 let expected = programs[0].expr.evaluate(&ctx);
                 for e in &programs[1..] {
                     if let Ok(value) = &expected {
@@ -122,7 +122,7 @@ fn coalesced_match_and_color_positions_agree_with_the_tree() {
                             "{input} {f:?}"
                         );
                     }
-                    assert!(same_result(&e.evaluate_without_error_handling(&mut ctx), &expected), "{input} {f:?}");
+                    assert!(same_result(&e.try_evaluate(&ctx), &expected), "{input} {f:?}");
                 }
             }
         }
@@ -212,14 +212,14 @@ fn differential() {
             {
                 f.geom_type = geom_type;
                 for zoom in [0., 1., 2.0_f64.next_down(), 2., 2.0_f64.next_up(), 4., f64::NAN] {
-                    let mut ctx = EvalCtx {
+                    let ctx = EvalCtx {
                         feature: Some(&f),
                         globals: Globals { zoom, ..Default::default() },
                         ..Default::default()
                     };
-                    let reference = exprs[0].evaluate_without_error_handling(&mut ctx);
+                    let reference = exprs[0].try_evaluate(&ctx);
                     for e in &exprs[1..] {
-                        let actual = e.evaluate_without_error_handling(&mut ctx);
+                        let actual = e.try_evaluate(&ctx);
                         assert!(same_result(&reference, &actual), "{s}, {f:?}, {zoom}: {reference:?} vs {actual:?}");
                     }
                 }
@@ -264,7 +264,7 @@ fn global_inputs_follow_the_context_and_do_not_cache_previous_results() {
                         if let Ok(value) = &expected {
                             assert!(program.eval(&ctx).is_some_and(|v| same_value(&v, value)), "{input}, {state}");
                         }
-                        let actual = e.evaluate_without_error_handling(&mut ctx);
+                        let actual = e.try_evaluate(&ctx);
                         assert!(same_result(&actual, &expected), "{input}, {state}: {actual:?} vs {expected:?}");
                     }
                 }
@@ -291,7 +291,7 @@ fn global_and_feature_slots_share_the_frame_budget() {
     let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
     let Value::Object(o) = Value::from_json(&state) else { unreachable!() };
     ctx.globals.global_state = Some(o);
-    let e = create_expression(&Json::Array(args.clone()), &spec, None).unwrap();
+    let e = compile_expression(&Json::Array(args.clone()), &spec, None).unwrap();
     let vm = e.compiled.unwrap();
     assert_eq!(vm.eval(&ctx).unwrap().as_f64(), Some((11 + CAP * (CAP - 1) / 2) as f64));
     assert!(matches!(vm.function.code, Code::Bytecode(_)));
@@ -299,8 +299,13 @@ fn global_and_feature_slots_share_the_frame_budget() {
         let mut over = args.clone();
         over.push(extra);
         let input = Json::Array(over);
-        assert!(create_expression(&input, &spec, None).unwrap().compiled.is_none());
-        assert!(create_expression(&input, &spec, Some(&state)).unwrap().compiled.is_some());
+        assert!(compile_expression(&input, &spec, None).unwrap().compiled.is_none());
+        assert!(
+            compile_expression(&input, &spec, Some(&crate::GlobalState::from_values(&state).unwrap()))
+                .unwrap()
+                .compiled
+                .is_some()
+        );
     }
 }
 
@@ -308,7 +313,7 @@ fn global_and_feature_slots_share_the_frame_budget() {
 fn bound_globals_are_local_to_each_filter_in_a_batch() {
     let filter = json!(["==", ["get", "class"], ["global-state", "class"]]);
     let filters = [json!({"class":"road"}), json!({"class":"water"}), json!({})]
-        .map(|state| crate::compile_filter(&filter, Some(&state)).unwrap());
+        .map(|state| crate::compile_filter(&filter, Some(&crate::GlobalState::from_values(&state).unwrap())).unwrap());
     let batches = fused::FilterBatch::compile(&filters.each_ref());
     let [(_, batch)] = &batches[..] else { panic!() };
     for (props, hit) in [(json!({"class":"road"}), 0), (json!({"class":"water"}), 1), (json!({}), 2)] {
@@ -316,9 +321,9 @@ fn bound_globals_are_local_to_each_filter_in_a_batch() {
         let mask = batch.evaluate(9., "Point", &f.properties);
         for (i, slot) in batch.slots().enumerate() {
             assert_eq!(mask.get(slot), Some(i == hit));
-            let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+            let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
             let e = &filters[i];
-            assert!(matches!(e.evaluate(&mut ctx), Value::Bool(v) if v == (i == hit)));
+            assert!(matches!(e.evaluate(&ctx), Value::Bool(v) if v == (i == hit)));
             assert!(matches!(e.compiled.as_ref().unwrap().function.code, Code::Bytecode(_)));
         }
     }
@@ -327,7 +332,7 @@ fn bound_globals_are_local_to_each_filter_in_a_batch() {
 #[test]
 fn style_globals_work_in_line_programs_and_without_a_feature() {
     use crate::style::{Document, Paint};
-    let doc = Document::parse(json!({
+    let doc = Document::parse_lenient(json!({
         "state": {"scale": {"default": 2.5}, "color": {"default": "cyan"}},
         "layers": [{"type":"line", "paint": {
             "line-width": ["*", ["number", ["get", "rank"]], ["global-state", "scale"]],
@@ -337,11 +342,11 @@ fn style_globals_work_in_line_programs_and_without_a_feature() {
     }));
     let layer = &doc.layers[0];
     let line = fused::LineProgram::build(layer).unwrap();
-    let values = line.eval(&feature(json!({"rank":3})), 0.).unwrap();
+    let values = line.evaluate(&EvalCtx::new(&feature(json!({"rank":3})))).unwrap();
     assert_eq!((values.width, values.offset), (7.5, 4.));
-    let crate::PropValue::Expr(color) = layer.paint(Paint::LineColor) else { panic!() };
-    let mut ctx = EvalCtx::default();
-    let actual = color.evaluate_without_error_handling(&mut ctx).unwrap();
+    let color = layer.paint(Paint::LineColor).as_expression().unwrap();
+    let ctx = EvalCtx::default();
+    let actual = color.try_evaluate(&ctx).unwrap();
     let mut reference = EvalCtx::default();
     reference.globals.global_state = Some(doc.global_state.clone());
     assert!(same_value(&actual, values.color) && same_value(&actual, &color.expr.evaluate(&reference).unwrap()));
@@ -351,18 +356,23 @@ fn style_globals_work_in_line_programs_and_without_a_feature() {
 #[test]
 fn bound_global_errors_are_lazy_and_keep_their_original_paths() {
     let input = json!(["case", ["has", "x"], ["number", ["global-state", "key"]], 7]);
-    let e = create_expression(&input, &json!({"type":"number", "default":-1}), Some(&json!({"key":"bad"}))).unwrap();
+    let e = compile_expression(
+        &input,
+        &json!({"type":"number", "default":-1}),
+        Some(&crate::GlobalState::from_values(&json!({"key":"bad"})).unwrap()),
+    )
+    .unwrap();
     let mut ctx = EvalCtx::default();
-    assert_eq!(e.evaluate(&mut ctx).as_f64(), Some(7.));
+    assert_eq!(e.evaluate(&ctx).as_f64(), Some(7.));
     let program = e.compiled.as_ref().unwrap();
     assert!(matches!(program.function.code, Code::Bytecode(_)));
     let f = feature(json!({"x":1}));
-    ctx.feature = Some(&f);
+    ctx.set_feature(&f);
     assert!(program.eval(&ctx).is_none());
     let mut reference = EvalCtx { feature: Some(&f), ..Default::default() };
     reference.globals.global_state = e.global_state.clone();
-    assert_eq!(e.evaluate_without_error_handling(&mut ctx).unwrap_err(), e.expr.evaluate(&reference).unwrap_err());
-    assert_eq!(e.evaluate(&mut ctx).as_f64(), Some(-1.));
+    assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.expr.evaluate(&reference).unwrap_err());
+    assert_eq!(e.evaluate(&ctx).as_f64(), Some(-1.));
 }
 
 #[test]
@@ -386,13 +396,13 @@ fn match_labels_compare_as_values() {
     ];
     for (s, x, expected) in cases {
         let exprs = match *s == ratio {
-            true => vec![create_expression(s, &json!({"type": "string"}), None).unwrap()],
+            true => vec![compile_expression(s, &json!({"type": "string"}), None).unwrap()],
             false => expressions(s, "string").into(),
         };
         let f = object_feature(json!({ "x": x }));
         for e in exprs {
-            let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-            let actual = e.evaluate_without_error_handling(&mut ctx).unwrap();
+            let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+            let actual = e.try_evaluate(&ctx).unwrap();
             assert!(actual.strict_eq(&Value::str(expected)), "{s}, {x}: {actual:?}");
         }
     }
@@ -419,9 +429,9 @@ fn filter_batches_reject_type_errors_that_end_the_predicate() {
     for vm in [false, true] {
         VM_ENABLED.set(vm);
         // A batch needs a second filter. This one cannot fail.
-        let other = create_expression(&json!(["has", "class"]), &json!({"type":"boolean"}), None).unwrap();
+        let other = compile_expression(&json!(["has", "class"]), &json!({"type":"boolean"}), None).unwrap();
         for (s, resolved) in &cases {
-            let e = create_expression(s, &json!({"type":"boolean"}), None).unwrap();
+            let e = compile_expression(s, &json!({"type":"boolean"}), None).unwrap();
             let [(range, batch)] = &fused::FilterBatch::compile(&[&e, &other])[..] else { panic!("{s}") };
             assert_eq!(range, &(0..2));
             let slot = batch.slots().next().unwrap();
@@ -435,8 +445,8 @@ fn filter_batches_reject_type_errors_that_end_the_predicate() {
                 json!({"class":"road","x":2}),
             ] {
                 for f in [feature(f.clone()), object_feature(f)] {
-                    let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-                    let reference = e.evaluate_without_error_handling(&mut ctx);
+                    let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                    let reference = e.try_evaluate(&ctx);
                     let actual = batch.evaluate(0., "Point", &f.properties).get(slot);
                     match reference {
                         Err(_) if !resolved => assert_eq!(actual, None, "{s}, {f:?}"),
@@ -466,12 +476,12 @@ fn interpolation_keeps_guards_in_the_selected_interval() {
             (json!({"x": 1, "y": 2}), f64::NAN, false),
         ] {
             let f = make(props);
-            let mut ctx =
+            let ctx =
                 EvalCtx { feature: Some(&f), globals: Globals { zoom, ..Default::default() }, ..Default::default() };
-            let expected = exprs[0].evaluate_without_error_handling(&mut ctx);
+            let expected = exprs[0].try_evaluate(&ctx);
             for e in &exprs[1..] {
                 assert_eq!(e.compiled.as_ref().unwrap().eval(&ctx).is_some(), fast);
-                let actual = e.evaluate_without_error_handling(&mut ctx);
+                let actual = e.try_evaluate(&ctx);
                 match (&actual, &expected) {
                     (Ok(a), Ok(b)) => assert!(same_value(a, b)),
                     (Err(a), Err(b)) => assert_eq!(a, b),
@@ -491,20 +501,20 @@ fn lazy_guards_and_fallback() {
         let code = e.compiled.as_ref().unwrap();
         let mut ctx = EvalCtx { feature: Some(&empty), ..Default::default() };
         assert!(matches!(code.eval(&ctx), Some(Value::Number(7.))));
-        ctx.feature = Some(&invalid);
+        ctx.set_feature(&invalid);
         assert!(code.eval(&ctx).is_none());
-        assert!(e.evaluate_without_error_handling(&mut ctx).is_err());
+        assert!(e.try_evaluate(&ctx).is_err());
     }
-    let fallback = create_expression(&json!(["to-number", ["get", "x"]]), &json!({"type":"number"}), None).unwrap();
+    let fallback = compile_expression(&json!(["to-number", ["get", "x"]]), &json!({"type":"number"}), None).unwrap();
     let f = feature(json!({"x":"17"}));
     let program = fallback.compiled.as_ref().unwrap();
     assert!(program.eval(&EvalCtx { feature: Some(&f), ..Default::default() }).is_none());
-    assert!(matches!(fallback.evaluate(&mut EvalCtx { feature: Some(&f), ..Default::default() }), Value::Number(17.)));
+    assert!(matches!(fallback.evaluate(&EvalCtx { feature: Some(&f), ..Default::default() }), Value::Number(17.)));
     let mut expr = vec![json!("+")];
     for i in 0..=CAP {
         expr.push(json!(["number", ["get", format!("x{i}")]]))
     }
-    assert!(create_expression(&Json::Array(expr), &json!({"type":"number"}), None).unwrap().compiled.is_none());
+    assert!(compile_expression(&Json::Array(expr), &json!({"type":"number"}), None).unwrap().compiled.is_none());
 }
 #[test]
 fn a_whole_expression_is_the_unit_of_compilation() {
@@ -512,19 +522,19 @@ fn a_whole_expression_is_the_unit_of_compilation() {
     counts();
     let spec = json!({"type":"number"});
     let mut tree = json!(["case", ["has", "x"], ["+", 1, ["number", ["get", "x"]]], 7]);
-    let e = create_expression(&tree, &spec, None).unwrap();
+    let e = compile_expression(&tree, &spec, None).unwrap();
     let compiled = e.compiled.as_ref().unwrap();
     assert!(matches!(compiled.function.code, Code::Bytecode(_)));
     for (f, expected) in [(object_feature(json!({})), 7.), (feature(json!({"x":3})), 4.)] {
-        let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-        assert!(matches!(e.evaluate(&mut ctx), Value::Number(n) if n == expected));
+        let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+        assert!(matches!(e.evaluate(&ctx), Value::Number(n) if n == expected));
     }
     assert!(matches!(compiled.function.code, Code::Bytecode(_)));
     assert_eq!(counts(), [1, 1, 2, 2, 0]);
 
     // An unsupported arm forces tree evaluation even when other branches could be lowered.
     tree[2][2] = json!(["ln", ["number", ["get", "x"]]]);
-    let e = create_expression(&tree, &spec, None).unwrap();
+    let e = compile_expression(&tree, &spec, None).unwrap();
     assert!(e.compiled.is_none());
     assert_eq!(counts(), [1, 0, 0, 0, 0]);
 }
@@ -546,10 +556,10 @@ fn large_match_lookup_returns_typed_constants() {
         for props in [json!({"x":10}), json!({"x":99}), json!({"x":1}), json!({"x":100}), json!({"x":"10"}), json!({})]
         {
             for f in [object_feature(props.clone()), feature(props)] {
-                let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-                let expected = tree.evaluate_without_error_handling(&mut ctx);
+                let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                let expected = tree.try_evaluate(&ctx);
                 for expr in [&ir, &vm] {
-                    let actual = expr.evaluate_without_error_handling(&mut ctx);
+                    let actual = expr.try_evaluate(&ctx);
                     assert!(same_result(&actual, &expected), "{ty}: {actual:?} vs {expected:?}");
                 }
             }
@@ -587,12 +597,12 @@ fn large_numeric_match_uses_lookup_in_a_zoom_curve() {
         for zoom in [12.0, 13.0, 15.25, 17.0, 18.0] {
             let prepared = vm.prepare_zoom(zoom);
             assert!(prepared.program.is_some());
-            let mut ctx =
+            let ctx =
                 EvalCtx { feature: Some(&f), globals: Globals { zoom, ..Default::default() }, ..Default::default() };
-            let expected = tree.evaluate(&mut ctx).as_f64().unwrap().to_bits();
-            assert_eq!(ir.evaluate(&mut ctx).as_f64().unwrap().to_bits(), expected);
-            assert_eq!(vm.evaluate(&mut ctx).as_f64().unwrap().to_bits(), expected);
-            assert_eq!(prepared.evaluate(&mut ctx).as_f64().unwrap().to_bits(), expected);
+            let expected = tree.evaluate(&ctx).as_f64().unwrap().to_bits();
+            assert_eq!(ir.evaluate(&ctx).as_f64().unwrap().to_bits(), expected);
+            assert_eq!(vm.evaluate(&ctx).as_f64().unwrap().to_bits(), expected);
+            assert_eq!(prepared.evaluate(&ctx).as_f64().unwrap().to_bits(), expected);
         }
     }
 }
@@ -663,14 +673,10 @@ fn check_scaled_stops(base: &Json, middle: &Json) {
             json!({}),
         ] {
             let f = feature(props);
-            let mut ctx =
+            let ctx =
                 EvalCtx { feature: Some(&f), globals: Globals { zoom, ..Default::default() }, ..Default::default() };
-            let expected = tree.evaluate_without_error_handling(&mut ctx);
-            for actual in [
-                ir.evaluate_without_error_handling(&mut ctx),
-                vm.evaluate_without_error_handling(&mut ctx),
-                prepared.evaluate_without_error_handling(&mut ctx),
-            ] {
+            let expected = tree.try_evaluate(&ctx);
+            for actual in [ir.try_evaluate(&ctx), vm.try_evaluate(&ctx), prepared.try_evaluate(&ctx)] {
                 assert!(same_result(&expected, &actual), "{zoom}: {expected:?} vs {actual:?}");
             }
         }
@@ -686,9 +692,8 @@ fn independent_curves_do_not_share_locals_or_hoist_conditional_guards() {
     let lazy = json!(["case", ["has", "missing"], ["number", ["get", "missing"]], ["+", curve("x"), curve("y")]]);
     let [tree, ir, vm] = expressions(&lazy, "number");
     let f = feature(json!({"x":2,"y":7}));
-    let mut ctx =
-        EvalCtx { feature: Some(&f), globals: Globals { zoom: 5., ..Default::default() }, ..Default::default() };
+    let ctx = EvalCtx { feature: Some(&f), globals: Globals { zoom: 5., ..Default::default() }, ..Default::default() };
     for expr in [&tree, &ir, &vm] {
-        assert_eq!(expr.evaluate_without_error_handling(&mut ctx).unwrap().as_f64(), Some(13.5));
+        assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(13.5));
     }
 }
