@@ -1,0 +1,70 @@
+//! Resolve let bindings at parse time. Only the compiled expressions outlive the input.
+
+use super::{J, ParseCtx, js_typeof};
+use crate::expression::{Binding, Expr, Node};
+use std::sync::Arc;
+
+pub(super) struct Scope<'a> {
+    parent: Option<&'a Scope<'a>>,
+    bindings: &'a [(&'a str, Arc<Expr>)],
+}
+
+fn resolve_binding(mut scope: Option<&Scope<'_>>, name: &str) -> Option<Arc<Expr>> {
+    while let Some(current) = scope {
+        if let Some((_, expression)) = current.bindings.iter().rfind(|(binding, _)| *binding == name) {
+            return Some(expression.clone());
+        }
+        scope = current.parent;
+    }
+    None
+}
+
+impl ParseCtx<'_> {
+    pub(super) fn parse_let(&self, args: &[J]) -> Option<Expr> {
+        if args.len() < 4 {
+            return self.fail(format!("Expected at least 3 arguments, but found {} instead.", args.len() - 1), &[]);
+        }
+        let mut bindings = Vec::with_capacity((args.len() - 1) / 2);
+        let mut i = 1;
+        while i < args.len() - 1 {
+            let Some(name) = args[i].as_str() else {
+                return self.fail(format!("Expected string, but found {} instead.", js_typeof(&args[i])), &[i]);
+            };
+            if name.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '_')) {
+                return self.fail("Variable names must contain only alphanumeric characters or '_'.", &[i]);
+            }
+            let value = self.parse_at(&args[i + 1], i + 1, None)?;
+            bindings.push((name, Arc::new(value)));
+            i += 2;
+        }
+        let body_index = args.len() - 1;
+        let scope = Scope { parent: self.scope, bindings: &bindings };
+        let mut body = self.child(body_index, self.expected.clone());
+        body.scope = Some(&scope);
+        let result = body.parse_expression(&args[body_index], None)?;
+        // The parser only borrowed the bindings. A surviving reference to a
+        // binding means a var can read it at runtime. Retain unused expressions
+        // for dependency analysis, without reserving memoization slots for them.
+        let bindings = bindings
+            .into_iter()
+            .map(|(_, expression)| Binding { referenced: Arc::strong_count(&expression) > 1, expression })
+            .collect();
+        Some(Expr { ty: result.ty.clone(), node: Node::Let { bindings, result: Box::new(result) } })
+    }
+
+    pub(super) fn parse_var(&self, args: &[J]) -> Option<Expr> {
+        let (2, Some(name)) = (args.len(), args.get(1).and_then(J::as_str)) else {
+            return self.fail("'var' expression requires exactly one string literal argument.", &[]);
+        };
+        match resolve_binding(self.scope, name) {
+            Some(bound) => Some(Expr {
+                ty: bound.ty.clone(),
+                node: Node::Var { bound, name: name.into(), key: self.argument_path() },
+            }),
+            None => self.fail(
+                format!("Unknown variable \"{name}\". Make sure \"{name}\" has been bound in an enclosing \"let\" expression before using it."),
+                &[1],
+            ),
+        }
+    }
+}

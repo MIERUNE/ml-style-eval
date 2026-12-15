@@ -1,0 +1,231 @@
+#![cfg(feature = "internal-testing")]
+use ml_style_eval::{
+    EvalCtx, Feature, FilterBatch, FilterPlan, FilterSet, LineProgram, PropValue, Properties, TagTable, Value,
+    compile_filter, style::Document,
+};
+use proptest::prelude::*;
+use serde_json::json;
+use std::sync::Arc;
+
+proptest! {
+    #[test]
+    fn batches_agree_with_tree(
+        rules in prop::collection::vec((0u8..6,0u8..10,any::<bool>()), 2..42),
+        values in prop::collection::vec(0u8..16, 1..24),
+        stop in 1u8..18, scale in 1u8..8,
+        grouped in any::<bool>(),
+    ) {
+        check_batches(&rules, &values, stop, scale, grouped)?;
+    }
+}
+
+fn check_batches(
+    rules: &[(u8, u8, bool)],
+    values: &[u8],
+    stop: u8,
+    scale: u8,
+    grouped: bool,
+) -> Result<(), proptest::test_runner::TestCaseError> {
+    let filters: Vec<_> = rules
+        .iter()
+        .map(|&(op, v, _)| {
+            let expr = match op {
+                0 => json!(["==", ["get", "v"], v]),
+                1 => json!(["match", ["get", "v"], [v, v + 10], true, false]),
+                2 => json!(["all", ["has", "v"], [">=", ["get", "v"], v]]),
+                3 => json!(["step", ["zoom"], ["has", "v"], stop, ["==", ["get", "v"], v]]),
+                4 => json!(["==", ["get", "v"], "road"]),
+                _ => json!(["any", ["==", ["get", "v"], v], ["==", ["geometry-type"], "Point"]]),
+            };
+            Arc::new(compile_filter(&expr, None).unwrap())
+        })
+        .collect();
+    let plan = FilterPlan::compile(&filters, stop as f64);
+    let batches = FilterBatch::compile(&filters.iter().map(Arc::as_ref).collect::<Vec<_>>());
+    let doc = Document::parse(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
+        "line-width":["interpolate",["linear"],["zoom"],0,["number",["get","v"]],stop,["*",scale,["number",["get","v"]]]],
+        "line-opacity":["case",["==",["get","v"],scale],0.25,0.75]
+    }}]}));
+    let layer = &doc.layers[0];
+    let line = LineProgram::build(layer).unwrap();
+    let mut dictionary: Vec<_> = (0..10).map(|v| json!(v)).collect();
+    dictionary.extend([json!(null), json!("road"), json!(true), json!(-0.0), json!("1")]);
+    // 15 denotes a missing property.
+    let table = Arc::new(TagTable {
+        keys: vec!["v".into()],
+        values: dictionary.iter().map(Value::from_json).collect(),
+        tags: values.iter().flat_map(|&v| [0, v as u32]).collect(),
+    });
+    let tagged = |table: &Arc<TagTable>, i: usize, geom_type| {
+        let start = i as u32 * 2;
+        let end = if values[i] == 15 { start } else { start + 2 };
+        Feature {
+            properties: Properties::Tags(table.clone(), start, end),
+            geom_type: Some(geom_type),
+            ..Default::default()
+        }
+    };
+    let mut features = Vec::new();
+    if grouped {
+        // Long runs with repeated indices exercise row reuse. The same index
+        // means something different after a dictionary change.
+        let mut other = TagTable { keys: table.keys.clone(), values: table.values.clone(), tags: table.tags.clone() };
+        other.values.rotate_left(1);
+        let other = Arc::new(other);
+        for dictionary in [&table, &other, &table] {
+            for i in 0..32 {
+                let geom = if i % 4 < 2 { "LineString" } else { "Point" };
+                features.push(tagged(dictionary, (i / 4) % values.len(), geom));
+            }
+        }
+    } else {
+        for (i, &v) in values.iter().enumerate() {
+            let props = dictionary.get(v as usize).map_or_else(|| json!({}), |n| json!({"v":n}));
+            let Value::Object(obj) = Value::from_json(&props) else { unreachable!() };
+            let geom = if v % 2 == 0 { "LineString" } else { "Point" };
+            features.push(Feature { properties: Properties::Object(obj), geom_type: Some(geom), ..Default::default() });
+            features.push(tagged(&table, i, geom));
+        }
+    }
+    let width = layer.paint("line-width");
+    let mut cached = width.number_evaluator();
+    let mut filter_scan = plan.scan();
+    let edge = stop as f64;
+    for z in [edge - 0.5, edge.next_down(), edge, edge.next_up(), edge - 0.5] {
+        let mut ctx = EvalCtx::default();
+        ctx.globals.zoom = z;
+        let mut many = vec![true; features.len() * filters.len()];
+        plan.evaluate_many(&ctx, &features, &mut many);
+        let mut scan = line.batch(z);
+        for (feature, row) in features.iter().zip(many.chunks_exact(filters.len())) {
+            ctx.feature = Some(feature);
+            let expected =
+                filters.iter().map(|f| matches!(f.evaluate_tree(&ctx), Ok(Value::Bool(true)))).collect::<Vec<_>>();
+            prop_assert_eq!(row, &expected);
+            let mut single = vec![false; filters.len()];
+            let count = plan.evaluate(&mut ctx, &mut single);
+            prop_assert_eq!(&single, &expected);
+            single.iter_mut().for_each(|v| *v = !*v);
+            prop_assert_eq!(filter_scan.evaluate(&mut ctx, &mut single), count);
+            prop_assert_eq!(&single, &expected);
+            for (range, batch) in &batches {
+                let result = batch.evaluate(z, feature.geom_type.unwrap(), &feature.properties);
+                let mut set = FilterSet::default();
+                let mut any = false;
+                for (i, slot) in range.clone().zip(batch.slots()) {
+                    if rules[i].2 {
+                        set.insert(slot);
+                        any |= expected[i];
+                    }
+                    if let Some(b) = result.get(slot) {
+                        prop_assert_eq!(b, expected[i]);
+                    }
+                }
+                if let Some(indices) = result.matching_indices() {
+                    let matches: Vec<_> =
+                        expected[range.clone()].iter().enumerate().filter_map(|(i, &b)| b.then_some(i)).collect();
+                    prop_assert_eq!(indices.collect::<Vec<_>>(), matches);
+                    prop_assert_eq!(result.may_match(&set), any);
+                } else {
+                    prop_assert!(result.may_match(&set));
+                }
+            }
+            let reference = |key: &'static str| {
+                let PropValue::Expr(e) = layer.paint(key) else { panic!("expected expression") };
+                e.evaluate_tree(&ctx).ok().and_then(|v| v.as_f64()).map(f64::to_bits)
+            };
+            let expected_width = reference("line-width");
+            let defaulted = expected_width
+                .or_else(|| width.eval(z, Some(feature), None, &doc.global_state).as_f64().map(f64::to_bits));
+            prop_assert_eq!(cached.eval(z, feature, None, &doc.global_state).map(f64::to_bits), defaulted);
+            let individual = line.eval(feature, z);
+            let grouped = scan.eval(feature);
+            prop_assert_eq!(individual.is_some(), grouped.is_some());
+            if expected_width.is_some() {
+                prop_assert!(individual.is_some());
+            }
+            for actual in [individual, grouped].into_iter().flatten() {
+                prop_assert_eq!(Some(actual.width.to_bits()), expected_width);
+                prop_assert_eq!(Some(actual.opacity.to_bits()), reference("line-opacity"));
+            }
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn dictionary_width_preserves_filter_rows(
+        rows in prop::collection::vec(prop::array::uniform8(0u8..4), 2..9),
+        offset in 0usize..8,
+    ) {
+        check_dictionary_width(&rows, offset)?;
+    }
+}
+
+fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptest::test_runner::TestCaseError> {
+    let compile = |input| Arc::new(compile_filter(&input, None).unwrap());
+    let mut filters: Vec<_> = (0..8).map(|i| compile(json!(["==", ["get", format!("k{i}")], 1]))).collect();
+    filters.push(compile(json!(["has", "absent"])));
+    for ty in ["Point", "LineString", "Polygon", "Unknown", "MultiLineString"] {
+        filters.push(compile(json!(["==", ["geometry-type"], ty])));
+    }
+    let plan = FilterPlan::compile(&filters, 0.);
+    let mut features = Vec::new();
+    // Nine queried fields plus geometry use 56 or 65 bits. Keep property
+    // values identical across both runs while changing their dictionary IDs.
+    for size in [63, 127] {
+        let mut table = TagTable {
+            keys: (0..8).map(|i| format!("k{}", (i + offset) % 8).into()).collect(),
+            values: vec![Value::Null; size],
+            tags: Vec::new(),
+        };
+        table.keys.push("unused".into());
+        table.values[0] = Value::Number(0.);
+        table.values[size - 1] = Value::Number(1.);
+        let mut ranges = Vec::new();
+        for row in rows {
+            let start = table.tags.len() as u32;
+            // The dictionary includes an unqueried field and lacks "absent".
+            table.tags.extend([8, (size - 1) as u32]);
+            for (key, &v) in row.iter().enumerate() {
+                let index = match v {
+                    0 => continue,
+                    1 => 0,
+                    2 => size - 1,
+                    _ => 1,
+                };
+                table.tags.extend([key as u32, index as u32]);
+            }
+            ranges.push((start, table.tags.len() as u32));
+        }
+        let table = Arc::new(table);
+        for i in 0..48 {
+            let (start, end) = ranges[(i / 4) % ranges.len()];
+            let geom_type = match i {
+                32..=33 => Some("Unknown"),
+                34..=35 => Some("MultiLineString"),
+                _ => [None, Some("Point"), Some("LineString"), Some("Polygon")][(i / 2) % 4],
+            };
+            features.push(Feature {
+                properties: Properties::Tags(table.clone(), start, end),
+                geom_type,
+                ..Default::default()
+            });
+        }
+    }
+    let mut ctx = EvalCtx::default();
+    ctx.globals.zoom = 0.;
+    let mut output = vec![true; features.len() * filters.len()];
+    plan.evaluate_many(&ctx, &features, &mut output);
+    for (i, (f, row)) in features.iter().zip(output.chunks_exact(filters.len())).enumerate() {
+        ctx.feature = Some(f);
+        for (j, filter) in filters.iter().enumerate() {
+            let expected = matches!(filter.evaluate_tree(&ctx), Ok(Value::Bool(true)));
+            prop_assert_eq!(row[j], expected, "row {}, filter {}", i, j);
+        }
+    }
+    let (packed, wide) = output.split_at(output.len() / 2);
+    prop_assert_eq!(packed, wide);
+    Ok(())
+}

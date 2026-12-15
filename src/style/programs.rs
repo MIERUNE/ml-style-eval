@@ -1,0 +1,287 @@
+use super::{Builtin, Declared, LayerType, PropertyMap, compiler::Report};
+use crate::{Expression, Object, ParseError, PropValue, Spec, Value, hash::HashMap};
+use serde_json::Value as J;
+use std::sync::Arc;
+
+// JSON equality ignores object order and the sign of zero. Both can be observed
+// in literal values, so sharing a compiled program needs a stricter check.
+#[derive(Clone, Copy)]
+pub(super) struct Syntax<'a>(pub(super) &'a J);
+
+impl PartialEq for Syntax<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (J::Number(a), J::Number(b)) if a.is_f64() && b.is_f64() => {
+                a.as_f64().unwrap().to_bits() == b.as_f64().unwrap().to_bits()
+            }
+            (J::Array(a), J::Array(b)) => a.iter().map(Syntax).eq(b.iter().map(Syntax)),
+            (J::Object(a), J::Object(b)) => {
+                a.iter().map(|(k, v)| (k, Syntax(v))).eq(b.iter().map(|(k, v)| (k, Syntax(v))))
+            }
+            (a, b) => a == b,
+        }
+    }
+}
+impl Eq for Syntax<'_> {}
+impl std::hash::Hash for Syntax<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        crate::hash::hash_json(self.0, state);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Declaration<'a> {
+    Filter,
+    Builtin(u8),
+    Custom(Syntax<'a>),
+}
+
+pub(super) type SharedDefaults = Arc<[Option<PropValue>]>;
+
+// Local to one compilation, so global state is fixed. The keys borrow the
+// input. The expressions and default values can outlive the lookup tables.
+pub(super) struct Programs<'a> {
+    pub(super) reuse: Option<super::incremental::Reuse<'a>>,
+    expressions: HashMap<(Declaration<'a>, Syntax<'a>), Arc<Expression>>,
+    defaults: [Option<PropValue>; crate::keys::SPECS.len()],
+    // The defaults of each layer type by slot, keyed by kind (layout or paint) and type.
+    // The property maps of the layers share them.
+    tables: Vec<((&'static str, usize), SharedDefaults)>,
+}
+
+impl Default for Programs<'_> {
+    fn default() -> Self {
+        Self {
+            reuse: None,
+            expressions: HashMap::default(),
+            defaults: [const { None }; crate::keys::SPECS.len()],
+            tables: Vec::new(),
+        }
+    }
+}
+
+impl<'a> Programs<'a> {
+    pub(super) fn get(
+        &mut self,
+        declaration: Declaration<'a>,
+        input: &'a J,
+        build: impl FnOnce() -> Result<Expression, Vec<ParseError>>,
+    ) -> Result<Arc<Expression>, Vec<ParseError>> {
+        use std::collections::hash_map::Entry;
+        Ok(match self.expressions.entry((declaration, Syntax(input))) {
+            Entry::Occupied(e) => e.get().clone(),
+            Entry::Vacant(e) => {
+                let program = match &mut self.reuse {
+                    Some(cache) => cache.resolve(declaration, input, build)?,
+                    None => Arc::new(build()?),
+                };
+                e.insert(program).clone()
+            }
+        })
+    }
+
+    fn property_expression(
+        &mut self,
+        declaration: Declaration<'a>,
+        input: &'a J,
+        spec: &Spec<'a>,
+        state: ExpressionState<'_>,
+    ) -> Result<PropValue, Vec<ParseError>> {
+        self.get(declaration, input, || crate::compile_expression(input, spec, state.prepare(), true))
+            .map(PropValue::Expr)
+    }
+
+    fn property_default(
+        &mut self,
+        declaration: Declaration<'a>,
+        spec: &Spec<'a>,
+        state: ExpressionState<'_>,
+    ) -> PropValue {
+        if let Declaration::Builtin(id) = declaration
+            && let Some(value) = &self.defaults[id as usize]
+        {
+            return value.clone();
+        }
+        // Some defaults (such as heatmap-color) are expressions and share their program with
+        // a layer that supplies the same expression explicitly.
+        let value = spec
+            .default_json()
+            .filter(|v| crate::is_expression(v))
+            .and_then(|v| self.property_expression(declaration, v, spec, state).ok())
+            .unwrap_or_else(|| PropValue::Constant(crate::spec_default(spec)));
+        // Array and object values compare by identity. Keep a fresh value for each layer.
+        if let Declaration::Builtin(id) = declaration
+            && !matches!(value, PropValue::Constant(Value::Array(_) | Value::Object(_)))
+        {
+            self.defaults[id as usize] = Some(value.clone());
+        }
+        value
+    }
+}
+
+/// Convert literal property values to the runtime type required by their declaration.
+pub(super) fn compile_non_expression(value: &J, spec: &Spec<'_>) -> Option<PropValue> {
+    if crate::convert::is_function(value) {
+        return crate::function::LegacyFunction::compile(value, spec).map(|f| PropValue::Function(Arc::new(f)));
+    }
+    let v = match (spec.ty, value) {
+        ("color", J::String(s)) => Value::Color(crate::color::Color::parse(s)?),
+        ("padding" | "numberArray" | "colorArray" | "variableAnchorOffsetCollection", _) => {
+            // Count the implicit literal wrapper without building a temporary expression.
+            crate::check_depth(value, 1).ok()?;
+            crate::expression::convert_property_array(spec.ty, &Value::from_json(value))?
+        }
+        ("formatted", J::String(s)) => Value::Formatted(Arc::new(crate::value::Formatted::from_string(s.to_string()))),
+        _ => Value::from_json(value),
+    };
+    Some(PropValue::Constant(v))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ExpressionState<'a> {
+    Shared(&'a Arc<Object>),
+    Separate(&'a J),
+}
+
+impl ExpressionState<'_> {
+    pub(super) fn prepare(self) -> Option<Arc<Object>> {
+        match self {
+            Self::Shared(state) => Some(state.clone()),
+            Self::Separate(state) => crate::state_from_json(Some(state)),
+        }
+    }
+}
+
+pub(super) fn builtin_spec<K: Builtin>(index: usize, name: &str) -> Option<&'static Spec<'static>> {
+    let key = K::from_name(name)?;
+    (key.types() >> index & 1 != 0).then(|| &crate::keys::SPECS[K::IDS[index][key.slot()] as usize])
+}
+
+pub(super) fn compile_properties<'a, K: Builtin>(
+    spec: Option<&'a J>,
+    state: ExpressionState<'_>,
+    given: &'a J,
+    ty: &LayerType,
+    programs: &mut Programs<'a>,
+    report: Report<'_>,
+) -> PropertyMap<K> {
+    let kind = K::KIND;
+    let written = given.as_object().into_iter().flatten();
+    let unknown = |report: Report<'_>, name: &str| {
+        report(format!("{kind}[{name:?}]"), format!("Unknown {kind} property {name:?} for {:?}.", ty.name()));
+    };
+    if let Some(spec) = spec {
+        let mut map = PropertyMap::new(ty.index(), Arc::new([]));
+        let Some(props) = spec.get(format!("{kind}_{}", ty.name())).and_then(J::as_object) else { return map };
+        for (name, value) in written {
+            let Some(pspec) = props.get(name) else {
+                unknown(report, name);
+                continue;
+            };
+            let declaration = Declaration::Custom(Syntax(pspec));
+            let (value, how, fallback) =
+                compile_entry(Some(value), &Spec::from_json(pspec), state, programs, declaration);
+            report_fallback(report, kind, name, fallback);
+            map.insert(name, value, how);
+        }
+        for (name, pspec) in props.iter().filter(|(name, _)| given.get(name).is_none()) {
+            let declaration = Declaration::Custom(Syntax(pspec));
+            let (value, how, _) = compile_entry(None, &Spec::from_json(pspec), state, programs, declaration);
+            map.insert(name, value, how);
+        }
+        return map;
+    }
+    let Some(index) = ty.index() else { return PropertyMap::new(None, Arc::new([])) };
+    let defaults = match programs.tables.iter().find(|e| e.0 == (kind, index)) {
+        Some(e) => e.1.clone(),
+        None => {
+            let defaults: Arc<[_]> = (0..K::slots(index).len())
+                .map(|slot| builtin_entry::<K>(index, slot, None, state, programs).map(|e| e.0))
+                .collect();
+            programs.tables.push(((kind, index), defaults.clone()));
+            defaults
+        }
+    };
+    let mut map = PropertyMap::new(Some(index), defaults.clone());
+    if let Some(props) = given.as_object() {
+        map.reserve(props.len());
+    }
+    for (name, value) in written {
+        let Some(key) = K::from_name(name).filter(|k| map.has_slot(*k)) else {
+            unknown(report, name);
+            continue;
+        };
+        let (value, how, fallback) = builtin_entry::<K>(index, key.slot(), Some(value), state, programs).unwrap();
+        report_fallback(report, kind, name, fallback);
+        map.write(key.slot(), value, how);
+    }
+    // Array and object values compare by identity, so each layer has its own defaults of
+    // these types.
+    for (slot, default) in defaults.iter().enumerate() {
+        if map.uses_shared_default(slot)
+            && matches!(default, Some(PropValue::Constant(Value::Array(_) | Value::Object(_))))
+        {
+            let (value, how, _) = builtin_entry::<K>(index, slot, None, state, programs).unwrap();
+            map.write(slot, value, how);
+        }
+    }
+    map
+}
+
+fn report_fallback(report: Report<'_>, kind: &str, name: &str, fallback: Option<Fallback>) {
+    match fallback {
+        Some(Fallback::Expression(errors)) => {
+            for error in errors {
+                report(format!("{kind}[{name:?}]{}", error.key), error.message);
+            }
+        }
+        Some(Fallback::Value) => {
+            report(format!("{kind}[{name:?}]"), format!("Could not compile {kind} property {name:?}."))
+        }
+        None => {}
+    }
+}
+
+fn builtin_entry<'a, K: Builtin>(
+    index: usize,
+    slot: usize,
+    given: Option<&'a J>,
+    state: ExpressionState<'_>,
+    programs: &mut Programs<'a>,
+) -> Option<(PropValue, Option<Declared>, Option<Fallback>)> {
+    K::slots(index)[slot]?;
+    let id = K::IDS[index][slot];
+    let pspec = &crate::keys::SPECS[id as usize];
+    Some(compile_entry(given, pspec, state, programs, Declaration::Builtin(id)))
+}
+
+/// Why a property the layer writes compiles to its default.
+enum Fallback {
+    /// The expression does not compile.
+    Expression(Vec<ParseError>),
+    /// The value does not convert to the property type.
+    Value,
+}
+
+fn compile_entry<'a>(
+    given: Option<&'a J>,
+    pspec: &Spec<'a>,
+    state: ExpressionState<'_>,
+    programs: &mut Programs<'a>,
+    declaration: Declaration<'a>,
+) -> (PropValue, Option<Declared>, Option<Fallback>) {
+    // Omission and null use the same default but remain distinguishable to callers.
+    let (how, fallback) = match given {
+        None => (None, None),
+        Some(J::Null) => (Some(Declared::Null), None),
+        Some(v) if crate::is_expression(v) => match programs.property_expression(declaration, v, pspec, state) {
+            Ok(value) => return (value, Some(Declared::Expression), None),
+            Err(errors) => (Some(Declared::Expression), Some(Fallback::Expression(errors))),
+        },
+        Some(v) => match compile_non_expression(v, pspec) {
+            Some(value) => return (value, Some(Declared::Value), None),
+            None => (Some(Declared::Value), Some(Fallback::Value)),
+        },
+    };
+    (programs.property_default(declaration, pspec, state), how, fallback)
+}

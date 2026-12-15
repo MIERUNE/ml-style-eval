@@ -1,0 +1,223 @@
+//! Values used by the evaluator. Text coercion and JSON serialization have
+//! distinct representations for colors, formatted labels and typed arrays.
+
+mod json;
+mod number;
+mod text;
+pub(crate) use json::json_truthy;
+pub use json::{quoted as json_string, stringify as js_stringify};
+pub use number::{js_number_to_string, js_round, js_string_to_number};
+
+use super::color::Color;
+use super::types::Type;
+use crate::hash::IndexMap;
+use std::sync::Arc;
+
+/// Insertion order is observable when expressions convert an object to text.
+pub type Object = IndexMap<Arc<str>, Value>;
+
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(Arc<str>),
+    Color(Color),
+    Collator(Arc<super::intl::Collator>),
+    Formatted(Arc<Formatted>),
+    Padding([f64; 4]),
+    NumberArray(Arc<Vec<f64>>),
+    ColorArray(Arc<Vec<Color>>),
+    /// Pairs of anchor names and corresponding horizontal and vertical offsets.
+    VariableAnchorOffsetCollection(Arc<Vec<Value>>),
+    ResolvedImage(Arc<ResolvedImage>),
+    ProjectionDefinition(Arc<ProjectionDefinition>),
+    Array(Arc<Vec<Value>>),
+    Object(Arc<Object>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedImage {
+    pub name: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectionDefinition {
+    pub from: String,
+    pub to: String,
+    pub transition: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FormattedSection {
+    pub text: String,
+    pub image: Option<Arc<ResolvedImage>>,
+    pub scale: Option<f64>,
+    pub font_stack: Option<String>,
+    pub text_color: Option<Color>,
+    pub vertical_align: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Formatted {
+    pub sections: Vec<FormattedSection>,
+}
+
+impl Formatted {
+    pub fn from_string(text: String) -> Self {
+        Self { sections: vec![FormattedSection { text, ..Default::default() }] }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sections
+            .iter()
+            .all(|section| section.text.is_empty() && section.image.as_ref().is_none_or(|image| image.name.is_empty()))
+    }
+}
+
+impl Value {
+    pub(crate) fn image(name: String, available: bool) -> Self {
+        if name.is_empty() {
+            return Self::Null;
+        }
+        Self::ResolvedImage(Arc::new(ResolvedImage { name, available }))
+    }
+
+    pub fn str(s: &str) -> Value {
+        Value::String(Arc::from(s))
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        if let Value::Number(n) = self { Some(*n) } else { None }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        if let Value::String(s) = self { Some(s) } else { None }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Value::Null)
+    }
+
+    /// Array types include the length. Mixed and empty arrays have item type `value`.
+    pub fn type_of(&self) -> Type {
+        match self {
+            Value::Null => Type::Null,
+            Value::Bool(_) => Type::Boolean,
+            Value::Number(_) => Type::Number,
+            Value::String(_) => Type::String,
+            Value::Color(_) => Type::Color,
+            Value::Collator(_) => Type::Collator,
+            Value::Formatted(_) => Type::Formatted,
+            Value::Padding(_) => Type::Padding,
+            Value::NumberArray(_) => Type::NumberArray,
+            Value::ColorArray(_) => Type::ColorArray,
+            Value::VariableAnchorOffsetCollection(_) => Type::VariableAnchorOffsetCollection,
+            Value::ResolvedImage(_) => Type::ResolvedImage,
+            Value::ProjectionDefinition(_) => Type::ProjectionDefinition,
+            Value::Object(_) => Type::Object,
+            Value::Array(items) => {
+                let mut types = items.iter().map(Value::type_of);
+                let item = match types.next() {
+                    Some(first) if types.all(|other| first.identical(&other)) => first,
+                    _ => Type::Value,
+                };
+                Type::array(item, Some(items.len()))
+            }
+        }
+    }
+
+    /// Text produced by the style `to-string` operator. A formatted label
+    /// contributes its text sections, while a resolved image contributes its name.
+    pub fn to_js_string(&self) -> String {
+        match self {
+            Value::Null => String::new(),
+            Value::String(s) => s.to_string(),
+            Value::Number(n) => js_number_to_string(*n),
+            Value::Bool(b) => b.to_string(),
+            Value::Color(c) => c.to_css_string(),
+            Value::Formatted(f) => f.sections.iter().map(|s| s.text.as_str()).collect(),
+            Value::ResolvedImage(i) => i.name.clone(),
+            _ => {
+                let mut out = String::new();
+                self.append_text(&mut out);
+                out
+            }
+        }
+    }
+
+    /// Append labels directly when concatenating or resolving tokens.
+    pub(crate) fn append_text(&self, out: &mut String) {
+        self.try_append_text(out, usize::MAX).expect("unbounded string");
+    }
+
+    pub(crate) fn join_text(values: &[Self], separator: &str) -> String {
+        Self::try_join_text(values, separator, usize::MAX).expect("unbounded string")
+    }
+
+    pub(crate) fn try_join_text(values: &[Self], separator: &str, limit: usize) -> Option<String> {
+        let mut text = String::new();
+        if let Some((first, rest)) = values.split_first() {
+            first.try_append_text(&mut text, limit)?;
+            for value in rest {
+                if separator.len() > limit - text.len() {
+                    return None;
+                }
+                text.push_str(separator);
+                value.try_append_text(&mut text, limit)?;
+            }
+        }
+        Some(text)
+    }
+
+    /// Empty arrays and objects are truthy. Zero, NaN and empty strings are false.
+    pub fn truthy(&self) -> bool {
+        match self {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Compare primitive values and the identity of arrays and objects.
+    /// Specialized style values such as colors have no strict equality here.
+    pub fn strict_eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Number(a), Value::Number(b)) => a == b,
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
+            (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Numeric coercion for `to-number`. NaN lets the caller try the next argument.
+    pub fn to_js_number(&self) -> f64 {
+        match self {
+            Value::Null => 0.0,
+            Value::Bool(b) => f64::from(*b),
+            Value::Number(n) => *n,
+            Value::String(s) => js_string_to_number(s),
+            Value::Array(items) => match items.as_slice() {
+                [] | [Value::Null] => 0.0,
+                [Value::Number(n)] => {
+                    if *n == 0.0 {
+                        0.0
+                    } else {
+                        *n
+                    }
+                }
+                [Value::String(s)] => js_string_to_number(s),
+                [only] => js_string_to_number(&only.to_js_string()),
+                _ => f64::NAN,
+            },
+            _ => f64::NAN,
+        }
+    }
+}

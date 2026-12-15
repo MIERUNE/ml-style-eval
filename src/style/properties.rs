@@ -1,0 +1,199 @@
+use super::programs::SharedDefaults;
+use crate::PropValue;
+use std::{marker::PhantomData, ops::Index};
+
+/// The form of a property's declaration before it was compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declared {
+    /// An explicit null in the source JSON. Evaluation uses the property's default.
+    Null,
+    /// An explicit literal or a legacy stop function.
+    Value,
+    /// A declaration written as an expression array.
+    Expression,
+}
+
+/// Metadata for a generated layout or paint key.
+pub trait Key: Copy + Eq + std::fmt::Debug + 'static {
+    /// The exact spelling of this key in a style document.
+    fn name(self) -> &'static str;
+    /// Resolve the source JSON spelling to a generated key.
+    fn from_name(name: &str) -> Option<Self>;
+    /// Storage slot shared by layers that support this key.
+    #[doc(hidden)]
+    fn slot(self) -> usize;
+    /// Bit set of the layer kinds declaring this property.
+    #[doc(hidden)]
+    fn types(self) -> u16;
+    /// Map storage slots to the valid keys for one layer kind.
+    #[doc(hidden)]
+    fn slots(ty: usize) -> &'static [Option<Self>];
+}
+
+/// Look up a property by a typed key or by its JSON name.
+pub trait PropertyName<'a, K> {
+    /// Resolve this argument to a built-in key or a custom property name.
+    fn resolve(self) -> Result<K, &'a str>;
+}
+
+impl<'a, K: Key> PropertyName<'a, K> for K {
+    fn resolve(self) -> Result<K, &'a str> {
+        Ok(self)
+    }
+}
+
+impl<'a, K> PropertyName<'a, K> for &'a str {
+    fn resolve(self) -> Result<K, &'a str> {
+        Err(self)
+    }
+}
+
+impl<'a, K> PropertyName<'a, K> for &'a String {
+    fn resolve(self) -> Result<K, &'a str> {
+        Err(self.as_str())
+    }
+}
+
+/// Compiled layout or paint values alongside their declaration forms.
+/// Missing values use per-layer defaults. String lookup also reaches properties
+/// provided by a custom reference passed to [`super::StyleCompiler::with_spec`].
+#[derive(Debug)]
+pub struct PropertyMap<K: Key> {
+    /// Built-in layer kind used to interpret the slot indices.
+    ty: Option<usize>,
+    /// By slot ([`Key::slot`]): the position in `written` of the value, or [`DEFAULT`].
+    index: Box<[u8]>,
+    /// The values the layer has of its own, with how it writes them.
+    written: Vec<(PropValue, Option<Declared>)>,
+    /// By slot: the defaults, shared by the layers of the type in one compilation.
+    defaults: SharedDefaults,
+    /// Custom reference properties without a generated slot.
+    extra: Vec<(String, PropValue, Option<Declared>)>,
+    key: PhantomData<K>,
+}
+
+/// An [`PropertyMap::index`] entry for a slot that takes the shared default.
+const DEFAULT: u8 = u8::MAX;
+
+impl<K: Key> PropertyMap<K> {
+    pub(super) fn reserve(&mut self, count: usize) {
+        self.written.reserve_exact(count.min(self.defaults.len()));
+    }
+
+    pub(super) fn uses_shared_default(&self, slot: usize) -> bool {
+        self.index.is_empty() || self.index[slot] == DEFAULT
+    }
+
+    pub(super) fn new(ty: Option<usize>, defaults: SharedDefaults) -> Self {
+        let slots = ty.map_or(0, |ty| K::slots(ty).len());
+        assert!(slots < usize::from(DEFAULT));
+        // A default-only map needs no per-layer slot table.
+        let index = Box::default();
+        PropertyMap { ty, index, written: Vec::new(), defaults, extra: Vec::new(), key: PhantomData }
+    }
+
+    pub(super) fn insert(&mut self, name: &str, value: PropValue, how: Option<Declared>) {
+        match K::from_name(name).filter(|k| self.has_slot(*k)) {
+            Some(k) => self.write(k.slot(), value, how),
+            None => self.extra.push((name.to_string(), value, how)),
+        }
+    }
+
+    pub(super) fn write(&mut self, slot: usize, value: PropValue, how: Option<Declared>) {
+        if self.index.is_empty() {
+            self.index = vec![DEFAULT; K::slots(self.ty.expect("typed slot")).len()].into_boxed_slice();
+        }
+        match self.index[slot] {
+            DEFAULT => {
+                self.index[slot] = self.written.len() as u8;
+                self.written.push((value, how));
+            }
+            i => self.written[usize::from(i)] = (value, how),
+        }
+    }
+
+    fn slot(&self, slot: usize) -> Option<(&PropValue, Option<Declared>)> {
+        match self.index.get(slot).copied().unwrap_or(DEFAULT) {
+            DEFAULT => self.defaults.get(slot)?.as_ref().map(|v| (v, None)),
+            i => self.written.get(usize::from(i)).map(|(v, how)| (v, *how)),
+        }
+    }
+
+    pub(super) fn has_slot(&self, key: K) -> bool {
+        self.ty.is_some_and(|ty| key.types() >> ty & 1 != 0)
+    }
+
+    fn entry<'n>(&self, name: impl PropertyName<'n, K>) -> Option<(&PropValue, Option<Declared>)> {
+        match name.resolve() {
+            Ok(key) => self.by_key(key),
+            Err(name) => self.by_name(name),
+        }
+    }
+
+    fn by_key(&self, key: K) -> Option<(&PropValue, Option<Declared>)> {
+        if !self.has_slot(key) {
+            return None;
+        }
+        self.slot(key.slot())
+    }
+
+    fn by_name(&self, name: &str) -> Option<(&PropValue, Option<Declared>)> {
+        match K::from_name(name).filter(|k| self.has_slot(*k)) {
+            Some(key) => self.by_key(key),
+            None => self.extra.iter().find(|e| e.0 == name).map(|e| (&e.1, e.2)),
+        }
+    }
+
+    pub fn get<'n>(&self, name: impl PropertyName<'n, K>) -> Option<&PropValue> {
+        self.entry(name).map(|e| e.0)
+    }
+
+    /// Report the declaration form, if the document supplied a value.
+    pub fn declared<'n>(&self, name: impl PropertyName<'n, K>) -> Option<Declared> {
+        self.entry(name).and_then(|e| e.1)
+    }
+
+    /// Check for an explicit non-null declaration, including an explicit default.
+    pub fn is_set<'n>(&self, name: impl PropertyName<'n, K>) -> bool {
+        matches!(self.declared(name), Some(Declared::Value | Declared::Expression))
+    }
+
+    /// Iterate over compiled property values in storage order.
+    pub fn values(&self) -> impl Iterator<Item = &PropValue> {
+        (0..self.index.len().max(self.defaults.len()))
+            .filter_map(|i| self.slot(i))
+            .map(|e| e.0)
+            .chain(self.extra.iter().map(|e| &e.1))
+    }
+
+    /// Iterate over properties explicitly present in the layer.
+    pub fn declarations(&self) -> impl Iterator<Item = (&str, Declared)> {
+        let keys = self.ty.map_or(&[][..], K::slots);
+        let typed = keys.iter().enumerate().filter_map(|(i, k)| Some((k.as_ref()?.name(), self.slot(i)?.1?)));
+        typed.chain(self.extra.iter().filter_map(|e| Some((e.0.as_str(), e.2?))))
+    }
+
+    /// Check whether this label or icon property uses feature substitution for braces.
+    /// Expression syntax and feature-dependent functions provide their own values.
+    pub fn resolves_tokens<'n>(&self, name: impl PropertyName<'n, K>) -> bool {
+        let (value, how) = self.entry(name).expect("a property of the layer type");
+        how != Some(Declared::Expression) && value.is_feature_constant()
+    }
+}
+
+impl<'n, K: Key, N: PropertyName<'n, K>> Index<N> for PropertyMap<K> {
+    type Output = PropValue;
+
+    fn index(&self, name: N) -> &PropValue {
+        match name.resolve() {
+            Ok(key) => self.by_key(key).unwrap_or_else(|| missing(key.name())).0,
+            Err(name) => self.by_name(name).unwrap_or_else(|| missing(name)).0,
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn missing(name: &str) -> ! {
+    panic!("no property {name:?} in the layer type")
+}

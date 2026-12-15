@@ -1,0 +1,426 @@
+//! Necessary conditions for a filter to return true. Unknown subtrees impose no
+//! conditions, including under negation. Never complement an approximation.
+
+mod property;
+use crate::{
+    Expr, Expression, Node, Object, Type, Value,
+    expression::{Cases, CmpOp},
+    style::Layer,
+};
+use property::Bounds;
+use std::{collections::BTreeMap, ops::Range};
+
+// Bound the cost of long disjunctions and large literal lists. Widen only
+// the affected dimension when its representation grows too large.
+const MAX_VALUES: usize = 256;
+const MAX_RANGES: usize = 64;
+const MAX_VISITS: usize = 4096;
+
+/// Conservative, independent projections of successful filter evaluations.
+/// An empty zoom list proves that the filter cannot match. A nonempty list
+/// does not guarantee a match. Correlations between keys and zooms can be lost.
+#[derive(Clone, Debug)]
+pub struct FilterConstraints {
+    zooms: Vec<Range<f64>>,
+    values: BTreeMap<String, Vec<Value>>,
+    bounds: BTreeMap<String, Bounds>,
+}
+
+impl FilterConstraints {
+    /// Sorted, disjoint, half-open ranges of finite filter zooms.
+    /// Inclusive upper bounds use the next representable float.
+    pub fn zoom_ranges(&self) -> &[Range<f64>] {
+        &self.zooms
+    }
+
+    /// True only if no feature can match anywhere in the requested interval.
+    pub fn is_impossible(&self) -> bool {
+        self.zooms.is_empty()
+    }
+
+    /// Possible values of a feature property on a match, or `None` if unbounded
+    /// or unknown. Null includes a missing key. Compare with [`Value::strict_eq`].
+    pub fn property_values(&self, key: &str) -> Option<&[Value]> {
+        self.values.get(key).map(Vec::as_slice)
+    }
+
+    /// Finite sets of allowed property values. Absent keys may be unrestricted.
+    pub fn finite_properties(&self) -> impl Iterator<Item = (&str, &[Value])> {
+        self.values.iter().map(|(key, values)| (key.as_str(), values.as_slice()))
+    }
+
+    fn unrestricted(zooms: &Range<f64>) -> Self {
+        Self {
+            zooms: (zooms.start < zooms.end).then(|| zooms.clone()).into_iter().collect(),
+            values: BTreeMap::new(),
+            bounds: BTreeMap::new(),
+        }
+    }
+
+    fn restrict(mut self, key: &str, values: &[Value]) -> Self {
+        if values.len() > MAX_VALUES {
+            return self;
+        }
+        let mut allowed = Vec::new();
+        for value in values {
+            if !matches!(value, Value::Null | Value::String(_) | Value::Bool(_) | Value::Number(_)) {
+                return self;
+            }
+            if !allowed.iter().any(|v: &Value| v.strict_eq(value)) {
+                allowed.push(value.clone());
+            }
+        }
+        if allowed.is_empty() {
+            self.zooms.clear();
+        } else {
+            self.values.insert(key.to_owned(), allowed);
+        }
+        self
+    }
+
+    fn intersect(&mut self, other: Self) {
+        let mut overlap = Vec::new();
+        let mut right = other.zooms.iter().peekable();
+        for a in &self.zooms {
+            while let Some(b) = right.peek() {
+                if b.start >= a.end {
+                    break;
+                }
+                if b.end > a.start {
+                    overlap.push(a.start.max(b.start)..a.end.min(b.end));
+                }
+                if b.end > a.end {
+                    break;
+                }
+                right.next();
+            }
+        }
+        if overlap.len() <= MAX_RANGES {
+            self.zooms = overlap;
+        }
+        if self.is_impossible() {
+            return;
+        }
+        for (key, mut allowed) in other.values {
+            if let Some(bounds) = self.bounds.get(&key) {
+                bounds.narrow(&mut allowed);
+                if allowed.is_empty() {
+                    self.zooms.clear();
+                    return;
+                }
+            }
+            if let Some(existing) = self.values.get_mut(&key) {
+                existing.retain(|a| allowed.iter().any(|b| a.strict_eq(b)));
+                if existing.is_empty() {
+                    self.zooms.clear();
+                    return;
+                }
+            } else {
+                self.values.insert(key, allowed);
+            }
+        }
+        for (key, bounds) in other.bounds {
+            if let Some(values) = self.values.get_mut(&key) {
+                bounds.narrow(values);
+                if values.is_empty() {
+                    self.zooms.clear();
+                    return;
+                }
+            }
+            if !self.bounds.entry(key).or_default().intersect(bounds) {
+                self.zooms.clear();
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn union(&mut self, other: Self, domain: &Range<f64>) {
+        if other.is_impossible() {
+            return;
+        }
+        if self.is_impossible() {
+            *self = other;
+            return;
+        }
+        self.zooms.extend(other.zooms);
+        self.zooms.sort_unstable_by(|a, b| a.start.total_cmp(&b.start));
+        self.zooms.dedup_by(|b, a| {
+            if b.start > a.end {
+                return false;
+            }
+            a.end = a.end.max(b.end);
+            true
+        });
+        if self.zooms.len() > MAX_RANGES {
+            self.zooms.clear();
+            self.zooms.push(domain.clone());
+        }
+        self.bounds.retain(|key, bounds| {
+            let Some(more) = other.bounds.get(key) else { return false };
+            bounds.union(more);
+            true
+        });
+        self.values.retain(|key, allowed| {
+            let Some(more) = other.values.get(key) else { return false };
+            for v in more {
+                if !allowed.iter().any(|a| a.strict_eq(v)) {
+                    if allowed.len() == MAX_VALUES {
+                        return false;
+                    }
+                    allowed.push(v.clone());
+                }
+            }
+            true
+        });
+    }
+}
+
+impl Expression {
+    /// Infer necessary conditions for this filter to return true over a half-open
+    /// range of finite evaluation zooms. Non-boolean expressions and truthy
+    /// error defaults are treated as unrestricted.
+    ///
+    /// ```
+    /// use ml_style_eval::compile_filter;
+    /// use serde_json::json;
+    /// let f = compile_filter(&json!(["all", [">=", ["zoom"], 12], ["==", ["get","class"], "road"]]), None).unwrap();
+    /// assert!(f.filter_constraints(0.0..12.0).is_impossible());
+    /// let c = f.filter_constraints(10.0..16.0);
+    /// assert_eq!(c.zoom_ranges().first(), Some(&(12.0..16.0)));
+    /// assert_eq!(c.property_values("class").unwrap()[0].as_str(), Some("road"));
+    /// ```
+    pub fn filter_constraints(&self, zooms: Range<f64>) -> FilterConstraints {
+        if self.expr.ty != Type::Boolean || self.default.truthy() {
+            return FilterConstraints::unrestricted(&zooms);
+        }
+        let mut ctx = Analyzer { state: self.global_state.as_deref(), remaining: MAX_VISITS };
+        analyze(&self.expr, &zooms, false, &mut ctx)
+    }
+}
+
+impl Layer {
+    /// Include the layer's minzoom and maxzoom when the display and filter zoom
+    /// are the same. For different zooms, check the display range separately and
+    /// call [`Expression::filter_constraints`] on the filter with its own range.
+    /// Visibility and uncompiled inputs never provide extra restrictions.
+    pub fn filter_constraints(&self, zooms: Range<f64>) -> FilterConstraints {
+        let domain = self.minzoom.max(zooms.start)..self.maxzoom.min(zooms.end);
+        if !self.has_uncompiled_inputs
+            && let Some(f) = &self.filter
+        {
+            f.filter_constraints(domain)
+        } else {
+            FilterConstraints::unrestricted(&domain)
+        }
+    }
+}
+
+// A single assertion passes its input through or fails the filter. Coercions
+// and multi-argument assertions can change the value, so keep them opaque.
+fn operand(mut e: &Expr) -> &Expr {
+    for _ in 0..64 {
+        match &e.node {
+            Node::Let { result, .. } => e = result,
+            Node::Var { bound, .. } => e = bound,
+            Node::Assertion { args, .. } if args.len() == 1 => e = &args[0],
+            _ => break,
+        }
+    }
+    e
+}
+
+fn get_key(e: &Expr) -> Option<&str> {
+    let Node::Compound { name, args, .. } = &operand(e).node else {
+        return None;
+    };
+    let [key] = args.as_ref() else {
+        return None;
+    };
+    let Node::Literal(Value::String(key)) = &key.node else {
+        return None;
+    };
+    (*name == "get").then_some(key)
+}
+
+struct Analyzer<'a> {
+    state: Option<&'a Object>,
+    // Bound repeated visits to shared bindings and nested case conditions.
+    remaining: usize,
+}
+
+impl Analyzer<'_> {
+    fn fixed<'a>(&'a self, e: &'a Expr) -> Option<&'a Value> {
+        match &operand(e).node {
+            Node::Literal(value) => Some(value),
+            Node::GlobalState(key) => Some(self.state?.get(key.as_str()).unwrap_or(&Value::Null)),
+            _ => None,
+        }
+    }
+}
+
+fn analyze(e: &Expr, domain: &Range<f64>, negated: bool, ctx: &mut Analyzer<'_>) -> FilterConstraints {
+    use CmpOp::*;
+    let mut result = FilterConstraints::unrestricted(domain);
+    if result.is_impossible() || ctx.remaining == 0 {
+        return result;
+    }
+    ctx.remaining -= 1;
+    let e = operand(e);
+    if let Some(Value::Bool(b)) = ctx.fixed(e) {
+        if *b == negated {
+            result.zooms.clear();
+        }
+        return result;
+    }
+    match &e.node {
+        Node::Compound { name, args, .. } => match (*name, args.as_ref()) {
+            ("!", [child]) => return analyze(child, domain, !negated, ctx),
+            ("all" | "any", _) => {
+                let union = (*name == "any") != negated;
+                if union {
+                    result.zooms.clear();
+                }
+                for child in args {
+                    let part = analyze(child, domain, negated, ctx);
+                    if union {
+                        result.union(part, domain);
+                    } else {
+                        result.intersect(part);
+                        if result.is_impossible() {
+                            break;
+                        }
+                    }
+                }
+            }
+            ("has" | "filter-has", [key]) => {
+                if let Node::Literal(Value::String(k)) = &key.node {
+                    return result.presence(k, !negated);
+                }
+            }
+            // Legacy operators read literal slots directly, without evaluating them.
+            (op, [key, values]) if op.starts_with("filter-") => {
+                if let (Node::Literal(Value::String(k)), Node::Literal(v)) = (&key.node, &values.node) {
+                    let op = match op {
+                        "filter-==" => Eq,
+                        "filter-<" => Lt,
+                        "filter-<=" => Le,
+                        "filter->" => Gt,
+                        "filter->=" => Ge,
+                        "filter-in-small" | "filter-in-large" => {
+                            if let Value::Array(items) = v {
+                                return result.membership(k, items, negated);
+                            }
+                            return result;
+                        }
+                        _ => return result,
+                    };
+                    return result.compare(k, op, v, negated);
+                }
+            }
+            _ => {}
+        },
+        Node::In { needle, haystack, .. } => {
+            if let (Some(key), Some(Value::Array(items))) = (get_key(needle), ctx.fixed(haystack)) {
+                return result.membership(key, items, negated);
+            }
+        }
+        Node::Comparison { op, lhs, rhs, collator: None, .. } => {
+            let (input, value, op) = match (ctx.fixed(lhs), ctx.fixed(rhs)) {
+                (_, Some(v)) => (operand(lhs), v, *op),
+                (Some(v), _) => (
+                    operand(rhs),
+                    v,
+                    match op {
+                        Lt => Gt,
+                        Le => Ge,
+                        Gt => Lt,
+                        Ge => Le,
+                        _ => *op,
+                    },
+                ),
+                _ => return result,
+            };
+            if let Some(key) = get_key(input) {
+                return result.compare(key, op, value, negated);
+            }
+            let op = if negated {
+                match op {
+                    Eq => Ne,
+                    Ne => Eq,
+                    Lt => Ge,
+                    Le => Gt,
+                    Gt => Le,
+                    Ge => Lt,
+                }
+            } else {
+                op
+            };
+            if let (Some("zoom"), Value::Number(n)) = (input.compound_name(), value)
+                && n.is_finite()
+            {
+                let (lo, hi) = (n.max(domain.start), n.next_up().min(domain.end));
+                result.zooms = match op {
+                    Eq => vec![lo..hi],
+                    Ne => vec![domain.start..n.min(domain.end), n.next_up().max(domain.start)..domain.end],
+                    Lt => vec![domain.start..n.min(domain.end)],
+                    Le => vec![domain.start..hi],
+                    Gt => vec![n.next_up().max(domain.start)..domain.end],
+                    Ge => vec![lo..domain.end],
+                };
+                result.zooms.retain(|z| !z.is_empty());
+            }
+        }
+        Node::Step { input, labels, outputs, .. } if operand(input).compound_name() == Some("zoom") => {
+            result.zooms.clear();
+            for (i, output) in outputs.iter().enumerate() {
+                let end = labels.get(i + 1).copied().unwrap_or(f64::INFINITY);
+                let interval = domain.start.max(labels[i])..domain.end.min(end);
+                if !interval.is_empty() {
+                    result.union(analyze(output, &interval, negated, ctx), domain);
+                }
+            }
+        }
+        Node::Case { branches, otherwise } if branches.len() <= MAX_VALUES => {
+            let mut pending = result.clone();
+            result.zooms.clear();
+            for (test, output) in branches {
+                let mut part = analyze(test, domain, false, ctx);
+                part.intersect(pending.clone());
+                part.intersect(analyze(output, domain, negated, ctx));
+                result.union(part, domain);
+                pending.intersect(analyze(test, domain, true, ctx));
+                if pending.is_impossible() {
+                    return result;
+                }
+            }
+            pending.intersect(analyze(otherwise, domain, negated, ctx));
+            result.union(pending, domain);
+        }
+        Node::Match { input, cases, outputs, otherwise, .. } if cases.len() <= MAX_VALUES => {
+            let Some(key) = get_key(input) else { return result };
+            let mut labels = vec![Vec::new(); outputs.len()];
+            match cases {
+                Cases::Numbers(nums) => {
+                    for &(n, i) in nums.iter() {
+                        labels[i as usize].push(Value::Number(n));
+                    }
+                }
+                Cases::Strings(strings) => {
+                    for (s, i) in strings {
+                        labels[*i as usize].push(Value::str(s));
+                    }
+                }
+            }
+            let all: Vec<_> = labels.iter().flatten().cloned().collect();
+            result = result.membership(key, &all, true);
+            result.intersect(analyze(otherwise, domain, negated, ctx));
+            for (values, output) in labels.into_iter().zip(outputs) {
+                let mut part = FilterConstraints::unrestricted(domain).restrict(key, &values);
+                part.intersect(analyze(output, domain, negated, ctx));
+                result.union(part, domain);
+            }
+        }
+        _ => {}
+    }
+    result
+}

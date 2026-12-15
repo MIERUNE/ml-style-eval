@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {changes, parse, report, signTest} from './bench.ts';
+
+function samples(head: number, count = 20) {
+    return Array.from({ length: 20 }, (_, i) => ({ base: 100, head: i < count ? head : 200 - head }));
+}
+
+test('the exact two-sided sign test drops ties and treats both directions equally', () => {
+    assert.equal(signTest([0, 0]), 1);
+    assert.equal(signTest([1, -1, 1, -1]), 1);
+    assert.equal(signTest([0, 1, 1, 1, 1, 1]), 2 / 32);
+    assert.equal(signTest([-1, -1, -1, -1, 1]), 12 / 32);
+});
+
+test('only significant slowdowns and speedups at or above the threshold are reported', () => {
+    const results = new Map([
+        ['default/faster', samples(95)],
+        ['default/slower', samples(120, 19)],
+        ['small', samples(104)],
+        ['noisy', samples(150, 11)],
+        ['spike', [...samples(100).slice(1), { base: 100, head: 10000 }]],
+    ]);
+    const {markdown, changed} = report(results, 'abc', 'def');
+    assert.equal(changed, true);
+    assert.match(markdown, /abc → def/);
+    assert.match(markdown, /default\/slower.*\+20\.0% slower/);
+    assert.match(markdown, /default\/faster.*-5\.0% faster/);
+    assert.doesNotMatch(markdown, /small|noisy|spike/);
+});
+
+test('Holm correction includes all metrics across suites before filtering small effects', () => {
+    const results = new Map([['default/possible', samples(110, 18)]]);
+    assert.equal(changes(results).length, 1);
+    for (let i = 0; i < 175; i++) results.set(`default/${i}`, samples(101, 10));
+    assert.deepEqual(changes(results), []);
+    results.set('default/consistent', samples(110, 19));
+    assert.deepEqual(changes(results).map(r => r.name), ['default/consistent']);
+});
+
+test('time change is the median of paired percentages', () => {
+    const pairs = [
+        ...Array(10).fill({ base: 100, head: 110 }),
+        ...Array(10).fill({ base: 1000, head: 1500 }),
+    ];
+    const [row] = changes(new Map([['test', pairs]]));
+    assert.deepEqual([row.base, row.head, row.delta], [550, 805, 30]);
+});
+
+test('no significant change produces a neutral summary without a new comment', () => {
+    const {markdown, changed} = report(new Map([['same', samples(100)]]));
+    assert.equal(changed, false);
+    assert.doesNotMatch(markdown, /same|\|/);
+});
+
+test('malformed, duplicate and missing measurements fail the comparison', () => {
+    assert.deepEqual(parse('["within/Point",42.5]\n'), new Map([['within/Point', 42.5]]));
+    for (const value of ['', 'invalid', '["a",0]', '["a",null]', '["a",1e999]', '["a|b",1]', '["a",1]\n["a",2]']) {
+        assert.throws(() => parse(value));
+    }
+    assert.throws(() => changes(new Map([['missing', samples(120).slice(1)]])), /Incomplete/);
+});
+
+test('only gzip size changes of at least 1 KiB in either direction trigger a WASM comment', () => {
+    const size = (delta: number) => report(new Map(), 'abc', 'def', [
+        {mode: '-simd128', format: 'uncompressed', base: 8192, head: 16384},
+        {mode: '+simd128', format: 'gzip -4', base: 102400, head: 102400 + delta},
+    ]);
+    assert.match(size(1024).markdown, /-simd128.*uncompressed.*8,192 B.*16,384 B/);
+    assert.match(size(0).markdown, /gzip -4.*\n.*uncompressed/);
+    assert.match(size(1024).markdown, /\+simd128.*gzip -4.*103,424 B/);
+    assert.match(size(1024).markdown, /styles\.wasm.*102,400 B.*103,424 B.*\+1,024 B \(\+1\.00%\)/);
+    assert.match(size(-1024).markdown, /-1,024 B \(-1\.00%\)/);
+    for (const delta of [-1024, 1024]) assert.equal(size(delta).changed, true);
+    for (const delta of [-1023, 0, 1023]) {
+        assert.equal(size(delta).changed, false);
+        assert.match(size(delta).markdown, /styles\.wasm/);
+    }
+    const native = new Map([['default/faster', samples(90)]]);
+    assert.equal(report(native, 'abc', 'def', [{mode: '-simd128', format: 'uncompressed', base: 100, head: 100}]).changed, true);
+});

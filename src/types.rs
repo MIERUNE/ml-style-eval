@@ -1,0 +1,169 @@
+//! Type names and assignment rules for MapLibre expressions.
+
+use std::{fmt, mem::discriminant};
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Type {
+    Null,
+    Number,
+    String,
+    Boolean,
+    Color,
+    ProjectionDefinition,
+    Object,
+    Value,
+    Array(Box<Type>, Option<usize>),
+    Error,
+    Collator,
+    Formatted,
+    Padding,
+    NumberArray,
+    ColorArray,
+    ResolvedImage,
+    VariableAnchorOffsetCollection,
+}
+
+impl Type {
+    pub fn array(item: Type, n: Option<usize>) -> Type {
+        Type::Array(Box::new(item), n)
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Type::Null => "null",
+            Type::Number => "number",
+            Type::String => "string",
+            Type::Boolean => "boolean",
+            Type::Color => "color",
+            Type::ProjectionDefinition => "projectionDefinition",
+            Type::Object => "object",
+            Type::Value => "value",
+            Type::Array(..) => "array",
+            Type::Error => "error",
+            Type::Collator => "collator",
+            Type::Formatted => "formatted",
+            Type::Padding => "padding",
+            Type::NumberArray => "numberArray",
+            Type::ColorArray => "colorArray",
+            Type::ResolvedImage => "resolvedImage",
+            Type::VariableAnchorOffsetCollection => "variableAnchorOffsetCollection",
+        }
+    }
+
+    pub fn same_kind(&self, other: &Type) -> bool {
+        discriminant(self) == discriminant(other)
+    }
+
+    pub(crate) fn is_interpolatable(&self) -> bool {
+        match self {
+            Self::Number
+            | Self::ProjectionDefinition
+            | Self::Color
+            | Self::Padding
+            | Self::NumberArray
+            | Self::ColorArray
+            | Self::VariableAnchorOffsetCollection => true,
+            Self::Array(item, Some(_)) => **item == Self::Number,
+            _ => false,
+        }
+    }
+
+    /// Compare singleton types by identity. MapLibre gives each array type a distinct identity.
+    pub fn identical(&self, other: &Type) -> bool {
+        !matches!(self, Type::Array(..)) && self == other
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::Array(item, length) = self else { return f.write_str(self.kind()) };
+        if length.is_none() && **item == Self::Value {
+            return f.write_str("array");
+        }
+        write!(f, "array<{item}")?;
+        if let Some(length) = length {
+            write!(f, ", {length}")?;
+        }
+        f.write_str(">")
+    }
+}
+
+// These variants can be used as ordinary style values. Collators are
+// operator inputs, and arrays must also have an admissible element type.
+fn admits_value(mut actual: &Type) -> bool {
+    while let Type::Array(element, _) = actual {
+        actual = element;
+    }
+    matches!(
+        actual,
+        Type::Value
+            | Type::Error
+            | Type::Null
+            | Type::Number
+            | Type::String
+            | Type::Boolean
+            | Type::Color
+            | Type::ProjectionDefinition
+            | Type::Object
+            | Type::Formatted
+            | Type::Padding
+            | Type::NumberArray
+            | Type::ColorArray
+            | Type::ResolvedImage
+            | Type::VariableAnchorOffsetCollection
+    )
+}
+
+pub(crate) fn is_subtype(mut expected: &Type, mut actual: &Type) -> bool {
+    loop {
+        if matches!(actual, Type::Error) {
+            return true;
+        }
+        if matches!(expected, Type::Value) {
+            return admits_value(actual);
+        }
+        let Type::Array(wanted_item, wanted_length) = expected else {
+            return expected.same_kind(actual);
+        };
+        let Type::Array(item, length) = actual else { return false };
+        if wanted_length.is_some() && wanted_length != length {
+            return false;
+        }
+        // A literal empty array has no elements to check.
+        if *length == Some(0) && **item == Type::Value {
+            return true;
+        }
+        expected = wanted_item;
+        actual = item;
+    }
+}
+
+/// Return a diagnostic if the declared type cannot receive the supplied type.
+pub fn check_subtype(expected: &Type, t: &Type) -> Option<String> {
+    (!is_subtype(expected, t)).then(|| format!("Expected {expected} but found {t} instead."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_each_array_length_before_its_element_type() {
+        let row = Type::array(Type::Number, Some(2));
+        let matrix = Type::array(row.clone(), None);
+        let valid = Type::array(row, Some(3));
+        let wrong_width = Type::array(Type::array(Type::Number, Some(3)), Some(2));
+        assert!(is_subtype(&matrix, &valid));
+        assert!(!is_subtype(&matrix, &wrong_width));
+        let empty = Type::array(Type::Value, Some(0));
+        assert!(is_subtype(&matrix, &empty));
+        assert!(!is_subtype(&Type::array(Type::Number, Some(1)), &empty));
+    }
+
+    #[test]
+    fn rejects_collators_inside_plain_values() {
+        assert!(!is_subtype(&Type::Value, &Type::array(Type::array(Type::Collator, None), None)));
+        assert!(is_subtype(&Type::Value, &Type::array(Type::array(Type::Error, None), None)));
+    }
+}

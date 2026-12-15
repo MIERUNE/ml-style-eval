@@ -1,0 +1,129 @@
+# Benchmarks
+
+On pull requests, the Actions summary compares native timings and the gzip-compressed and uncompressed sizes of the release `styles.wasm` benchmark. It reports both sizes with and without SIMD. Compression uses `gzip -n -4` to exclude filenames and timestamps. Both revisions use the PR's benchmark code and toolchain with their own crate sources and lockfiles. The binary includes the benchmark harness, so its size can differ from an application that links the crate.
+
+For same-repository PRs eligible for comments, the workflow opens a single comment when either SIMD configuration changes by at least 1 KiB after gzip compression or a native timing meets both thresholds (at least 5% median paired change and Holm-adjusted p ≤ 0.05). Uncompressed sizes are shown for reference only. The workflow updates that comment on later runs even if the differences fall below the thresholds.
+
+Run from the project root. The built-in cases use synthetic data and need no renderer, downloaded fixtures or network requests.
+
+```sh
+cargo bench
+cargo bench --bench compile -- /absolute/path/to/style.json
+cargo bench --bench spatial
+cargo bench --bench feature_ops
+cargo bench --bench zoom
+cargo bench --bench evaluate
+cargo bench --bench evaluate --features internal-testing
+```
+
+The WebAssembly evaluation benchmark uses the same Rust cases and measurement loop. It requires Node.js with TypeScript support and the Rust `wasm32-unknown-unknown` target. The Node runner builds the benchmark and supplies the clock and output functions.
+
+```sh
+node benches/wasm.ts
+node benches/wasm.ts --simd
+node benches/wasm.ts --compare
+```
+
+The runner explicitly disables SIMD by default (`-simd128`). Put `--simd` first to enable it (`+simd128`), including before `--compare`, `--color`, or `--styles`. Each run prints the build mode and binary size. CI runs both evaluation modes on the PR head and records timings in the WASM job log. These flags apply only to benchmark builds.
+
+### Pull request comparisons
+
+GitHub Actions compares the PR's base and head commits on the same Linux runner. It builds the head's `compile`, `evaluate`, `color` and `spatial` suites against each revision with its own lockfile and default features. Both builds use the head's Rust toolchain and run without `internal-testing`. The `styles` suite requires external JSON files and runs locally. A build failure or missing measurement fails the job.
+
+Each suite runs in 20 pairs of fresh processes, alternating which revision runs first. To keep the run short, each process takes one timed round after warm-up for expressions and colors, three rounds for spatial expressions and eleven for style compilation. Times are per operation. The change is the median of the 20 paired percentage changes, so it can differ from the percentage change between the two displayed medians.
+
+The report includes speedups and slowdowns with a median time change of at least 5% and an adjusted p-value of at most 0.05. It uses a two-sided exact sign test, excluding ties, with Holm correction across all native timing metrics. Regressions are informational.
+
+The Actions summary and a single updated PR comment show the same results. When nothing qualifies, the workflow updates any previous comment and skips creating a new one. Fork and Dependabot PRs get the summary only.
+
+To reproduce locally with Node.js 26, run these commands in the head checkout with a separate checkout of the base commit.
+
+```sh
+node --test scripts/bench.test.ts
+node scripts/bench.ts ../ml-style-eval-base
+```
+
+### Style compilation
+
+`compile` measures `Document::parse` and `StyleCompiler::new` plus `compile` separately. It reports the median of 11 runs for 64, 256 and 1,024 layers with distinct filters or 16 shared filters. Optional JSON files run first. Pass absolute paths because Cargo starts the benchmark in the crate directory. The existing `cargo run --release --example compile -- style.json` also accepts paths relative to the calling directory.
+
+Timing starts with parsed JSON and excludes file access, input preparation and destruction of the compiled output.
+
+### Real styles
+
+Use local copies of [Americana](https://github.com/osm-americana/openstreetmap-americana), [GSI standard](https://github.com/gsi-cyberjapan/optimal_bvmap/blob/main/style/std.json), [swisstopo Light Base Map](https://www.swisstopo.admin.ch/en/web-maps-light-base-map) and [OpenFreeMap Liberty](https://openfreemap.org/). The optional checksum check identifies the reference snapshots. The benchmarks accept other style JSON files too. They never fetch tiles or other resources.
+
+```sh
+styles=/absolute/path/to/styles
+(cd "$styles" && shasum -a 256 -c) < benches/styles.sha256
+set -- "$styles/americana.json" "$styles/gsi-std.json" "$styles/swisstopo.json" "$styles/liberty.json"
+cargo bench --bench styles -- "$@"
+node benches/wasm.ts --styles "$@"
+```
+
+The suite reports the median of nine rounds. Document compilation starts with parsed JSON and excludes cloning, destruction and batch setup. Evaluation uses eight synthetic line features with object properties at zooms 6, 10, 14 and 16. It exercises filters and feature-dependent line paint independently across all zoom ranges, ignoring visibility and filter outcomes. These are evaluator microbenchmarks.
+
+All paths must agree before timing. Each round rotates their order and covers at least 16,384 results per path. Times include fallback to individual evaluation. A result is one predicate for filters or one six-property tuple for line paint. The filter rows compare `FilterBatch` (grouped) and `FilterPlan` (planned). With an MVT, each `filter plan` row also compares repeated `evaluate` calls with `evaluate_many` for one source layer. Its count is the number of predicates copied from previously evaluated rows. Coverage counts decisions made without individual evaluation, including filters rejected by the plan. With the GSI standard style and no tile, additional rows exercise the active road and railway filters at zooms 12, 15 and 17 on 240 synthetic tagged features per group. Some features have a missing or incorrectly typed drawing order. Plan setup is timed separately in microseconds. Multiply the per-filter times in nanoseconds by the reported filter count for the cost per feature.
+
+The line rows share the same individual baseline. The `full` row uses only complete programs. The `allow partial` row also tries a partial plan when a full program cannot be built. Both rows count complete tuples, even if a partial plan evaluates some of the six properties individually. The Node runner uses a fresh instance per style and reports the final size of linear memory in 64 KiB pages, including benchmark input and scratch storage.
+
+The native `line-width` benchmark compares repeated preparation of each composite width separately with preparation of the entire document plus the cost of resolving the same widths. These medians include reuse of previously compiled intervals. It evaluates those widths at zoom 15.5 for synthetic inputs or at the supplied tile zoom. The timed evaluation compares ordinary and prepared expressions, including any fallbacks. WebAssembly uses per-expression preparation for this benchmark.
+
+For the first preparation cost, run `cargo bench --bench zoom` or `node benches/wasm.ts --zoom`. The benchmark starts with fresh copies of a five-stop numeric interpolation. It then compares ordinary evaluation, preparation plus one evaluation, and preparation alone at fixed, continuously increasing and pseudorandom zooms. Each workload checks results bit for bit before timing, warming the intervals it visits. Times are medians of nine rounds.
+
+#### Local vector tiles
+
+Pass `--mvt ZOOM SOURCE TILE` before the style paths to replace the synthetic features with an uncompressed Mapbox Vector Tile. Use the source ID from the style and a tile with a matching schema. For example, for an OpenMapTiles tile at zoom 14 and styles that call the source `openmaptiles`, run
+
+```sh
+tile=/absolute/path/to/14-8800-5374.pbf
+set -- --mvt 14 openmaptiles "$tile" "$styles/americana.json" "$styles/liberty.json"
+cargo bench --bench styles -- "$@"
+node benches/wasm.ts --styles "$@"
+```
+
+Decoding is outside the timed loops. The benchmark preserves feature IDs, geometry types and the layer's shared key and value dictionaries. It matches the source, source layer and zoom range. Filters run on all matching features. Line paint runs on line features independently of filter results and visibility. The decoder skips geometry commands, so expressions needing coordinates are excluded. Tile and style data stay local.
+
+### Color interpolation
+
+`cargo bench --bench color` (native) or `node benches/wasm.ts --color` (WebAssembly) measures five-stop ramps in RGB, Lab, HCL, OKLab and OKLCH. It reports median nanoseconds per compile (including drop), per expression evaluation and per direct sample over nine rounds after warm-up. Each evaluation round repeats 1,024 evenly spaced positions 64 times.
+
+### Filters and labels
+
+`cargo bench --bench feature_ops` measures `index-of`, expression and legacy `in` filters with 8, 128 and 1,024 candidates. Half of the feature values match. It also times multilingual labels, decimal and currency labels and comparisons with a collator. Each result is the median time per call over nine rounds after warm-up, excluding compilation.
+
+Single-section text fields can read properties directly, select the first non-null property with `coalesce`, or concatenate properties and literal strings. A `case` with `has` tests can choose between those outputs. The evaluator compiles these patterns automatically. Other forms, including styled `format` sections, keep their usual evaluation path.
+
+For literal arrays containing only strings or only numbers, `index-of` without a start offset builds a lookup table at 24 or more items. The `in` operator builds one at 65 or more items, keeping shorter lists eligible for bytecode. Each table uses extra memory proportional to the list length and preserves the first position of each value.
+
+### Spatial expressions
+
+`cargo bench --bench spatial` times `within` for a point and a line, and `distance` for a polygon. Each case uses a 256-edge polygon and reports the median of nine rounds of 10,000 evaluations after one warm-up. The expression and tile stay fixed. Each `within` expression caches one projected polygon set at the most recent canonical zoom. Bounds on groups of up to 16 consecutive edges let repeated point and line queries skip edges outside the test ray or segment.
+
+### Expression evaluation
+
+`evaluate` runs twelve expressions on plain objects and vector tile tags. The `road_width` case combines exponential zoom interpolation, a class check, repeated use of a computed feature value and width limits. Three cases combine feature inputs with bound global state for string equality, numeric scaling and a conditional filter. Each of the 8,192 features in the tags workload has its own dictionary. A separate 24-way string match uses 384 features sharing one dictionary.
+
+The `shared` workload models one MVT layer with 4,096 features sharing the same keys and values. Each feature has eight properties in varying order. It runs `step`, `curve` and `road_width` on this input. The `bound_step` case also scales the result with a bound global value.
+
+The table reports medians over nine rounds after one warm-up. `compile_us` measures expression construction, including bytecode generation when supported, in microseconds. `eval_ms` covers 393,216 evaluations. `ns/call` gives the corresponding per-call cost. Both runners measure elapsed time.
+
+Use the default build for performance measurements. The comparison runs (`internal-testing` or `--compare`) enable counters, rotate execution order and check results against the tree evaluator after warm-up. They compare the syntax tree (AST), intermediate representation (IR) and bytecode (VM). For the shared dictionary they compare the AST with progressively enabled VM optimizations for key lookup, string IDs and result reuse. Comparison runs fail if the compiled evaluator falls back to the AST on any timed call.
+
+## Style edits and layer groups
+
+```sh
+cargo bench --bench plans -- "$style"
+cargo bench --bench plans -- --mvt 14 openmaptiles "$tile" "$style"
+```
+
+The native benchmark changes one line width per revision and compares validated
+full compilation with incremental updates. It excludes JSON cloning and reports
+the median of eleven revisions, plus the reuse count on the final edit.
+
+With an uncompressed tile, it also checks accepted layer IDs and JSON values
+against individual evaluation, then sums per-group median scan times over nine
+rounds. It groups visible line, fill, circle and symbol layers by source-layer
+and kind. It skips layers that need coordinates because the decoder reads only
+tags, IDs and geometry types. Scans reuse prepared programs. The timings exclude
+plan construction, tile decoding and drawing.

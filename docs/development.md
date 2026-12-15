@@ -1,0 +1,70 @@
+# Development
+
+Run the commands below from the repository root.
+
+## Architecture decisions
+
+- [ADR 0001. Keep the bytecode VM and remove the Cranelift JIT](adr/0001-bytecode-vm.md)
+
+## Compatibility cases
+
+Record optimizer behavior that the upstream reference tables cannot express in [`tests/compatibility/optimizer.json`](../tests/compatibility/optimizer.json). Give each case a stable name, the reason it matters, an input style, and the expected output. Include a source or reproducible observation in the reason when it depends on another implementation. `cargo test --test compatibility` checks the output, repeated optimization and layer sharing. The same fixture can cover later rewrites that rely on the recorded behavior. Use `expected_sharing` for cases that depend on a particular MapLibre layout grouping. List layer IDs in each group in document order, and list groups by their first layer.
+
+## Tests and generated data
+
+Run `cargo test --locked` for unit tests, documentation examples and 641 expression fixtures. Use `cargo test --locked --features internal-verify-vm` to cross-check successful compiled expression results against the tree evaluator.
+
+The `internal-testing` feature exposes evaluator controls, inspection methods and counters for tests and comparative benchmarks. The hidden `ml_style_eval::internal_testing` module also exposes counters with `internal-verify-vm` alone. Only `internal-verify-vm` enables automatic cross-checks. Leave it off when measuring performance.
+
+Both testing features and the APIs they expose are outside the crate’s SemVer guarantees. Style diagnostics (`LayerDiagnostic`, `StyleCompiler::compile_with_diagnostics` and `StyleCompiler::layer_diagnostics`) are available without either feature.
+
+Native tests use `proptest` to compare the tree evaluator, intermediate representation and VM on generated numeric and boolean expressions with both object and tag-backed properties. A separate check requires the compiled evaluators to return the expected arithmetic result for each feature in a shared tag table and verifies that the VM produced bytecode. Parser tests check for panics on generated JSON and verify the exact error path after duplicating a stop in a valid nested curve.
+
+Run a larger sample with `PROPTEST_CASES=4096 cargo test --locked --lib compiler::checks::properties`. On failure, proptest shrinks the input and saves a seed under `proptest-regressions/` for replay.
+
+CI runs 10,000 expression and 2,000 style libFuzzer iterations on Ubuntu for pull requests and pushes to main. If libFuzzer saves a failing input, download the `fuzz-input` artifact and replay the extracted file with `node scripts/fuzz.ts /path/to/expression` or `FUZZ_TARGET=style node scripts/fuzz.ts /path/to/style` after setting `LIBFUZZER`.
+
+For coverage-guided fuzzing, use Node.js with TypeScript support and set `LIBFUZZER` to the LLVM compiler-rt fuzzer archive. The runner instruments the evaluator with Rust's LLVM coverage passes, enables `internal-verify-vm`, and seeds libFuzzer from the expression fixtures and a precision regression case. Example on macOS with Homebrew LLVM:
+
+```sh
+export LIBFUZZER="$(brew --prefix llvm)/lib/clang/23/lib/darwin/libclang_rt.fuzzer_osx.a"
+node scripts/fuzz.ts -runs=1000000
+```
+
+The target accepts one JSON expression per input. The runner builds a dictionary of quoted operator names from the fixtures. Successful parses are evaluated at three zoom levels on point, line, polygon and degenerate polygon features. The harness flags a compilation or individual evaluation taking at least one second. Invalid JSON is discarded. The run count includes discarded mutations. The corpus and crash artifacts are stored under `target/fuzz/`. Pass an artifact path to `node scripts/fuzz.ts` to replay it.
+
+Set `FUZZ_TARGET=style` to fuzz the paths that evaluate many features or rewrite styles against the tree evaluator. The input is used as a filter, as every line paint value and as a property expression. Filters and paint values are evaluated on object and tag-table properties, including a second table that stores the same values in a different order. The harness checks:
+
+- single filter evaluation, `FilterPlan`, their worker-local scans and `FilterBatch` against the tree evaluator,
+- `LineProgram` and `NumberEvaluator` against each line paint property,
+- an optimized style against the original, and that optimizing again changes nothing,
+- dependencies, feature and zoom constancy, `PropertyKeys` and `FilterConstraints` against the observed results.
+
+```sh
+FUZZ_TARGET=style node scripts/fuzz.ts -max_total_time=600
+```
+
+The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/979879f16c894270eb26bf913ab5711914dc28a1) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust. To refresh the checked-in data with Node.js, set `SPEC` to a local checkout of the upstream repository and run the following commands from the repository root.
+
+```sh
+node scripts/collect-tests.ts "$SPEC/test/integration/expression/tests" > tests/expressions.json
+cp "$SPEC/src/reference/v8.json" reference/v8.json
+node scripts/gen-property-keys.ts reference/v8.json > src/keys.rs
+node scripts/validation-rules.ts reference/v8.json > src/style/rules.json
+cargo test --locked
+```
+
+CI regenerates both tables and compares them with the checked-in files. The key generator checks the full list of layer types in `layer.type.values`. Add new kinds to `layerTypes` and review their layout, paint and source requirements before regenerating. The tests also check the generated property slots and evaluate the bundled examples for light, sky, terrain and projection.
+
+### Document validation fixtures
+
+The document tests compare field diagnostics with the local JavaScript validator
+from `@maplibre/maplibre-gl-style-spec` 27.0.0. The script checks the reference
+bytes before generating cases. Use the package directory that contains both
+`src/reference/v8.json` and the built entry point. Source names use bracket
+notation in Rust and dot notation in the upstream cases.
+
+```sh
+node scripts/validation-fixtures.ts "$SPEC" > tests/compatibility/validation.json
+cargo test --locked --test validate_document
+```

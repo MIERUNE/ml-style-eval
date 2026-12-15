@@ -1,0 +1,160 @@
+use ml_style_eval::{EvalCtx, Expression, Feature, FilterPlan, Properties, TagTable, Value, compile_filter};
+use serde_json::{Value as Json, json};
+use std::sync::Arc;
+
+fn filters<const N: usize>(inputs: [Json; N]) -> [Arc<Expression>; N] {
+    inputs.map(|input| Arc::new(compile_filter(&input, None).unwrap()))
+}
+
+fn features(values: Vec<Value>, n: usize) -> Vec<Feature> {
+    let mut table = TagTable { keys: vec!["kind".into(), "kind".into(), "unused".into()], values, tags: Vec::new() };
+    let mut ranges = Vec::new();
+    for i in 0..n {
+        let start = table.tags.len() as u32;
+        let value = (i % table.values.len()) as u32;
+        // Duplicate key names, unrelated properties, invalid indices and
+        // an incomplete pair. The second valid tag for "kind" wins.
+        table.tags.extend([0, 0, 2, 0, 1, value, 1, u32::MAX, u32::MAX, 0, 1]);
+        ranges.push((start, table.tags.len() as u32));
+    }
+    let table = Arc::new(table);
+    ranges
+        .into_iter()
+        .enumerate()
+        .map(|(i, (start, end))| Feature {
+            geom_type: Some(if i % 3 == 0 { "Point" } else { "LineString" }),
+            id: Some(Value::Number(i as f64)),
+            properties: Properties::Tags(table.clone(), start, end),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn check(plan: &FilterPlan, expressions: &[Arc<Expression>], batch: &[Feature], z: f64) -> usize {
+    let mut ctx = EvalCtx::default();
+    ctx.globals.zoom = z;
+    let mut out = vec![true; batch.len() * expressions.len()];
+    let reused = plan.evaluate_many(&ctx, batch, &mut out);
+    assert!(ctx.feature.is_none());
+    for (row, feature) in out.chunks_exact(expressions.len()).zip(batch) {
+        ctx.feature = Some(feature);
+        for (actual, expr) in row.iter().zip(expressions) {
+            assert_eq!(*actual, matches!(expr.evaluate(&mut ctx), Value::Bool(true)));
+        }
+    }
+    reused
+}
+
+#[test]
+fn rows_are_local_to_the_call_and_dictionary() {
+    let filters = filters([
+        json!(["==", ["get", "kind"], "a"]),
+        json!(["==", ["geometry-type"], "Point"]),
+        json!(["step", ["zoom"], ["has", "kind"], 10, ["==", ["get", "kind"], "b"]]),
+    ]);
+    let plan = FilterPlan::compile(&filters, 9.);
+    let mut batch = features(vec![Value::str("a"), Value::str("b")], 100);
+    batch.push(Feature::default());
+    batch.extend(features(vec![Value::str("b"), Value::str("a")], 100));
+    for zoom in [9., 12., 9.] {
+        assert_eq!(check(&plan, &filters, &batch, zoom), 192);
+    }
+    assert_eq!(check(&plan, &filters, &batch[..3], 9.), 0);
+}
+
+#[test]
+fn distinct_inputs_and_non_property_dependencies_fall_back() {
+    let batch = features((0..120).map(|i| Value::Number(i as f64)).collect(), 240);
+    let by_tag = filters([json!(["==", ["get", "kind"], 3])]);
+    let plan = FilterPlan::compile(&by_tag, 0.);
+    assert_eq!(check(&plan, &by_tag, &batch, 0.), 0);
+
+    let by_id = filters([json!(["==", ["id"], 37])]);
+    let batch = features(vec![Value::Number(0.)], 120);
+    assert_eq!(check(&FilterPlan::compile(&by_id, 0.), &by_id, &batch, 0.), 0);
+
+    let dynamic = filters([json!(["has", ["to-string", ["get", "kind"]]])]);
+    assert_eq!(check(&FilterPlan::compile(&dynamic, 0.), &dynamic, &batch, 0.), 0);
+}
+
+#[test]
+fn batch_size_does_not_limit_the_number_of_results() {
+    let filters = filters([json!(["==", ["get", "kind"], 1100]), json!(["==", ["geometry-type"], "Point"])]);
+    let mut batch = features((0..1200).map(|i| Value::Number(i as f64)).collect(), 2400);
+    // A repetitive start followed by more unique rows than the index retains.
+    let first = batch[64].clone();
+    batch[..64].fill(first);
+    assert!(check(&FilterPlan::compile(&filters, 0.), &filters, &batch, 0.) > 0);
+}
+
+#[test]
+fn missing_and_null_are_distinct_for_has() {
+    let filters = filters([json!(["has", "kind"])]);
+    let table = Arc::new(TagTable { keys: vec!["kind".into()], values: vec![Value::Null], tags: vec![0, 0] });
+    let batch: Vec<_> = (0..80)
+        .map(|i| Feature { properties: Properties::Tags(table.clone(), 0, 2 * (i % 2)), ..Feature::default() })
+        .collect();
+    let plan = FilterPlan::compile(&filters, 0.);
+    assert_eq!(check(&plan, &filters, &batch, 0.), 78);
+    assert_eq!(plan.evaluate_many(&EvalCtx::default(), &[], &mut []), 0);
+    assert_eq!(FilterPlan::compile(&[], 0.).evaluate_many(&EvalCtx::default(), &batch, &mut []), 0);
+}
+
+#[test]
+#[should_panic]
+fn output_must_contain_whole_rows() {
+    let filters = filters([json!(["has", "kind"])]);
+    FilterPlan::compile(&filters, 0.).evaluate_many(&EvalCtx::default(), &[Feature::default()], &mut []);
+}
+
+#[test]
+fn packed_tag_keys_preserve_missing_and_last_valid_at_the_word_boundary() {
+    let filters = filters(std::array::from_fn::<_, 8, _>(|i| json!(["has", format!("k{i}")])));
+    let plan = FilterPlan::compile(&filters, 0.);
+    // Eight fields of eight bits, then nine bits (general path), then an empty dictionary.
+    for n in [255, 256, 0] {
+        let table = Arc::new(TagTable {
+            keys: (0..8).map(|i| format!("k{i}").into()).collect(),
+            values: vec![Value::Null; n],
+            tags: vec![0, 0, 7, 254, 7, 0, 7, u32::MAX, 7, 254, 0, 0, 7, 0, 7, 255],
+        });
+        let batch: Vec<_> = (0..80)
+            .map(|i| {
+                let (start, end) = [(0, 0), (0, 2), (0, 8), (8, 10), (0, 4), (10, 14), (14, 16)][i % 7];
+                Feature { properties: Properties::Tags(table.clone(), start, end), ..Feature::default() }
+            })
+            .collect();
+        assert_eq!(
+            check(&plan, &filters, &batch, 0.),
+            match n {
+                0 => 79,
+                256 => 74,
+                _ => 75,
+            }
+        );
+    }
+}
+
+#[test]
+fn small_batches_with_geometry() {
+    let filters = filters(std::array::from_fn::<_, 8, _>(|i| {
+        json!(["all", ["==", ["geometry-type"], "Point"], ["==", ["get", "kind"], i]])
+    }));
+    let plan = FilterPlan::compile(&filters, 0.);
+    assert_eq!(plan.dispatch_key(), Some("kind"));
+    let mut batch = features(vec![Value::Number(1.), Value::Number(2.)], 16);
+    for (i, f) in batch.iter_mut().enumerate() {
+        f.geom_type = [None, Some("Point"), Some("LineString"), Some("Polygon")][i % 4];
+    }
+    assert_eq!(check(&plan, &filters, &batch, 0.), 12);
+    // The same dictionary index selects a different group in the next run.
+    let mut reversed = features(vec![Value::Number(2.), Value::Number(1.)], 16);
+    for (f, original) in reversed.iter_mut().zip(&batch) {
+        f.geom_type = original.geom_type;
+    }
+    let joined = [batch.as_slice(), reversed.as_slice()].concat();
+    assert_eq!(check(&plan, &filters, &joined, 0.), 24);
+    batch[10].geom_type = Some("Custom");
+    assert_eq!(check(&plan, &filters, &batch, 0.), 6);
+    assert_eq!(check(&plan, &filters, &batch[..7], 0.), 0);
+}

@@ -1,0 +1,393 @@
+{
+  "version": "27.0.0",
+  "cases": [
+    {
+      "fields": {
+        "name": 42
+      },
+      "errors": [
+        "name: string expected, number found"
+      ]
+    },
+    {
+      "fields": {
+        "center": "bad"
+      },
+      "errors": [
+        "center: array expected, string found"
+      ]
+    },
+    {
+      "fields": {
+        "center": [
+          0
+        ]
+      },
+      "errors": [
+        "center: array length 2 expected, length 1 found"
+      ]
+    },
+    {
+      "fields": {
+        "center": [
+          1,
+          "2"
+        ]
+      },
+      "errors": [
+        "center[1]: number expected, string found"
+      ]
+    },
+    {
+      "fields": {
+        "zoom": false
+      },
+      "errors": [
+        "zoom: number expected, boolean found"
+      ]
+    },
+    {
+      "fields": {
+        "bearing": null
+      },
+      "errors": [
+        "bearing: number expected, null found"
+      ]
+    },
+    {
+      "fields": {
+        "pitch": []
+      },
+      "errors": [
+        "pitch: number expected, array found"
+      ]
+    },
+    {
+      "fields": {
+        "roll": {}
+      },
+      "errors": [
+        "roll: number expected, object found"
+      ]
+    },
+    {
+      "fields": {
+        "centerAltitude": false
+      },
+      "errors": [
+        "centerAltitude: number expected, boolean found"
+      ]
+    },
+    {
+      "fields": {
+        "state": 42
+      },
+      "errors": [
+        "state: object expected, number found"
+      ]
+    },
+    {
+      "fields": {
+        "state": {
+          "selected": {
+            "default": true
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "glyphs": 1
+      },
+      "errors": [
+        "glyphs: string expected, number found"
+      ]
+    },
+    {
+      "fields": {
+        "glyphs": "local"
+      },
+      "errors": [
+        "glyphs: \"glyphs\" url must include a \"{fontstack}\" token",
+        "glyphs: \"glyphs\" url must include a \"{range}\" token"
+      ]
+    },
+    {
+      "fields": {
+        "glyphs": "/{fontstack}/{range}.pbf"
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sprite": 42
+      },
+      "errors": [
+        "sprite: string expected, number found"
+      ]
+    },
+    {
+      "fields": {
+        "sprite": [
+          "a"
+        ]
+      },
+      "errors": [
+        "sprite[0]: object expected, string found"
+      ]
+    },
+    {
+      "fields": {
+        "sprite": [
+          {
+            "id": "a"
+          }
+        ]
+      },
+      "errors": [
+        "sprite[0]: missing required property \"url\""
+      ]
+    },
+    {
+      "fields": {
+        "sprite": [
+          {
+            "id": "a",
+            "url": "a"
+          },
+          {
+            "id": "a",
+            "url": "b"
+          }
+        ]
+      },
+      "errors": [
+        "sprite: all the sprites' ids must be unique, but a is duplicated"
+      ]
+    },
+    {
+      "fields": {
+        "sprite": [
+          {
+            "id": "a",
+            "url": "a"
+          },
+          {
+            "id": "b",
+            "url": "a"
+          }
+        ]
+      },
+      "errors": [
+        "sprite: all the sprites' URLs must be unique, but a is duplicated"
+      ]
+    },
+    {
+      "fields": {
+        "transition": {
+          "duration": -5
+        }
+      },
+      "errors": [
+        "transition.duration: -5 is less than the minimum value 0"
+      ]
+    },
+    {
+      "fields": {
+        "transition": {
+          "delay": "2"
+        }
+      },
+      "errors": [
+        "transition.delay: number expected, string found"
+      ]
+    },
+    {
+      "fields": {
+        "font-faces": {
+          "A": false
+        }
+      },
+      "errors": [
+        "font-faces.A: string or array expected, boolean found"
+      ]
+    },
+    {
+      "fields": {
+        "font-faces": {
+          "A": [
+            {
+              "url": "a",
+              "unicode-range": [
+                "U+4??",
+                "U+020-0FFF"
+              ]
+            }
+          ]
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "font-faces": {
+          "A": [
+            {
+              "url": "a",
+              "unicode-range": [
+                "u+0100-20"
+              ]
+            }
+          ]
+        }
+      },
+      "errors": [
+        "font-faces.A[0].unicode-range[0]: unicode range start must not be greater than its end, but u+0100-20 is"
+      ]
+    },
+    {
+      "fields": {
+        "font-faces": {
+          "A": [
+            {
+              "url": "a",
+              "unicode-range": [
+                "U+110000"
+              ]
+            }
+          ]
+        }
+      },
+      "errors": [
+        "font-faces.A[0].unicode-range[0]: unicode range is out of bounds, the maximum code point is U+10FFFF"
+      ]
+    },
+    {
+      "fields": {
+        "font-faces": {
+          "A": [
+            {
+              "url": "a",
+              "unicode-range": [
+                "U+AAA???0"
+              ]
+            }
+          ]
+        }
+      },
+      "errors": [
+        "font-faces.A[0].unicode-range[0]: invalid unicode range, expected a value such as \"U+26\", \"U+0-10FFFF\" or \"U+4??\""
+      ]
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": [
+              "local"
+            ],
+            "bounds": [
+              0,
+              1
+            ]
+          }
+        }
+      },
+      "errors": [
+        "sources.map.bounds: array length 4 expected, length 2 found"
+      ]
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": [
+              "local"
+            ],
+            "scheme": "other"
+          }
+        }
+      },
+      "errors": [
+        "sources.map.scheme: expected one of [xyz, tms], \"other\" found"
+      ]
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": [
+              "local"
+            ],
+            "encoding": "bad"
+          }
+        }
+      },
+      "errors": [
+        "sources.map.encoding: expected one of [mvt, mlt], \"bad\" found"
+      ]
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": [
+              "local"
+            ],
+            "volatile": 1
+          }
+        }
+      },
+      "errors": [
+        "sources.map.volatile: boolean expected, number found"
+      ]
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {},
+            "buffer": 513
+          }
+        }
+      },
+      "errors": [
+        "sources.map.buffer: 513 is greater than the maximum value 512"
+      ]
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {},
+            "cluster": "yes"
+          }
+        }
+      },
+      "errors": [
+        "sources.map.cluster: boolean expected, string found"
+      ]
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {},
+            "clusterRadius": -1
+          }
+        }
+      },
+      "errors": [
+        "sources.map.clusterRadius: -1 is less than the minimum value 0"
+      ]
+    }
+  ]
+}

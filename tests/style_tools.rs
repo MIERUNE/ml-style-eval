@@ -1,0 +1,200 @@
+use ml_style_eval::{
+    ExecutionPlan, PropertyKeys, create_expression,
+    style::{self, DiagnosticCode as C, Document, OptimizationOptions, Severity},
+};
+use serde_json::{Value as J, json};
+fn document(layers: J) -> J {
+    json!({"version":8,"sources":{"map":{"type":"vector","url":"tiles.json"}},"layers":layers})
+}
+
+#[test]
+fn structure_and_compiler_errors_point_to_original_layers() {
+    let input = document(json!([
+        {"id":"a"},
+        {"id":"a","type":"line","source":"missing","minzoom":12,"maxzoom":10,
+         "paint":{"line-width":["+",1,"bad"],"line-opacity":1.1}},
+        {"id":"b","type":"raster","source":"map","source-layer":"water"},
+        {"id":"c","ref":"missing"}
+    ]));
+    let issues = style::validate(&input);
+    for (code, path) in [
+        (C::Compilation, "layers[0].type"),
+        (C::DuplicateLayer, "layers[1].id"),
+        (C::UnknownSource, "layers[1].source"),
+        (C::ZoomRange, "layers[1].maxzoom"),
+        (C::Compilation, "layers[1].paint[\"line-width\"][2]"),
+        (C::PropertyRange, "layers[1].paint[\"line-opacity\"]"),
+        (C::SourceType, "layers[2].source"),
+        (C::InvalidReference, "layers[3].ref"),
+    ] {
+        assert!(
+            issues.iter().any(|d| d.code == code && d.path == path && d.severity == Severity::Error),
+            "{path} {issues:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_documents_and_declarations_are_diagnosed() {
+    for input in [
+        json!(null),
+        json!({}),
+        json!({"version":7,"sources":[],"layers":false}),
+        document(json!([17])),
+        document(json!([{"type":"line","id":"x","source":"map","paint":4}])),
+        json!({"version":8,"sources":{"x":{"type":"image","url":"a"}},"layers":[]}),
+    ] {
+        assert!(style::validate(&input).iter().any(|d| d.severity == Severity::Error), "{input}");
+    }
+}
+
+#[test]
+fn valid_references_and_terrain_are_not_unused() {
+    let mut input = document(json!([
+        {"id":"ref","ref":"a","paint":{"line-width":0}},
+        {"id":"a","type":"line","source":"map","source-layer":"roads"}
+    ]));
+    input["sources"]["dem"] = json!({"type":"raster-dem","tiles":["test"]});
+    input["terrain"] = json!({"source":"dem"});
+    assert_eq!(style::lint(&input), vec![]);
+}
+
+#[test]
+fn lint_distinguishes_warnings_and_compilation_errors() {
+    let mut input = document(json!([
+        {"id":"a","type":"line","source":"map","source-layer":"roads",
+         "filter":["all",["==","field","x"],["!has","field"]],
+         "paint":{"line-color":"red","line-pattern":"image","line-width":{"stops":[[0,1],[1,2]]}}},
+        {"id":"b","type":"line","source":"map","source-layer":"roads","filter":["==",["literal",1],1]}
+    ]));
+    input["sources"]["unused"] = json!({"type":"geojson","data":"map.geojson"});
+    let issues = style::lint(&input);
+    for code in [C::ImpossibleFilter, C::UnusedSource, C::Requires, C::LegacyFunction, C::RedundantFilter] {
+        assert!(issues.iter().any(|d| d.code == code && d.severity == Severity::Warning), "{code:?} {issues:?}");
+    }
+    assert!(!style::validate(&input).iter().any(|d| d.code == C::ImpossibleFilter));
+}
+
+#[test]
+fn requirements_union_filters_and_widen_unbounded_inputs() {
+    let input = document(json!([
+        {"id":"x","type":"line","source":"map","source-layer":"ways","filter":["==","class","rail"]},
+        {"id":"y","type":"line","source":"map","source-layer":"ways","filter":["==","class","road"],"paint":{"line-width":["get","width"]}},
+        {"id":"z","type":"line","source":"map","source-layer":"ways","minzoom":12,"paint":{"line-width":["get",["get","key"]]}},
+        {"id":"none","type":"line","source":"map","source-layer":"other","filter":["all",["==","k",1],["==","k",2]]}
+    ]));
+    let doc = Document::parse(input);
+    let groups = doc.requirements(0.0..12.);
+    assert_eq!(groups.len(), 1);
+    let group = groups.values().next().unwrap();
+    assert_eq!(group.layers, ["x", "y"]);
+    assert_eq!(group.properties, PropertyKeys::Known(["class".into(), "width".into()].into()));
+    assert_eq!(group.constraints.property_values("class").unwrap().len(), 2);
+    let groups = doc.requirements(12.0..13.);
+    let group = groups.values().next().unwrap();
+    assert_eq!(group.properties, PropertyKeys::All);
+    assert!(group.constraints.property_values("class").is_none());
+    assert!(doc.requirements(1.0..1.).is_empty());
+}
+
+#[test]
+fn nonadjacent_match_labels_require_opt_in_and_preserve_fallback() {
+    let mut input = document(json!([{"id":"a","type":"line","source":"map","source-layer":"roads",
+        "paint":{"line-width":["match",["get","kind"],"a",1,"b",2,["c","d"],1,3],"line-opacity":["+",0.2,0.3]}}]));
+    let options = OptimizationOptions { reorder_labels: true, ..Default::default() };
+    let mut original = input.clone();
+    assert_eq!(style::optimize(&mut original), 1);
+    let report = style::optimize_with_options(&mut input, &options);
+    assert_eq!((report.changed, report.constants_folded, report.matches_compacted), (2, 1, 1));
+    assert_eq!(
+        input["layers"][0]["paint"]["line-width"],
+        json!(["match", ["get", "kind"], ["a", "c", "d"], 1, "b", 2, 3])
+    );
+    assert_eq!(style::optimize_with_options(&mut input, &options).changed, 0);
+}
+
+#[test]
+fn explain_reports_real_bytecode_and_reads() {
+    let expr = create_expression(&json!(["+", ["get", "n"], 1]), &json!({"type":"number"}), None).unwrap();
+    let plan = expr.explain();
+    assert_eq!(plan.result_type, "number");
+    assert!(plan.properties.contains("n"));
+    assert!(matches!(plan.execution, ExecutionPlan::Vm { instructions: 1.., .. }), "{plan:?}");
+}
+
+#[test]
+fn simplify_only_selected_literal_cases_and_leave_errors_intact() {
+    let mut style = document(json!([{"id":"a","type":"line","source":"map","source-layer":"roads",
+        "paint":{
+            "line-width":["case",false,["get","n"],2],
+            "line-opacity":["case",["has","n"],0,1],
+            "line-gap-width":["case",true,1,["bogus"]]
+        }
+    }]));
+    let before = style.clone();
+    let opts = OptimizationOptions { simplify_cases: true, fold_constants: false, ..Default::default() };
+    assert_eq!(style::optimize_with_options(&mut style, &opts).constants_folded, 1);
+    let paint = &style["layers"][0]["paint"];
+    assert_eq!(paint["line-width"], json!(["literal", 2.0]));
+    for name in ["line-opacity", "line-gap-width"] {
+        assert_eq!(paint[name], before["layers"][0]["paint"][name]);
+    }
+}
+
+#[test]
+fn filter_specialization_is_local_to_each_layer_and_opt_in() {
+    let width = json!(["match", ["get", "class"], ["primary", "secondary"], 5, "path", 1, 0]);
+    let mut style = document(json!([
+        {"id":"main","type":"line","filter":["==",["get","class"],"primary"],"paint":{"line-width":width}},
+        {"id":"trail","type":"line","filter":["==","class","path"],"paint":{"line-width":width}},
+        {"id":"other","ref":"main","paint":{"line-width":["+",width,2]}},
+        {"id":"all","type":"line","paint":{"line-width":width}}
+    ]));
+    let original = style.clone();
+    assert_eq!(style::optimize(&mut style), 0);
+    assert_eq!(style, original);
+    let opts = OptimizationOptions { prune_by_filter: true, ..Default::default() };
+    let report = style::optimize_with_options(&mut style, &opts);
+    assert_eq!((report.changed, report.matches_pruned), (3, 3));
+    let layers = &style["layers"];
+    assert_eq!(layers[0]["paint"]["line-width"], json!(["literal", 5]));
+    assert_eq!(layers[1]["paint"]["line-width"], json!(["literal", 1]));
+    assert_eq!(layers[2]["paint"]["line-width"], json!(["literal", 7.0]));
+    assert_eq!(layers[3], original["layers"][3]);
+    assert_eq!(style::optimize_with_options(&mut style, &opts).changed, 0);
+}
+
+#[test]
+fn filter_specialization_prunes_nested_labels_and_keeps_fallback() {
+    let width = json!(["match", ["get", "rank"], [1, 2, 3], 4, 5, 7, 8]);
+    let mut style = document(json!([{
+        "id":"line","type":"line","filter":[">",["get","rank"],2],
+        "paint":{"line-width":["interpolate",["linear"],["zoom"],2,width,10,["*",2,width]]}
+    }]));
+    let opts = OptimizationOptions { prune_by_filter: true, ..Default::default() };
+    let report = style::optimize_with_options(&mut style, &opts);
+    assert_eq!((report.changed, report.matches_pruned), (1, 2));
+    let expected = json!(["match", ["get", "rank"], [3], 4, 5, 7, 8]);
+    assert_eq!(
+        style["layers"][0]["paint"]["line-width"],
+        json!(["interpolate", ["linear"], ["zoom"], 2, expected, 10, ["*", 2, expected]])
+    );
+    assert_eq!(style::optimize_with_options(&mut style, &opts).changed, 0);
+}
+
+#[test]
+fn filter_specialization_skips_invalid_ambiguous_and_literal_inputs() {
+    let width = json!(["match", ["get", "k"], "a", 1, "b", 2, 0]);
+    let mut style = document(json!([
+        {"type":"line","filter":["==",["get","k"]],"paint":{"line-width":width}},
+        {"type":"line","filter":["==","k","a"],"paint":{"line-width":["match",["get","k"],"b",2,"b",3,0]}},
+        {"type":"line","filter":["==","k","a"],"paint":{"line-width":["match",["get","k"],"b",["get","x"],0]}},
+        {"type":"line","filter":["==","k","a"],"paint":{"line-width":["match",["get","k",["literal",{"k":"b"}]],"a",1,"b",2,0]}},
+        {"type":"line","filter":["==","k","a"],"paint":{"line-width":["length",["literal",width]]}},
+        {"type":"line","minzoom":8,"filter":["any",["<",["zoom"],8],["==",["get","k"],"a"]],"paint":{"line-width":width}}
+    ]));
+    let original = style.clone();
+    let opts = OptimizationOptions { prune_by_filter: true, fold_constants: false, ..Default::default() };
+    assert_eq!(style::optimize_with_options(&mut style, &opts).changed, 0);
+    assert_eq!(style, original);
+}

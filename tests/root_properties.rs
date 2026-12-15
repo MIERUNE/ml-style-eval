@@ -1,0 +1,167 @@
+use ml_style_eval::{
+    Feature, Properties, Value,
+    style::{
+        DiagnosticCode as Code, Document, LayerType, Layout, Light, Paint, Projection, RootKey, RootProperties, Sky,
+        Terrain, lint, validate,
+    },
+};
+use serde_json::json;
+
+#[test]
+fn extrusion_uses_the_same_feature_and_zoom_inputs_as_other_layers() {
+    let style = json!({"version":8,"sources":{"buildings":{"type":"vector","url":"tiles.json"}},
+        "layers":[{"id":"buildings","type":"fill-extrusion","source":"buildings","source-layer":"buildings",
+            "layout":{"fill-extrusion-rounded-corner-distance":2},
+            "paint":{"fill-extrusion-height":["number",["get","height"]],
+                "fill-extrusion-base":1,"fill-extrusion-opacity":["interpolate",["linear"],["zoom"],8,0,12,1]}}]});
+    assert_eq!(validate(&style), vec![]);
+    let doc = Document::parse(style);
+    let layer = &doc.layers[0];
+    assert_eq!(layer.ty, LayerType::FillExtrusion);
+    assert!(!layer.has_uncompiled_inputs);
+    assert_eq!(layer.property_keys(), ml_style_eval::PropertyKeys::Known(["height".into()].into()));
+    let Value::Object(props) = Value::from_json(&json!({"height":35})) else { unreachable!() };
+    let feature = Feature { properties: Properties::Object(props), ..Default::default() };
+    let paint = |key| layer.paint(key).eval(10., Some(&feature), None, &doc.global_state);
+    assert_eq!(paint(Paint::FillExtrusionHeight).as_f64(), Some(35.));
+    assert_eq!(paint(Paint::FillExtrusionOpacity).as_f64(), Some(0.5));
+    assert!(matches!(paint(Paint::FillExtrusionVerticalGradient), Value::Bool(true)));
+    assert_eq!(
+        layer.layout(Layout::FillExtrusionRoundedCornerDistance).eval(10., None, None, &doc.global_state).as_f64(),
+        Some(2.)
+    );
+}
+
+#[test]
+fn extrusion_properties_use_the_style_rewriters() {
+    let mut style = json!({"layers":[{"type":"fill-extrusion","paint":{
+        "fill-extrusion-height":{"stops":[[10,4],[14,16]]},
+        "fill-extrusion-opacity":["*",0.5,0.5]
+    }}]});
+    assert_eq!(ml_style_eval::style::migrate(&mut style).converted_functions, 1);
+    assert_eq!(ml_style_eval::style::optimize(&mut style), 1);
+    let doc = Document::parse(style);
+    let paint = |key| doc.layers[0].paint(key).eval(12., None, None, &doc.global_state);
+    assert_eq!(paint(Paint::FillExtrusionHeight).as_f64(), Some(10.));
+    assert_eq!(paint(Paint::FillExtrusionOpacity).as_f64(), Some(0.25));
+}
+
+#[test]
+fn every_root_property_in_the_bundled_examples_can_be_evaluated() {
+    let reference: serde_json::Value = serde_json::from_str(include_str!("../reference/v8.json")).unwrap();
+    let mut style =
+        json!({"version":8,"layers":[],"sources":{"raster-dem-source":{"type":"raster-dem","url":"dem.json"}}});
+    for name in ["light", "sky", "terrain", "projection"] {
+        style[name] = reference["$root"][name]["example"].clone();
+    }
+    assert_eq!(validate(&style), vec![]);
+    let doc = Document::parse(style);
+    fn check<K: RootKey>(section: RootProperties<K>, keys: &[K], reference: &serde_json::Value) {
+        let fields = reference.as_object().unwrap();
+        assert_eq!(keys.len(), fields.len());
+        for (name, &key) in fields.keys().zip(keys) {
+            assert_eq!(key.name(), name);
+            assert_eq!(K::from_name(name), Some(key));
+            assert!(std::ptr::eq(section.get(key).unwrap(), section.get(name).unwrap()));
+            let result = section.evaluate(key, 11.).unwrap();
+            assert!(!result.is_null(), "{name}");
+            assert_eq!(result.to_json(), section.evaluate(name.as_str(), 11.).unwrap().to_json());
+        }
+        assert!(section.get("unknown").is_none());
+    }
+    check(doc.light.unwrap(), &Light::ALL, &reference["light"]);
+    check(doc.sky.unwrap(), &Sky::ALL, &reference["sky"]);
+    check(doc.terrain.unwrap(), &Terrain::ALL, &reference["terrain"]);
+    check(doc.projection.unwrap(), &Projection::ALL, &reference["projection"]);
+}
+
+#[test]
+fn missing_required_field_keeps_the_other_slots_in_place() {
+    let terrain = Document::parse(json!({"terrain":{"exaggeration":2}})).terrain.unwrap();
+    assert!(terrain.get(Terrain::Source).is_none());
+    assert!(terrain.evaluate("source", 0.).is_none());
+    assert_eq!(terrain.evaluate(Terrain::Exaggeration, 0.).unwrap().as_f64(), Some(2.));
+}
+
+#[test]
+fn root_sections_evaluate_camera_expressions_and_defaults() {
+    let empty = Document::parse(json!({}));
+    assert!(empty.light.is_none() && empty.sky.is_none() && empty.terrain.is_none() && empty.projection.is_none());
+    let style = json!({"version":8,"sources":{"dem":{"type":"raster-dem","url":"dem.json"}},"layers":[],
+        "light":{"intensity":["interpolate",["linear"],["zoom"],0,0,10,1],
+            "position":["interpolate",["linear"],["zoom"],0,["literal",[1,10,20]],10,["literal",[3,20,40]]],
+            "color-transition":{"duration":100}},
+        "sky":{"atmosphere-blend":["step",["zoom"],0.2,5,0.7]},
+        "terrain":{"source":"dem"},
+        "projection":{"type":["interpolate",["linear"],["zoom"],10,"vertical-perspective",12,"mercator"]}});
+    assert_eq!(lint(&style), vec![]);
+    let doc = Document::parse(style);
+    let light = doc.light.unwrap();
+    assert_eq!(light.evaluate("intensity", 2.5).unwrap().as_f64(), Some(0.25));
+    assert_eq!(light.evaluate("position", 5.).unwrap().to_json(), json!([2., 15., 30.]));
+    assert_eq!(light.evaluate("anchor", 0.).unwrap().as_str(), Some("viewport"));
+    let sky = doc.sky.unwrap();
+    assert!(matches!(sky.evaluate("sky-color", 0.), Some(Value::Color(_))));
+    assert_eq!(sky.evaluate("atmosphere-blend", 5.).unwrap().as_f64(), Some(0.7));
+    let terrain = doc.terrain.unwrap();
+    assert_eq!(terrain.evaluate("source", 0.).unwrap().as_str(), Some("dem"));
+    assert_eq!(terrain.evaluate("exaggeration", 0.).unwrap().as_f64(), Some(1.));
+    assert_eq!(
+        doc.projection.unwrap().evaluate("type", 11.).unwrap().to_json(),
+        json!({"from":"vertical-perspective","to":"mercator","transition":0.5})
+    );
+}
+
+#[test]
+fn invalid_root_values_report_paths_and_fall_back_individually() {
+    let style = json!({"version":8,"sources":{},"layers":[],
+        "light":{"anchor":"bad","position":[1,2],"intensity":1.1,"color":"invalid","extra":true},
+        "sky":{"fog-color":["get","fog"],"sky-color-transition":{"delay":-1},"horizon-fog-blend":0.3},
+        "terrain":{"source":"missing","exaggeration":["zoom"]},
+        "projection":{"type":42}});
+    let diagnostics = validate(&style);
+    for (path, code) in [
+        ("light.anchor", Code::PropertyType),
+        ("light.position", Code::PropertyType),
+        ("light.intensity", Code::PropertyRange),
+        ("light.extra", Code::Structure),
+        ("light.color", Code::PropertyType),
+        ("sky.fog-color", Code::Compilation),
+        ("sky.sky-color-transition.delay", Code::PropertyRange),
+        ("terrain.source", Code::UnknownSource),
+        ("terrain.exaggeration", Code::PropertyType),
+        ("projection.type", Code::PropertyType),
+    ] {
+        assert!(diagnostics.iter().any(|d| d.path == path && d.code == code), "{path} {diagnostics:?}");
+    }
+    let doc = Document::parse(style);
+    assert_eq!(doc.light.unwrap().evaluate("intensity", 0.).unwrap().as_f64(), Some(0.5));
+    assert_eq!(doc.sky.unwrap().evaluate("horizon-fog-blend", 0.).unwrap().as_f64(), Some(0.3));
+    assert_eq!(doc.projection.unwrap().evaluate("type", 0.).unwrap().as_str(), Some("mercator"));
+}
+
+#[test]
+fn projection_preserves_literal_transition_states() {
+    for state in [
+        json!(["vertical-perspective", "mercator", 0.25]),
+        json!({"from":"vertical-perspective","to":"mercator","transition":0.25}),
+    ] {
+        let style = json!({"version":8,"sources":{},"layers":[],"projection":{"type":state}});
+        assert_eq!(validate(&style), vec![]);
+        assert_eq!(Document::parse(style).projection.unwrap().evaluate("type", 4.).unwrap().to_json(), state);
+    }
+}
+
+#[test]
+fn terrain_requires_a_dem_and_a_nonnegative_scale() {
+    for (terrain, path, code) in [
+        (json!({}), "terrain.source", Code::Structure),
+        (json!(false), "terrain", Code::Structure),
+        (json!({"source":"tiles"}), "terrain.source", Code::SourceType),
+        (json!({"source":"tiles","exaggeration":-1}), "terrain.exaggeration", Code::PropertyRange),
+    ] {
+        let style =
+            json!({"version":8,"layers":[],"sources":{"tiles":{"type":"vector","url":"tiles.json"}},"terrain":terrain});
+        assert!(validate(&style).iter().any(|d| d.path == path && d.code == code));
+    }
+}

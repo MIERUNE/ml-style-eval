@@ -1,0 +1,137 @@
+name: CI
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Warnings are denied through clippy's arguments, not RUSTFLAGS: RUSTFLAGS would replace the wasm32
+# target flags in .cargo/config.toml.
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: "1.100"
+
+jobs:
+  # Formatting, lints, docs and checked-in generated code. Ubuntu only: none of them depend on the host.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: check-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --check
+      - name: Check the style CLI
+        run: |
+          cargo fmt --manifest-path cli/Cargo.toml --check
+          cargo clippy --manifest-path cli/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path cli/Cargo.toml --locked
+      - name: Clippy without optional features
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy with every feature
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Clippy for wasm32
+        run: cargo clippy --locked --lib --all-features --target wasm32-unknown-unknown -- -D warnings
+      - name: Rustdoc
+        run: cargo doc --locked --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # tests/expressions.json needs an upstream checkout; the generated tables only need reference/v8.json.
+      - name: Check layer coverage, root properties and generated tables against reference/v8.json
+        run: |
+          node scripts/gen-property-keys.ts reference/v8.json > "$RUNNER_TEMP/keys.rs"
+          diff -u src/keys.rs "$RUNNER_TEMP/keys.rs"
+          node scripts/validation-rules.ts reference/v8.json > "$RUNNER_TEMP/rules.json"
+          diff -u src/style/rules.json "$RUNNER_TEMP/rules.json"
+      - name: Smoke test the expression and style fuzzers
+        id: fuzz
+        timeout-minutes: 8
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fuzz-build
+        run: |
+          if ! dpkg-query -L libclang-rt-18-dev >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libclang-rt-18-dev
+          fi
+          LIBFUZZER=$(dpkg-query -L libclang-rt-18-dev | grep '/libclang_rt\.fuzzer-x86_64\.a$')
+          test -f "$LIBFUZZER"
+          export LIBFUZZER
+          mkdir -p "$RUNNER_TEMP/fuzz-input"
+          node scripts/fuzz.ts -runs=10000 -exact_artifact_path="$RUNNER_TEMP/fuzz-input/expression"
+          FUZZ_TARGET=style node scripts/fuzz.ts -runs=2000 -exact_artifact_path="$RUNNER_TEMP/fuzz-input/style"
+      - name: Save failing fuzz input
+        if: failure() && steps.fuzz.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-input
+          path: ${{ runner.temp }}/fuzz-input
+          if-no-files-found: ignore
+
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.features || 'default' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            features: ''
+          # Increase cases for all proptests in this run, including batch, optimizer and compiler checks.
+          - os: ubuntu-24.04
+            features: internal-testing
+            proptest_cases: 2048
+          # Cross-checks every compiled expression against the tree evaluator.
+          - os: ubuntu-24.04
+            features: internal-verify-vm
+          - os: ubuntu-24.04
+            features: internal-testing,internal-verify-vm
+          - os: ubuntu-24.04-arm
+            features: internal-testing,internal-verify-vm
+          - os: macos-15
+            features: internal-testing,internal-verify-vm
+          - os: windows-2025
+            features: internal-testing,internal-verify-vm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: test-${{ matrix.os }}-${{ matrix.features }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - name: Test
+        shell: bash
+        run: |
+          if [[ -n "$MATRIX_PROPTEST_CASES" ]]; then
+            export PROPTEST_CASES="$MATRIX_PROPTEST_CASES"
+          fi
+          cargo test --locked ${MATRIX_FEATURES:+--features "$MATRIX_FEATURES"}
+        env:
+          MATRIX_FEATURES: ${{ matrix.features }}
+          MATRIX_PROPTEST_CASES: ${{ matrix.proptest_cases }}

@@ -1,0 +1,146 @@
+{
+  "explicit-properties-are-preserved": {
+    "reason": "The compiler records explicit declarations separately from defaults. The optimizer must preserve presence, including explicit nulls and default-valued layout arrays.",
+    "before": {
+      "version": 8,
+      "sources": {"places": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [{
+        "id": "labels",
+        "type": "symbol",
+        "source": "places",
+        "layout": {"icon-offset": [0, 0], "visibility": "visible"},
+        "paint": {"icon-opacity": 1, "text-halo-width": null, "text-opacity": ["+", 0.5, 0.5]}
+      }]
+    },
+    "after": {
+      "version": 8,
+      "sources": {"places": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [{
+        "id": "labels",
+        "type": "symbol",
+        "source": "places",
+        "layout": {"icon-offset": [0, 0], "visibility": "visible"},
+        "paint": {"icon-opacity": 1, "text-halo-width": null, "text-opacity": ["literal", 1.0]}
+      }]
+    }
+  },
+  "paint-rewrites-preserve-shared-layer-definitions": {
+    "reason": "Layout sharing depends on the layer definition. Equivalent runtime property values alone do not establish that two definitions have the same sharing keys.",
+    "before": {
+      "version": 8,
+      "sources": {"base": {"type": "vector", "tiles": ["https://example.invalid/{z}/{x}/{y}.pbf"]}},
+      "layers": [{
+        "id": "roads-casing",
+        "type": "line",
+        "source": "base",
+        "source-layer": "roads",
+        "minzoom": 4,
+        "maxzoom": 18,
+        "layout": {"line-cap": "round"},
+        "filter": ["==", ["get", "class"], "primary"],
+        "paint": {"line-width": ["+", 1, 2]}
+      }, {
+        "id": "roads",
+        "type": "line",
+        "source": "base",
+        "source-layer": "roads",
+        "minzoom": 4,
+        "maxzoom": 18,
+        "layout": {"line-cap": "round"},
+        "filter": ["==", ["get", "class"], "primary"],
+        "paint": {"line-width": 2}
+      }]
+    },
+    "after": {
+      "version": 8,
+      "sources": {"base": {"type": "vector", "tiles": ["https://example.invalid/{z}/{x}/{y}.pbf"]}},
+      "layers": [{
+        "id": "roads-casing",
+        "type": "line",
+        "source": "base",
+        "source-layer": "roads",
+        "minzoom": 4,
+        "maxzoom": 18,
+        "layout": {"line-cap": "round"},
+        "filter": ["==", ["get", "class"], "primary"],
+        "paint": {"line-width": ["literal", 3.0]}
+      }, {
+        "id": "roads",
+        "type": "line",
+        "source": "base",
+        "source-layer": "roads",
+        "minzoom": 4,
+        "maxzoom": 18,
+        "layout": {"line-cap": "round"},
+        "filter": ["==", ["get", "class"], "primary"],
+        "paint": {"line-width": 2}
+      }]
+    }
+  },
+  "legacy-tokens-distinguish-strings-from-expressions": {
+    "reason": "A plain text-field token reads the feature property. Inside a literal expression it is ordinary text. See https://maplibre.org/maplibre-style-spec/deprecations/.",
+    "before": {
+      "version": 8,
+      "sources": {"places": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [
+        {"id": "feature-name", "type": "symbol", "source": "places", "layout": {"text-field": "{name}"}},
+        {"id": "literal-name", "type": "symbol", "source": "places", "layout": {"text-field": ["literal", "{name}"]}}
+      ]
+    },
+    "after": {
+      "version": 8,
+      "sources": {"places": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [
+        {"id": "feature-name", "type": "symbol", "source": "places", "layout": {"text-field": "{name}"}},
+        {"id": "literal-name", "type": "symbol", "source": "places", "layout": {"text-field": ["literal", "{name}"]}}
+      ]
+    }
+  },
+  "fill-outline-default-follows-the-fill": {
+    "reason": "An omitted fill-outline-color follows fill-color. An explicit outline that equals the fill at one zoom must remain explicit at other zooms. See https://maplibre.org/maplibre-style-spec/layers/#fill-outline-color.",
+    "before": {
+      "version": 8,
+      "sources": {"land": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [{
+        "id": "land",
+        "type": "fill",
+        "source": "land",
+        "paint": {"fill-color": ["step", ["zoom"], "black", 10, "white"], "fill-outline-color": "black"}
+      }]
+    },
+    "after": {
+      "version": 8,
+      "sources": {"land": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [{
+        "id": "land",
+        "type": "fill",
+        "source": "land",
+        "paint": {"fill-color": ["step", ["zoom"], "black", 10, "white"], "fill-outline-color": "black"}
+      }]
+    }
+  },
+  "explicit-offset-affects-layout-sharing": {
+    "reason": "MapLibre compares layout declarations when grouping layers. With @maplibre/maplibre-gl-style-spec 26.4.4, removing the explicit default icon-offset merges two groups into one. See https://github.com/maplibre/maplibre-style-spec/blob/main/src/group_by_layout.ts.",
+    "expected_sharing": [["implicit", "also-implicit"], ["explicit"]],
+    "before": {
+      "version": 8,
+      "sources": {"places": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [
+        {"id": "implicit", "type": "symbol", "source": "places", "layout": {"icon-image": "marker"},
+         "paint": {"icon-opacity": ["+", 0.5, 0.5]}},
+        {"id": "explicit", "type": "symbol", "source": "places", "layout": {"icon-image": "marker", "icon-offset": [0, 0]}},
+        {"id": "also-implicit", "type": "symbol", "source": "places", "layout": {"icon-image": "marker"}}
+      ]
+    },
+    "after": {
+      "version": 8,
+      "sources": {"places": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+      "layers": [
+        {"id": "implicit", "type": "symbol", "source": "places", "layout": {"icon-image": "marker"},
+         "paint": {"icon-opacity": ["literal", 1.0]}},
+        {"id": "explicit", "type": "symbol", "source": "places", "layout": {"icon-image": "marker", "icon-offset": [0, 0]}},
+        {"id": "also-implicit", "type": "symbol", "source": "places", "layout": {"icon-image": "marker"}}
+      ]
+    }
+  }
+}

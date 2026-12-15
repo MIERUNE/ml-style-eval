@@ -1,0 +1,117 @@
+//! Inputs read by a compiled expression.
+use crate::{Expr, Node};
+
+/// A conservative set of evaluation inputs, including all branches and let bindings.
+/// Combine sets with `|`. An empty set means no external inputs are needed.
+/// Evaluation can still fail or produce values with observable object identity.
+///
+/// ```
+/// use ml_style_eval::{Dependencies as D, create_expression};
+/// use serde_json::json;
+///
+/// let input = json!(["==", ["get", "class"], ["global-state", "selected"]]);
+/// let spec = json!({"type": "boolean"});
+/// let dynamic = create_expression(&input, &spec, None).unwrap();
+/// assert_eq!(dynamic.dependencies(), D::FEATURE_PROPERTIES | D::GLOBAL_STATE);
+/// let bound = create_expression(&input, &spec, Some(&json!({"selected": "park"}))).unwrap();
+/// assert_eq!(bound.dependencies(), D::FEATURE_PROPERTIES);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Dependencies(u16);
+
+impl Dependencies {
+    pub const FEATURE_PROPERTIES: Self = Self(1 << 0);
+    pub const FEATURE_ID: Self = Self(1 << 1);
+    pub const FEATURE_STATE: Self = Self(1 << 2);
+    pub const GEOMETRY_TYPE: Self = Self(1 << 3);
+    /// Feature coordinates and the canonical tile ID for spatial predicates.
+    pub const GEOMETRY: Self = Self(1 << 4);
+    pub const ZOOM: Self = Self(1 << 5);
+    /// Global state supplied through the evaluation context.
+    pub const GLOBAL_STATE: Self = Self(1 << 6);
+    pub const LINE_PROGRESS: Self = Self(1 << 7);
+    pub const HEATMAP_DENSITY: Self = Self(1 << 8);
+    pub const ELEVATION: Self = Self(1 << 9);
+    pub const ACCUMULATED: Self = Self(1 << 10);
+    pub const AVAILABLE_IMAGES: Self = Self(1 << 11);
+    /// Host script support. The current evaluator assumes all scripts are supported.
+    pub const SUPPORTED_SCRIPT: Self = Self(1 << 12);
+    /// Camera pitch in degrees.
+    pub const PITCH: Self = Self(1 << 13);
+    /// Camera bearing in degrees.
+    pub const BEARING: Self = Self(1 << 14);
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether every input in `other` is present.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Whether at least one input in `other` is present.
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub(crate) fn feature_constant(self) -> bool {
+        !self.intersects(
+            Self::FEATURE_PROPERTIES | Self::FEATURE_ID | Self::FEATURE_STATE | Self::GEOMETRY_TYPE | Self::GEOMETRY,
+        )
+    }
+
+    // The parser also uses this table before folding a node with constant operands.
+    pub(crate) fn direct(e: &Expr) -> Self {
+        match &e.node {
+            Node::GlobalState(_) => Self::GLOBAL_STATE,
+            Node::Image(_) => Self::AVAILABLE_IMAGES,
+            Node::Distance { .. } | Node::Within(_) => Self::GEOMETRY_TYPE | Self::GEOMETRY,
+            Node::Compound { evaluation, .. } => evaluation.dependencies(),
+            // These nodes depend only on their children. A variable's binding is visited at its let.
+            Node::Literal(_)
+            | Node::Assertion { .. }
+            | Node::Coercion { .. }
+            | Node::Let { .. }
+            | Node::Var { .. }
+            | Node::At { .. }
+            | Node::In { .. }
+            | Node::IndexOf { .. }
+            | Node::Slice { .. }
+            | Node::Length { .. }
+            | Node::Case { .. }
+            | Node::Match { .. }
+            | Node::Coalesce(_)
+            | Node::Step { .. }
+            | Node::Interpolate(_)
+            | Node::Comparison { .. }
+            | Node::FixedCollator(_)
+            | Node::Collator { .. }
+            | Node::Format(_)
+            | Node::NumberFormat { .. }
+            | Node::Semiliteral(_) => Self::default(),
+        }
+    }
+
+    pub(crate) fn collect(root: &Expr, bound: bool) -> Self {
+        fn visit(e: &Expr) -> Dependencies {
+            let mut inputs = Dependencies::direct(e);
+            // each_child visits bindings at the let, skipping references through var.
+            e.each_child(|child| inputs = inputs | visit(child));
+            inputs
+        }
+        let mut inputs = visit(root);
+        if bound {
+            inputs.0 &= !Self::GLOBAL_STATE.0;
+        }
+        inputs
+    }
+}
+
+impl std::ops::BitOr for Dependencies {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}

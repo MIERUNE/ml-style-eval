@@ -1,0 +1,78 @@
+use ml_style_eval::{
+    EvalCtx, Value,
+    color::{Color, ColorSpace},
+    create_expression,
+};
+use serde_json::json;
+
+#[test]
+fn prepared_ramps_match_direct_interpolation_and_keep_endpoints() {
+    for (op, space) in [
+        ("interpolate", ColorSpace::Rgb),
+        ("interpolate-lab", ColorSpace::Lab),
+        ("interpolate-hcl", ColorSpace::Hcl),
+        ("interpolate-oklab", ColorSpace::Oklab),
+        ("interpolate-oklch", ColorSpace::Oklch),
+    ] {
+        for curve in [json!(["linear"]), json!(["exponential", 1.7]), json!(["cubic-bezier", 0.2, 0.3, 0.8, 0.7])] {
+            let stops = ["#ff000000", "#00ff0080", "#808080", "#0000ff"];
+            let colors = stops.map(|s| Color::parse(s).unwrap());
+            let expr = ml_style_eval::create_property_expression(
+                &json!([op, curve, ["zoom"], 0, stops[0], 1, stops[1], 2, stops[2], 3, stops[3]]),
+                &json!({"type":"color","expression":{"parameters":["zoom"],"interpolated":true}}),
+                None,
+            )
+            .unwrap();
+            let ramp = expr.color_ramp().unwrap();
+            let positions = [0., 2.25, 2.75, 1., 0.3, f64::NAN, 1.125, 2., 3., 4., -1., 1.125];
+            for (v, c) in positions.into_iter().zip(ramp.samples(positions)) {
+                let mut ctx = EvalCtx::default();
+                ctx.globals.zoom = v;
+                let single = expr.evaluate_without_error_handling(&mut ctx);
+                if v.is_nan() {
+                    assert_eq!(c.unwrap_err(), single.unwrap_err());
+                    continue;
+                }
+                let expected = if v <= 0. {
+                    colors[0]
+                } else if v >= 3. {
+                    colors[3]
+                } else {
+                    let i = v.floor() as usize;
+                    let t = expr.interpolation.unwrap().factor(v, i as f64, (i + 1) as f64);
+                    Color::interpolate(&colors[i], &colors[i + 1], t, space)
+                };
+                let Value::Color(actual) = single.unwrap() else { panic!() };
+                for color in [actual, c.unwrap()] {
+                    assert_eq!(color.rgb().map(f64::to_bits), expected.rgb().map(f64::to_bits), "{op} {curve} {v}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sampling_uses_the_interpolation_input_and_preserves_dynamic_outputs() {
+    let spec = json!({"type":"color"});
+    let expr = create_expression(
+        &json!(["interpolate-lab", ["linear"], ["*", 2, ["zoom"]], 0, "red", 1, "blue"]),
+        &spec,
+        None,
+    )
+    .unwrap();
+    let mut ctx = EvalCtx::default();
+    ctx.globals.zoom = 0.25;
+    let Value::Color(mid) = expr.evaluate_without_error_handling(&mut ctx).unwrap() else { panic!() };
+    assert_eq!(expr.color_ramp().unwrap().samples([0.5]).next().unwrap().unwrap(), mid);
+    let dynamic = create_expression(
+        &json!(["interpolate-lab", ["linear"], ["zoom"], 0, "red", 1, ["get", "color"]]),
+        &spec,
+        None,
+    )
+    .unwrap();
+    assert!(dynamic.color_ramp().is_none());
+    ctx.globals.zoom = 0.;
+    assert!(dynamic.evaluate_without_error_handling(&mut ctx).is_ok());
+    ctx.globals.zoom = 0.5;
+    assert!(dynamic.evaluate_without_error_handling(&mut ctx).is_err());
+}

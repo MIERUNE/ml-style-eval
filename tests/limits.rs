@@ -1,0 +1,317 @@
+//! Expressions whose cost could grow faster than their length stay within fixed limits.
+
+use ml_style_eval::{
+    CanonicalTileId, EvalCtx, Feature, Globals, MAX_BOUND_BYTES, MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, Value,
+    create_expression,
+};
+use serde_json::{Value as Json, json};
+
+fn feature(props: Json) -> Feature {
+    let Value::Object(props) = Value::from_json(&props) else { panic!("properties must be an object") };
+    Feature { properties: Properties::Object(props), ..Default::default() }
+}
+
+fn eval(expr: &Json, ty: &str, props: Json) -> Result<Json, String> {
+    let compiled = create_expression(expr, &json!({ "type": ty }), None).map_err(|e| e[0].message.clone())?;
+    let feature = feature(props);
+    let mut ctx =
+        EvalCtx { feature: Some(&feature), globals: Globals { zoom: 1.0, ..Default::default() }, ..Default::default() };
+    compiled.evaluate_without_error_handling(&mut ctx).map(|v| v.to_json()).map_err(|e| e.message)
+}
+
+// Deeply nested expressions need more than the default test stack in debug builds.
+fn with_large_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(test).unwrap().join().unwrap();
+}
+
+// ["let", "v0", input, ["let", "v1", step(v0, v0), ... ["var", "vN"]]]
+fn chain(depth: usize, input: Json, step: impl Fn(Json) -> Json) -> Json {
+    let mut body = json!(["var", format!("v{depth}")]);
+    for i in (1..=depth).rev() {
+        body = json!(["let", format!("v{i}"), step(json!(["var", format!("v{}", i - 1)])), body]);
+    }
+    json!(["let", "v0", input, body])
+}
+
+#[test]
+fn bindings_referenced_twice_at_every_level_evaluate_once() {
+    with_large_stack(|| {
+        // Re-evaluating each reference would take 2^40 additions.
+        let expr = chain(40, json!(["to-number", ["get", "x"]]), |v| json!(["+", v.clone(), v]));
+        let compiled = create_expression(&expr, &json!({"type": "number"}), None).unwrap();
+        let inputs = [feature(json!({"x": 1})), feature(json!({"x": "bad"})), feature(json!({"x": 3}))];
+        let mut ctx = EvalCtx::default();
+        // Reuse both the context and the compiled expression across a failed evaluation.
+        for (input, expected) in inputs.iter().zip([Some(1.), None, Some(3.)]) {
+            ctx.feature = Some(input);
+            let result = compiled.evaluate_without_error_handling(&mut ctx);
+            assert_eq!(result.is_err(), expected.is_none());
+            assert_eq!(result.ok().and_then(|v| v.as_f64()), expected.map(|x| x * 2f64.powi(40)));
+        }
+    });
+}
+
+#[test]
+fn bindings_are_evaluated_only_when_referenced() {
+    let unused = json!(["let", "a", ["error", "unused"], "b", ["get", "x"], ["var", "b"]]);
+    assert_eq!(eval(&unused, "number", json!({"x": 5})), Ok(json!(5.0)));
+    let used = json!(["let", "a", ["error", "used"], ["case", ["has", "x"], ["var", "a"], 0]]);
+    assert_eq!(eval(&used, "number", json!({"x": 5})), Err("used".into()));
+    assert_eq!(eval(&used, "number", json!({})), Ok(json!(0.0)));
+}
+
+#[test]
+fn inner_bindings_shadow_outer_ones() {
+    let expr = json!(["let", "a", ["get", "x"], ["+", ["var", "a"], ["let", "a", 10, ["var", "a"]], ["var", "a"]]]);
+    assert_eq!(eval(&expr, "number", json!({"x": 1})), Ok(json!(12.0)));
+}
+
+#[test]
+fn strings_built_from_strings_have_a_maximum_length() {
+    with_large_stack(|| {
+        // Each level doubles the string.
+        let doubling = chain(20, json!(["get", "s"]), |v| json!(["concat", v.clone(), v]));
+        let error = eval(&doubling, "string", json!({"s": "ab"})).unwrap_err();
+        let limit = format!("{} KiB", MAX_BUILT_STRING >> 10);
+        assert!(error.starts_with("\"concat\" would build") && error.contains(&limit), "{error}");
+        // `to-string` of `split` grows the string at every level without a binding.
+        let mut nested = json!(["get", "s"]);
+        for _ in 0..12 {
+            nested = json!(["to-string", ["split", ["to-string", nested], ""]]);
+        }
+        assert!(eval(&nested, "string", json!({"s": "ab"})).is_err());
+        // A constant result is evaluated when the expression is compiled.
+        let constant = chain(20, json!("ab"), |v| json!(["concat", v.clone(), v]));
+        assert!(create_expression(&constant, &json!({"type": "string"}), None).is_err());
+        // Results within the limit, and strings that are not built, are unaffected.
+        let long = "x".repeat(MAX_BUILT_STRING + 1);
+        assert_eq!(eval(&json!(["to-string", ["get", "s"]]), "string", json!({"s": long})), Ok(json!(long)));
+        let within = chain(10, json!(["get", "s"]), |v| json!(["concat", v.clone(), v]));
+        assert_eq!(eval(&within, "string", json!({"s": "ab"})), Ok(json!("ab".repeat(1024))));
+    });
+}
+
+#[test]
+fn split_has_a_maximum_number_of_parts() {
+    let split = json!(["length", ["split", ["get", "s"], ""]]);
+    let at_limit = "x".repeat(MAX_SPLIT_PARTS);
+    assert_eq!(eval(&split, "number", json!({"s": at_limit})), Ok(json!(MAX_SPLIT_PARTS as f64)));
+    let over = "x".repeat(MAX_SPLIT_PARTS + 1);
+    let error = eval(&split, "number", json!({"s": over})).unwrap_err();
+    assert!(error.contains(&format!("limit of {MAX_SPLIT_PARTS} parts")) && error.contains("separator"), "{error}");
+
+    // A nonempty delimiter yields one more part than the number of matches.
+    let split = json!(["length", ["split", ["get", "s"], "駅"]]);
+    let at_limit = "駅".repeat(MAX_SPLIT_PARTS - 1);
+    assert_eq!(eval(&split, "number", json!({"s": at_limit})), Ok(json!(MAX_SPLIT_PARTS as f64)));
+    assert!(eval(&split, "number", json!({"s": "駅".repeat(MAX_SPLIT_PARTS)})).is_err());
+}
+
+#[test]
+fn generated_strings_count_utf8_bytes_and_include_join_separators() {
+    let spec = json!({"type": "string", "default": "fallback"});
+    for (operator, input) in [
+        ("concat", json!(["concat", "é", ["get", "s"], "é"])),
+        ("join", json!(["join", ["literal", ["é", "é"]], ["get", "s"]])),
+    ] {
+        let compiled = create_expression(&input, &spec, None).unwrap();
+        let fits = feature(json!({"s": "x".repeat(MAX_BUILT_STRING - 4)}));
+        let over = feature(json!({"s": "x".repeat(MAX_BUILT_STRING - 3)}));
+        let mut ctx = EvalCtx { feature: Some(&fits), ..Default::default() };
+        let text = compiled.evaluate_without_error_handling(&mut ctx).unwrap();
+        assert_eq!(text.as_str().unwrap().len(), MAX_BUILT_STRING);
+        ctx.feature = Some(&over);
+        let error = compiled.evaluate_without_error_handling(&mut ctx).unwrap_err();
+        assert!(error.message.starts_with(&format!("\"{operator}\" would build")), "{}", error.message);
+        assert_eq!(error.path, "");
+        assert_eq!(compiled.evaluate(&mut ctx).as_str(), Some("fallback"));
+    }
+}
+
+#[test]
+fn bound_values_held_at_once_are_limited() {
+    // Each binding holds a large array until the let ends.
+    let text = "x".repeat(MAX_SPLIT_PARTS);
+    let names: Vec<String> = (0..8).map(|i| format!("a{i}")).collect();
+    let mut expr = vec![json!("let")];
+    for name in &names {
+        expr.push(json!(name));
+        expr.push(json!(["split", ["get", "s"], ""]));
+    }
+    let lengths: Vec<Json> =
+        names.iter().map(|n| json!(["+", ["length", ["var", n]], ["length", ["var", n]]])).collect();
+    expr.push(json!(["+"].into_iter().map(Json::from).chain(lengths).collect::<Vec<_>>()));
+    let compiled = create_expression(&Json::Array(expr), &json!({"type": "number"}), None).unwrap();
+    let input = feature(json!({"s": text}));
+    let mut ctx = EvalCtx { feature: Some(&input), ..Default::default() };
+    let error = compiled.evaluate_without_error_handling(&mut ctx).unwrap_err();
+    // The third array exceeds the limit. The path leads to its first reference.
+    let limit = format!("{} MiB", MAX_BOUND_BYTES >> 20);
+    assert!(error.message.contains(&limit) && error.message.contains("evaluating \"a2\""), "{}", error.message);
+    assert_eq!(error.path, "[17][3][1][1]");
+}
+
+#[test]
+fn distance_to_far_longitudes_ends() {
+    // Upstream wraps longitude differences by steps of 360, which never ends this far out.
+    let line = json!({"type": "LineString", "coordinates": [[3, 3], [3.1e46, 3.9], [3, 4]]});
+    let compiled = create_expression(&json!(["distance", line]), &json!({"type": "number"}), None).unwrap();
+    let feature =
+        Feature { geom_type: Some("Point"), geometry: Some(vec![vec![[4096.0, 4096.0]]]), ..Default::default() };
+    let mut ctx = EvalCtx {
+        feature: Some(&feature),
+        canonical: Some(CanonicalTileId { z: 3, x: 4, y: 2 }),
+        ..Default::default()
+    };
+    let distance = compiled.evaluate_without_error_handling(&mut ctx).unwrap().as_f64().unwrap();
+    assert!(distance.is_finite(), "{distance}");
+}
+
+#[test]
+fn bound_values_are_released_when_their_let_ends() {
+    // More than the limit over all evaluations, but within it at any one time.
+    let expr = json!(["let", "a", ["split", ["get", "s"], ""], ["length", ["var", "a"]]]);
+    let compiled = create_expression(&expr, &json!({"type": "number"}), None).unwrap();
+    let input = feature(json!({"s": "x".repeat(MAX_SPLIT_PARTS)}));
+    let mut ctx = EvalCtx { feature: Some(&input), ..Default::default() };
+    for _ in 0..8 {
+        let length = compiled.evaluate_without_error_handling(&mut ctx).unwrap();
+        assert_eq!(length.as_f64(), Some(MAX_SPLIT_PARTS as f64));
+    }
+}
+
+#[test]
+fn image_candidates_preserve_concat_limits_and_short_circuiting() {
+    let expr = create_expression(
+        &json!(["coalesce", ["image", "pin"], ["image", ["concat", "駅", ["get", "id"]]]]),
+        &Json::Null,
+        None,
+    )
+    .unwrap();
+    let suffix = "x".repeat(MAX_BUILT_STRING - "駅".len());
+    let fits = feature(json!({"id": suffix}));
+    let over = feature(json!({"id": format!("{suffix}x")}));
+    let mut ctx = EvalCtx { feature: Some(&fits), ..Default::default() };
+    let images = [format!("駅{suffix}")];
+    ctx.available_images = Some(&images);
+    let Value::ResolvedImage(image) = expr.evaluate_without_error_handling(&mut ctx).unwrap() else { panic!() };
+    assert_eq!(image.name, images[0]);
+    assert!(image.available);
+
+    ctx.available_images = None;
+    assert_eq!(expr.evaluate_without_error_handling(&mut ctx).unwrap().as_str(), Some("pin"));
+    ctx.feature = Some(&over);
+    let err = expr.evaluate_without_error_handling(&mut ctx).unwrap_err();
+    assert_eq!(err.path, "[2][1]");
+    assert!(err.message.contains("concat"));
+
+    let pins = ["pin".to_owned()];
+    ctx.available_images = Some(&pins);
+    let Value::ResolvedImage(image) = expr.evaluate_without_error_handling(&mut ctx).unwrap() else { panic!() };
+    assert_eq!(image.name, "pin");
+}
+
+#[test]
+fn image_name_conversion_reports_the_innermost_exceeded_limit() {
+    let expr =
+        create_expression(&json!(["image", ["concat", "p", ["to-string", ["get", "id"]]]]), &Json::Null, None).unwrap();
+    // A one-element JSON array adds two quotes and two brackets.
+    for (id, path, op) in [
+        (json!(["a".repeat(MAX_BUILT_STRING - 3)]), "[1][2]", "to-string"),
+        (json!(["a".repeat(MAX_BUILT_STRING - 4)]), "[1]", "concat"),
+        (json!("a".repeat(MAX_BUILT_STRING + 1)), "[1]", "concat"),
+    ] {
+        let f = feature(json!({"id":id}));
+        let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+        let err = expr.evaluate_without_error_handling(&mut ctx).unwrap_err();
+        assert_eq!(err.path, path);
+        assert!(err.message.contains(op));
+    }
+}
+
+#[test]
+fn nested_json_counts_escaped_bytes_in_to_string_and_concat() {
+    for (expr, prefix) in [(json!(["to-string", ["get", "x"]]), ""), (json!(["concat", "駅", ["get", "x"]]), "駅")] {
+        let mut text = String::from("駅\"\n");
+        let encoded = json!({"label":text}).to_string();
+        text.push_str(&"x".repeat(MAX_BUILT_STRING - prefix.len() - encoded.len()));
+        let props = |value: &str| json!({"x":{"label":value}});
+        let result = eval(&expr, "string", props(&text)).unwrap();
+        assert_eq!(result.as_str().unwrap().len(), MAX_BUILT_STRING);
+        text.push('!');
+        let error = eval(&expr, "string", props(&text)).unwrap_err();
+        assert!(error.contains("would build a string longer"), "{expr} {error}");
+    }
+}
+
+#[test]
+fn the_binding_limit_names_the_shadowing_variable_and_its_path() {
+    // Both bindings are named "a". The path tells the inner one apart.
+    let big = json!(["split", ["get", "s"], ""]);
+    let pair = json!(["+", ["length", ["var", "a"]], ["length", ["var", "b"]]]);
+    let inner = json!(["let", "a", big, ["+", pair, ["length", ["var", "a"]]]]);
+    let expr = json!(["let", "a", big, "b", big, ["+", ["length", ["var", "a"]], ["length", ["var", "b"]], inner]]);
+    let compiled = create_expression(&expr, &json!({"type": "number"}), None).unwrap();
+    let input = feature(json!({"s": "x".repeat(MAX_SPLIT_PARTS)}));
+    let mut ctx = EvalCtx { feature: Some(&input), ..Default::default() };
+    let error = compiled.evaluate_without_error_handling(&mut ctx).unwrap_err();
+    assert!(error.message.contains("evaluating \"a\""), "{}", error.message);
+    assert_eq!(error.path, "[5][3][3][1][1][1]");
+}
+
+fn nested_expression(op: &str, depth: usize) -> Json {
+    let mut expr = if op == "all" { json!(["has", "x"]) } else { json!(["zoom"]) };
+    for _ in 1..depth {
+        let mut args = vec![Json::from(op)];
+        match op {
+            "all" => args.extend([json!(true), expr]),
+            "+" => args.extend([json!(1), expr]),
+            "case" => args.extend([json!(true), expr, json!(0)]),
+            "coalesce" => args.extend([expr, json!(0)]),
+            _ => unreachable!(),
+        }
+        expr = Json::Array(args);
+    }
+    expr
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn depth_limit_compiles_and_evaluates_on_one_mib_in_release() {
+    // Unoptimized native frames are much larger. Exercise the same inputs in debug.
+    std::thread::Builder::new()
+        .stack_size(if cfg!(debug_assertions) { 8 << 20 } else { 1 << 20 })
+        .spawn(|| {
+            for (op, ty, result) in [
+                ("all", "boolean", json!(true)),
+                ("+", "number", json!(128.0)),
+                ("case", "number", json!(1.0)),
+                ("coalesce", "number", json!(1.0)),
+            ] {
+                assert_eq!(eval(&nested_expression(op, 128), ty, json!({"x":1})).unwrap(), result, "{op}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn excessive_depth_is_reported_before_recursive_parsing() {
+    let expr = nested_expression("all", 129);
+    let errors = create_expression(&expr, &json!({}), None).err().unwrap();
+    assert!(errors[0].message.contains("ml-style-eval's limit of 128 levels of nesting"));
+    assert!(errors[0].message.contains("Flatten nested"));
+    assert_eq!(ml_style_eval::compile_filter(&expr, None).err().unwrap(), errors);
+
+    let literal = Json::Array(vec![json!("literal"), nested_expression("+", 128)]);
+    assert_eq!(create_expression(&literal, &json!({}), None).err().unwrap(), errors);
+    let mut function = json!({"property": "x"});
+    function["default"] = nested_expression("+", 128);
+    assert_eq!(create_expression(&function, &json!({}), None).err().unwrap(), errors);
+
+    let mut style = json!({"version":8,"layers":[{"id":"l","type":"line","paint":{}}]});
+    style["layers"][0]["paint"]["line-width"] = nested_expression("+", 129);
+    let diagnostics = ml_style_eval::style::StyleCompiler::new(&style).layer_diagnostics();
+    assert!(diagnostics.iter().any(|d| d.path.contains("line-width") && d.message.contains("128")));
+}

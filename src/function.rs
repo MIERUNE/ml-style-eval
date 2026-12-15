@@ -1,0 +1,325 @@
+//! Evaluate legacy functions directly. Expression conversion shares the input
+//! parsing, but style functions have their own fallback and interpolation rules.
+
+use crate::color::{Color, ColorSpace};
+use crate::convert::{FunctionType, Stop, by_zoom, stops};
+use crate::expression::{self, Interpolation};
+use crate::hash::HashMap;
+use crate::spec::EnumValues;
+use crate::value::{Formatted, ResolvedImage, js_number_to_string};
+use crate::{Feature, Spec, Value};
+use serde_json::Value as J;
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct LegacyFunction {
+    domain: Domain,
+    property: Option<String>,
+    kind: FunctionType,
+    base: f64,
+    fallback: Value,
+    output_type: String,
+    enum_values: EnumValues,
+    space: ColorSpace,
+}
+
+#[derive(Debug, Clone)]
+enum Domain {
+    Camera(Table),
+    Source(Table),
+    Composite(Samples<Table>),
+}
+
+#[derive(Debug, Clone)]
+struct Table {
+    samples: Samples<Value>,
+    // Indices keep only one copy of each output, also used by camera_outputs.
+    categories: Option<Categories>,
+}
+
+#[derive(Debug, Clone)]
+enum Categories {
+    // Share zero's key across both signs. RandomState also mixes the bits
+    // where integer-valued floats tend to differ.
+    Numbers(std::collections::HashMap<u64, usize>),
+    Text { key_type: &'static str, indices: HashMap<String, usize> },
+}
+
+#[derive(Debug, Clone)]
+struct Samples<T> {
+    rows: Vec<(f64, T)>,
+    sorted: bool,
+}
+
+impl<T> Samples<T> {
+    fn new(rows: Vec<(f64, T)>) -> Self {
+        let sorted = rows.is_sorted_by(|a, b| a.0 <= b.0);
+        Self { rows, sorted }
+    }
+
+    fn labels(&self) -> Vec<f64> {
+        self.rows.iter().map(|(label, _)| *label).collect()
+    }
+
+    // Ordered stops are the common case. Retain the original order and last
+    // matching stop for permissively accepted, out-of-order input.
+    fn sample(&self, x: f64, base: Option<f64>, read: impl Fn(&T) -> Value, f: &LegacyFunction) -> Value {
+        let Some((first, start)) = self.rows.first() else { return f.fallback.clone() };
+        let (last, end) = self.rows.last().unwrap();
+        if self.rows.len() == 1 || x <= *first {
+            return read(start);
+        }
+        if x >= *last {
+            return read(end);
+        }
+        let lower = if self.sorted {
+            self.rows.partition_point(|(label, _)| *label <= x).saturating_sub(1)
+        } else {
+            self.rows.iter().rposition(|(label, _)| *label <= x).unwrap_or(0)
+        };
+        let (lo, a) = &self.rows[lower];
+        let left = read(a);
+        let Some(base) = base else { return left };
+        let (hi, b) = &self.rows[lower + 1];
+        let right = read(b);
+        if left.is_null() || right.is_null() {
+            return Value::Null;
+        }
+        let t = Interpolation::Exponential(base).factor(x, *lo, *hi);
+        interpolate(&f.output_type, &left, &right, t, f.space)
+    }
+}
+
+impl Categories {
+    fn compile<'a>(rows: impl ExactSizeIterator<Item = Stop<'a>> + Clone) -> Self {
+        let key_type = match rows.clone().next().map(|(input, _)| input) {
+            Some(J::Number(_)) => "number",
+            Some(J::Bool(_)) => "boolean",
+            Some(J::String(_)) | None => "string",
+            _ => "object",
+        };
+
+        // Mixed stops can share a text key (e.g. 2 and "2"). Keep the
+        // permissive legacy lookup for those definitions.
+        if key_type == "number" && rows.clone().all(|(input, _)| input.as_f64().is_some()) {
+            let indices = rows.enumerate().map(|(i, (input, _))| (crate::hash::number_key(input.as_f64().unwrap()), i));
+            return Self::Numbers(indices.collect());
+        }
+
+        let indices = rows
+            .enumerate()
+            .map(|(i, (input, _))| {
+                let key = match input {
+                    J::String(s) => s.clone(),
+                    J::Number(n) => js_number_to_string(n.as_f64().unwrap_or(f64::NAN)),
+                    J::Bool(b) => b.to_string(),
+                    J::Null => "null".into(),
+                    _ => String::new(),
+                };
+                (key, i)
+            })
+            .collect();
+        Self::Text { key_type, indices }
+    }
+
+    fn index(&self, input: &Value) -> Option<usize> {
+        match self {
+            Self::Numbers(indices) => indices.get(&crate::hash::number_key(input.as_f64()?)).copied(),
+            Self::Text { key_type, indices } if legacy_type_name(input) == *key_type => {
+                let owned;
+                let label = match input {
+                    Value::String(s) => s.as_ref(),
+                    Value::Bool(true) => "true",
+                    Value::Bool(false) => "false",
+                    other => {
+                        owned = other.to_js_string();
+                        &owned
+                    }
+                };
+                indices.get(label).copied()
+            }
+            Self::Text { .. } => None,
+        }
+    }
+}
+
+impl Table {
+    fn compile<'a>(rows: impl ExactSizeIterator<Item = Stop<'a>> + Clone, kind: FunctionType, spec: &Spec<'_>) -> Self {
+        let categories = (kind == FunctionType::Categorical).then(|| Categories::compile(rows.clone()));
+        let samples = rows
+            .map(|(input, output)| {
+                (input.as_f64().unwrap_or(f64::NAN), decode_function_output(output, spec).unwrap_or(Value::Null))
+            })
+            .collect();
+        Self { samples: Samples::new(samples), categories }
+    }
+
+    fn evaluate(&self, input: &Value, base: f64, f: &LegacyFunction) -> Value {
+        match f.kind {
+            FunctionType::Identity => f.identity(input).unwrap_or_else(|| f.fallback.clone()),
+            FunctionType::Categorical => match self.categories.as_ref().and_then(|map| map.index(input)) {
+                Some(index) => self.samples.rows[index].1.clone(),
+                None => f.fallback.clone(),
+            },
+            FunctionType::Interval | FunctionType::Exponential => {
+                let Value::Number(x) = input else { return f.fallback.clone() };
+                let base = (f.kind == FunctionType::Exponential).then_some(base);
+                self.samples.sample(*x, base, Value::clone, f)
+            }
+        }
+    }
+}
+
+fn legacy_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Bool(_) => "boolean",
+        Value::Array(_) => "array",
+        Value::Null => "null",
+        _ => "object",
+    }
+}
+
+fn decode_function_output(json: &J, spec: &Spec<'_>) -> Option<Value> {
+    crate::decode_property_value(json, spec.ty)
+}
+
+impl LegacyFunction {
+    pub fn new(params: &J, spec: &J) -> Option<Self> {
+        Self::compile(params, &Spec::from_json(spec))
+    }
+
+    pub(crate) fn compile(params: &J, spec: &Spec<'_>) -> Option<Self> {
+        let kind = FunctionType::parse(params, spec.interpolated)?;
+        let space = match params["colorSpace"].as_str().unwrap_or("rgb") {
+            "rgb" => ColorSpace::Rgb,
+            "lab" => ColorSpace::Lab,
+            "hcl" => ColorSpace::Hcl,
+            "oklab" => ColorSpace::Oklab,
+            "oklch" => ColorSpace::Oklch,
+            _ => return None,
+        };
+        let typed = matches!(spec.ty, "color" | "padding" | "numberArray" | "colorArray");
+        let fallback = params
+            .get("default")
+            .filter(|d| !typed || crate::value::json_truthy(d))
+            .and_then(|d| decode_function_output(d, spec))
+            .or_else(|| spec.default_json().and_then(|d| decode_function_output(d, spec)))
+            .unwrap_or(Value::Null);
+        let rows = params["stops"].as_array().map_or(&[][..], Vec::as_slice);
+        let domain = if rows.first().is_some_and(|row| row[0].is_object()) {
+            // A numeric zoom is a JS number. Group integer and float spellings
+            // together, including the two signs of zero.
+            let groups = by_zoom(rows, |label| crate::hash::number_key(label.as_f64().unwrap_or_default()));
+            let tables = groups
+                .into_iter()
+                .map(|(zoom, group)| (f64::from_bits(zoom), Table::compile(group.into_iter(), kind, spec)))
+                .collect();
+            Domain::Composite(Samples::new(tables))
+        } else {
+            let table = Table::compile(stops(rows), kind, spec);
+            if params.get("property").is_some() { Domain::Source(table) } else { Domain::Camera(table) }
+        };
+        Some(Self {
+            domain,
+            kind,
+            fallback,
+            space,
+            property: params["property"].as_str().map(str::to_owned),
+            base: params["base"].as_f64().unwrap_or(1.0),
+            output_type: spec.ty.to_owned(),
+            enum_values: if kind == FunctionType::Identity && spec.ty == "enum" {
+                spec.enum_values()
+            } else {
+                EnumValues::Static(&[])
+            },
+        })
+    }
+
+    pub fn is_zoom_dependent(&self) -> bool {
+        !matches!(self.domain, Domain::Source(_))
+    }
+
+    pub fn is_composite(&self) -> bool {
+        matches!(self.domain, Domain::Composite(_))
+    }
+
+    pub(crate) fn property(&self) -> Option<&str> {
+        self.property.as_deref()
+    }
+
+    pub(crate) fn camera_outputs(&self) -> impl Iterator<Item = &Value> {
+        let Domain::Camera(table) = &self.domain else { unreachable!("only camera functions expand tokens") };
+        table.samples.rows.iter().map(|(_, value)| value).chain(std::iter::once(&self.fallback))
+    }
+
+    /// Return the top-level stop labels and exponential interpolation, if any.
+    pub fn zoom_curve(&self) -> (Vec<f64>, Option<Interpolation>) {
+        let labels = match &self.domain {
+            Domain::Composite(tables) => tables.labels(),
+            Domain::Camera(table) | Domain::Source(table) => table.samples.labels(),
+        };
+        let interpolation = (self.kind == FunctionType::Exponential).then_some(Interpolation::Exponential(self.base));
+        (labels, interpolation)
+    }
+
+    pub fn evaluate(&self, zoom: f64, feature: Option<&Feature>) -> Value {
+        let input = || feature?.properties.get(self.property()?);
+        match &self.domain {
+            Domain::Camera(table) => table.evaluate(&Value::Number(zoom), self.base, self),
+            Domain::Source(table) => {
+                input().map_or_else(|| self.fallback.clone(), |v| table.evaluate(v, self.base, self))
+            }
+            Domain::Composite(tables) => {
+                let value = input();
+                tables.sample(
+                    zoom,
+                    Some(self.base),
+                    |table| value.map_or_else(|| self.fallback.clone(), |v| table.evaluate(v, 1.0, self)),
+                    self,
+                )
+            }
+        }
+    }
+
+    fn identity(&self, value: &Value) -> Option<Value> {
+        match self.output_type.as_str() {
+            "color" => Color::parse(value.as_str()?).map(Value::Color),
+            "formatted" => Some(Value::Formatted(Arc::new(Formatted::from_string(value.to_js_string())))),
+            "resolvedImage" => {
+                let name = value.to_js_string();
+                (!name.is_empty()).then(|| Value::ResolvedImage(Arc::new(ResolvedImage { name, available: false })))
+            }
+            ty @ ("padding" | "numberArray" | "colorArray") => expression::convert_property_array(ty, value),
+            "enum" => {
+                let name = value.as_str()?;
+                self.enum_values.contains(name).then(|| value.clone())
+            }
+            ty => (ty == legacy_type_name(value)).then(|| value.clone()),
+        }
+    }
+}
+
+/// Types without an interpolation rule retain the value of the lower stop.
+fn interpolate(spec_type: &str, a: &Value, b: &Value, t: f64, space: ColorSpace) -> Value {
+    let lerp = |x, y| expression::lerp_number(x, y, t);
+    match (spec_type, a, b) {
+        ("number", Value::Number(x), Value::Number(y)) => Value::Number(lerp(*x, *y)),
+        ("color", Value::Color(x), Value::Color(y)) => Value::Color(Color::interpolate(x, y, t, space)),
+        ("padding", Value::Padding(x), Value::Padding(y)) => Value::Padding(expression::lerp_padding(x, y, t)),
+        ("numberArray", Value::NumberArray(x), Value::NumberArray(y)) if x.len() == y.len() => {
+            Value::NumberArray(Arc::new(x.iter().zip(y.iter()).map(|(p, q)| lerp(*p, *q)).collect()))
+        }
+        ("colorArray", Value::ColorArray(x), Value::ColorArray(y)) if x.len() == y.len() => Value::ColorArray(
+            Arc::new(x.iter().zip(y.iter()).map(|(p, q)| Color::interpolate(p, q, t, space)).collect()),
+        ),
+        ("array", Value::Array(x), Value::Array(y)) => Value::Array(Arc::new(
+            x.iter()
+                .zip(y.iter())
+                .map(|(p, q)| Value::Number(lerp(p.as_f64().unwrap_or(f64::NAN), q.as_f64().unwrap_or(f64::NAN))))
+                .collect(),
+        )),
+        _ => a.clone(),
+    }
+}

@@ -1,0 +1,288 @@
+//! A row in the caller's output is the storage for an already evaluated
+//! combination of tag values. Its offset is only valid during this call.
+use super::FilterPlan;
+use crate::{EvalCtx, Feature, Properties, hash::HashMap};
+use std::{collections::hash_map::Entry, sync::Arc};
+
+const MAX_KEYS: usize = 12;
+const MAX_ROWS: usize = 1024;
+const SAMPLE: usize = 32;
+const EARLY_SAMPLE: usize = 8;
+const MAX_DENSE_VALUES: usize = 8192;
+
+#[derive(Debug)]
+pub(super) struct Inputs {
+    keys: Vec<Arc<str>>,
+    geometry: bool,
+}
+
+impl Inputs {
+    fn collect(plan: &FilterPlan) -> Option<Self> {
+        let mut keys = Vec::new();
+        let mut geometry = false;
+        for f in &plan.filters {
+            // Reject dynamic property names, feature IDs, geometry coordinates
+            // and other per-feature inputs we cannot represent by tag indices.
+            let (names, uses_type) = f.filter_inputs()?;
+            geometry |= uses_type;
+            for key in names {
+                if !keys.contains(&key) {
+                    if keys.len() == MAX_KEYS {
+                        return None;
+                    }
+                    keys.push(key);
+                }
+            }
+        }
+        Some(Self { keys, geometry })
+    }
+}
+
+fn stop_sampling(i: usize, unique: usize, width: usize) -> bool {
+    (i == EARLY_SAMPLE && width <= 16 && unique == i) || (i == SAMPLE && unique > 3 * SAMPLE / 4)
+}
+
+// Keep the dictionary-indexed loop separate from the general hash lookup.
+#[inline(never)]
+fn one_key<'a>(
+    run: &'a [Feature],
+    table: &crate::TagTable,
+    slots: &[Option<usize>],
+    rows: &mut [bool],
+    width: usize,
+    evaluate: &mut impl FnMut(&'a Feature, &mut [bool]),
+) -> (usize, usize) {
+    let missing = table.values.len();
+    let mut seen = vec![usize::MAX; missing + 1];
+    let mut unique = 0;
+    let mut done = 0;
+    let mut copied = 0;
+    for (i, feature) in run.iter().enumerate() {
+        if stop_sampling(i, unique, width) {
+            break;
+        }
+        let Properties::Tags(_, start, end) = feature.properties else { unreachable!() };
+        let Some(tags) = table.pairs(start, end) else { break };
+        let index = tags
+            .iter()
+            .rev()
+            .find_map(|[key, value]| {
+                let value = *value as usize;
+                (slots.get(*key as usize) == Some(&Some(0)) && value < missing).then_some(value)
+            })
+            .unwrap_or(missing);
+        let previous = &mut seen[index];
+        if *previous == usize::MAX {
+            evaluate(feature, &mut rows[done..done + width]);
+            *previous = done;
+            unique += 1;
+        } else {
+            rows.copy_within(*previous..*previous + width, done);
+            copied += 1;
+        }
+        done += width;
+    }
+    (done, copied)
+}
+
+fn memoize<'a, K: Copy + Eq + std::hash::Hash>(
+    run: &'a [Feature],
+    table: &crate::TagTable,
+    rows: &mut [bool],
+    width: usize,
+    evaluate: &mut impl FnMut(&'a Feature, &mut [bool], K),
+    key_for: impl Fn(&Feature, &[[u32; 2]]) -> Option<K>,
+) -> (usize, usize) {
+    let mut done = 0;
+    let mut copied = 0;
+    let mut seen = HashMap::with_capacity_and_hasher(EARLY_SAMPLE, Default::default());
+    for (i, f) in run.iter().enumerate() {
+        // Narrow plans need frequent hits to repay the lookup.
+        // Give wider, more expensive plans the full sample.
+        if stop_sampling(i, seen.len(), width) {
+            break;
+        }
+        let Properties::Tags(_, start, end) = f.properties else { unreachable!() };
+        let Some(tags) = table.pairs(start, end) else { break };
+        let Some(key) = key_for(f, tags) else { break };
+        let room = seen.len() < MAX_ROWS;
+        match seen.entry(key) {
+            Entry::Occupied(entry) => {
+                let previous = *entry.get();
+                rows.copy_within(previous..previous + width, done);
+                copied += 1;
+            }
+            Entry::Vacant(entry) => {
+                evaluate(f, &mut rows[done..done + width], key);
+                if room {
+                    entry.insert(done);
+                }
+            }
+        }
+        done += width;
+    }
+    (done, copied)
+}
+
+impl FilterPlan {
+    /// Evaluate every filter for each feature using the globals, state, tile
+    /// and available images from `ctx`. The feature in `ctx` is ignored.
+    /// Results are in feature order, with one row in filter order per feature.
+    /// Returns the number of rows copied from an identical input in this call.
+    ///
+    /// Reuse is confined to a contiguous run sharing one MVT dictionary.
+    /// Object properties, unsupported filters and high-cardinality inputs
+    /// use the same evaluation path as [`Self::evaluate`].
+    ///
+    /// ```
+    /// use ml_style_eval::{EvalCtx, Feature, FilterPlan, compile_filter};
+    /// use serde_json::json;
+    /// use std::sync::Arc;
+    ///
+    /// let points = compile_filter(&json!(["==", ["geometry-type"], "Point"]), None).unwrap();
+    /// let plan = FilterPlan::compile(&[Arc::new(points)], 0.);
+    /// let features = ["Point", "LineString"].map(|ty| Feature {
+    ///     geom_type: Some(ty), ..Default::default()
+    /// });
+    /// let mut rows = [false; 2];
+    /// plan.evaluate_many(&EvalCtx::default(), &features, &mut rows);
+    /// assert_eq!(rows, [true, false]);
+    /// ```
+    ///
+    /// # Panics
+    /// Panics unless `out.len() == features.len() * number_of_filters`.
+    pub fn evaluate_many(&self, ctx: &EvalCtx, features: &[Feature], out: &mut [bool]) -> usize {
+        let width = self.filters.len();
+        assert_eq!(features.len().checked_mul(width), Some(out.len()));
+        if width == 0 || features.is_empty() {
+            return 0;
+        }
+        let mut current = EvalCtx { globals: ctx.globals.clone(), feature: None, ..*ctx };
+        let mut scan = self.scan();
+        let mut evaluate = |scan: &mut super::FilterScan, f, row: &mut [bool]| {
+            current.feature = Some(f);
+            scan.evaluate(&mut current, row);
+        };
+        let mut copied = 0;
+        let mut offset = 0;
+        for run in features.chunk_by(|a, b| match (&a.properties, &b.properties) {
+            (Properties::Tags(a, ..), Properties::Tags(b, ..)) => Arc::ptr_eq(a, b),
+            (Properties::Object(_), Properties::Object(_)) => true,
+            _ => false,
+        }) {
+            let len = run.len() * width;
+            let rows = &mut out[offset..offset + len];
+            offset += len;
+            let mut done = 0;
+            if (run.len() >= SAMPLE || (width >= 8 && run.len() >= EARLY_SAMPLE))
+                && let Properties::Tags(table, ..) = &run[0].properties
+                && table.keys.len() <= 1024
+                && table.values.len() <= u32::MAX as usize
+                && let Some(inputs) = self.batch_inputs.get_or_init(|| Inputs::collect(self))
+            {
+                let slots: Vec<_> = table.keys.iter().map(|k| inputs.keys.iter().position(|key| key == k)).collect();
+                // With a single property, dictionary indices can address rows
+                // directly. Limit initialization for sparse or small samples.
+                if inputs.keys.len() == 1
+                    && !inputs.geometry
+                    && table.values.len() < MAX_DENSE_VALUES
+                    && table.values.len() <= run.len().saturating_mul(2)
+                {
+                    let (written, reused) =
+                        one_key(run, table, &slots, rows, width, &mut |f, row| evaluate(&mut scan, f, row));
+                    done = written;
+                    copied += reused;
+                } else {
+                    let bits = (usize::BITS - table.values.len().leading_zeros()) as usize;
+                    let geometry_bits = 2 * usize::from(inputs.geometry);
+                    let (written, reused) = if bits * inputs.keys.len() + geometry_bits <= 64 {
+                        // Zero denotes a missing tag. Index + 1 fits even when the
+                        // dictionary length is a power of two. No bits are truncated.
+                        let field = (1u64 << bits) - 1;
+                        let shifts: Vec<_> =
+                            slots.iter().map(|slot| slot.map_or(64, |i| (i * bits + geometry_bits) as u8)).collect();
+                        let dispatch = self.dispatch.as_ref().and_then(|(name, groups)| {
+                            if !self.zooms.contains(&ctx.globals.zoom)
+                                || !ctx.globals.zoom.is_finite()
+                                || table.values.len() >= MAX_DENSE_VALUES
+                            {
+                                return None;
+                            }
+                            let slot = inputs.keys.iter().position(|k| k.as_ref() == name)?;
+                            Some((slot * bits + geometry_bits, groups))
+                        });
+                        // Cache hits and misses by dictionary index, never across runs.
+                        // Other inputs still determine the result within the selected group.
+                        let mut cache = vec![None; if dispatch.is_some() { table.values.len() + 1 } else { 0 }];
+                        let mut local = EvalCtx { globals: ctx.globals.clone(), feature: None, ..*ctx };
+                        memoize(
+                            run,
+                            table,
+                            rows,
+                            width,
+                            &mut |f, row, packed: u64| {
+                                let Some((shift, groups)) = dispatch else {
+                                    evaluate(&mut scan, f, row);
+                                    return;
+                                };
+                                let index = ((packed >> shift) & field) as usize;
+                                let group = cache[index].get_or_insert_with(|| {
+                                    let value = if index == 0 { &crate::Value::Null } else { &table.values[index - 1] };
+                                    super::Key::new(value).and_then(|k| groups.get(&k))
+                                });
+                                local.feature = Some(f);
+                                row.fill(false);
+                                self.common.run(&self.filters, &mut local, f, row, Some(&mut scan.cache));
+                                if let Some(g) = group {
+                                    g.run(&self.filters, &mut local, f, row, Some(&mut scan.cache));
+                                }
+                            },
+                            |f, tags| {
+                                let mut key = if inputs.geometry {
+                                    match f.geom_type {
+                                        None => 0u64,
+                                        Some("Point") => 1,
+                                        Some("LineString") => 2,
+                                        Some("Polygon") => 3,
+                                        Some(_) => return None,
+                                    }
+                                } else {
+                                    0
+                                };
+                                for &[k, v] in tags {
+                                    if let Some(&shift) = shifts.get(k as usize)
+                                        && shift < 64
+                                        && (v as usize) < table.values.len()
+                                    {
+                                        // Replace the field so the last valid tag wins.
+                                        key = (key & !(field << shift)) | ((u64::from(v) + 1) << shift);
+                                    }
+                                }
+                                Some(key)
+                            },
+                        )
+                    } else {
+                        memoize(run, table, rows, width, &mut |f, row, _| evaluate(&mut scan, f, row), |f, tags| {
+                            let mut values = [u32::MAX; MAX_KEYS];
+                            // As in Properties::get, the last valid tag for a key wins.
+                            for pair in tags {
+                                if let Some(&Some(slot)) = slots.get(pair[0] as usize)
+                                    && (pair[1] as usize) < table.values.len()
+                                {
+                                    values[slot] = pair[1];
+                                }
+                            }
+                            Some((values, if inputs.geometry { f.geom_type } else { None }))
+                        })
+                    };
+                    done = written;
+                    copied += reused;
+                }
+            }
+            for (f, row) in run[done / width..].iter().zip(rows[done..].chunks_exact_mut(width)) {
+                evaluate(&mut scan, f, row);
+            }
+        }
+        copied
+    }
+}

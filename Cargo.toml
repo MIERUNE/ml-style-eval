@@ -1,0 +1,63 @@
+[package]
+name = "ml-style-eval"
+version = "0.1.0"
+description = "Compile and evaluate MapLibre Style Spec expressions, filters, and layer properties"
+edition = "2024"
+rust-version = "1.100"
+license = "BSD-3-Clause"
+
+# Keep lint settings local when this crate is a path dependency of a workspace.
+[lints]
+
+[profile.release]
+lto = true
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+indexmap = "2"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+prost = "0.14"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[features]
+# Both testing features and the APIs they expose are outside the SemVer guarantees.
+# Cross-check compiled expression results against the tree evaluator.
+internal-verify-vm = []
+# Backend switches, inspection and counters for tests and benchmarks.
+internal-testing = []
+
+[[bench]]
+name = "compile"
+harness = false
+
+[[bench]]
+name = "evaluate"
+harness = false
+
+[[bench]]
+name = "feature_ops"
+harness = false
+
+[[bench]]
+name = "spatial"
+harness = false
+
+[[bench]]
+name = "color"
+harness = false
+
+[[bench]]
+name = "styles"
+harness = false
+
+[[bench]]
+name = "zoom"
+harness = false
+
+[[bench]]
+name = "plans"
+harness = false
