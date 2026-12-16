@@ -167,14 +167,15 @@ jobs:
             features: internal-verify-vm
           - os: ubuntu-24.04
             features: archive
+          # Cargo accepts space-separated features. Cache keys cannot contain commas.
           - os: ubuntu-24.04
-            features: internal-testing,internal-verify-vm,archive
+            features: internal-testing internal-verify-vm archive
           - os: ubuntu-24.04-arm
-            features: internal-testing,internal-verify-vm
+            features: internal-testing internal-verify-vm
           - os: macos-15
-            features: internal-testing,internal-verify-vm
+            features: internal-testing internal-verify-vm
           - os: windows-2025
-            features: internal-testing,internal-verify-vm
+            features: internal-testing internal-verify-vm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
