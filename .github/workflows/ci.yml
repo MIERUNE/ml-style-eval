@@ -45,6 +45,50 @@ jobs:
       - run: cargo build --locked --lib --no-default-features --features archive --target thumbv7em-none-eabihf
       - run: cargo test --locked --no-default-features
 
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools-preview
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      - name: Collect unit and integration test coverage
+        run: cargo llvm-cov --locked --all-features --lib --tests --lcov --output-path target/lcov.info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: target/lcov.info
+          if-no-files-found: error
+          retention-days: 7
+
+  codecov:
+    needs: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Keep OIDC permissions out of the job that executes the code under test.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ${{ runner.temp }}/coverage/lcov.info
+          disable_search: true
+          fail_ci_if_error: true
+          # Public fork PRs upload without credentials.
+          use_oidc: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+
   semver:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

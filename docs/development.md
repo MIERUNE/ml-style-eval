@@ -55,6 +55,19 @@ node scripts/filter-syntax.ts "$style_spec_package" "$render_tests" > tests/comp
 cargo test --lib syntax_matches_upstream_is_expression_filter
 ```
 
+## Code coverage
+
+CI measures native unit and integration tests with all features enabled. Each run keeps the LCOV report as the `coverage` artifact for seven days and uploads it to [Codecov](https://app.codecov.io/gh/MIERUNE/ml-style-vm). Doctests, WebAssembly and separate feature configurations run outside this report.
+
+To inspect uncovered lines locally, install [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and run the following commands.
+
+```sh
+rustup component add llvm-tools-preview
+cargo llvm-cov --locked --all-features --lib --tests --html
+```
+
+Open `target/llvm-cov/html/index.html` in a browser.
+
 ## Tests and generated data
 
 Run `cargo test --locked` for unit tests, documentation examples and 641 expression fixtures. Use `cargo test --locked --features internal-verify-vm` to cross-check successful compiled expression results against the tree evaluator.
