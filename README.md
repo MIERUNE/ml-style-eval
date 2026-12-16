@@ -74,8 +74,8 @@ The `internal-testing` and `internal-verify-vm` features and their APIs are outs
 - [Benchmarks](docs/benchmarks.md)
 - [Development and testing](docs/development.md)
 
-## License
+## License and acknowledgments
+
+ml-style-eval is an experimental project inspired by [ml2drender](https://github.com/Kanahiro/ml2drender). Many parts of the implementation are based on or ported from [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) and the [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec).
 
 See [LICENSE](LICENSE) for the BSD-3-Clause terms and third-party notices.
-
-This project is inspired by [ml2drender](https://github.com/Kanahiro/ml2drender).
