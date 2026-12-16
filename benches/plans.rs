@@ -5,7 +5,7 @@ mod mvt;
 mod style_runner;
 #[path = "support/timing.rs"]
 mod timing;
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Value,
     plan::LayerPlan,
     style::{Document, IncrementalCompiler, LayerType, Paint, StyleCompiler},

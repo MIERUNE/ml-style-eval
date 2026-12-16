@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Kind, Value, analysis::Dependencies as D, compile_expression, compile_filter, style::StyleCompiler,
 };
 use serde_json::{Value as J, json};
@@ -21,7 +21,7 @@ fn ordinary_and_explicit_object_reads() {
 
 #[test]
 fn folding_uses_the_selected_overload_and_keeps_errors_lazy() {
-    use ml_style_eval::analysis::ExecutionPath;
+    use ml_style_vm::analysis::ExecutionPath;
     for op in ["get", "has"] {
         let literal = json!([op, "key", ["literal", {"key": 3}]]);
         let folded = compile_expression(&literal, &J::Null, None).unwrap();
@@ -177,7 +177,7 @@ fn angles_are_live_filter_inputs_and_invalid_in_properties() {
     for (op, dep) in [("pitch", D::PITCH), ("bearing", D::BEARING)] {
         let filter = compile_filter(&json!(["all", ["has", "label"], ["==", [op], 0]]), None).unwrap();
         assert_eq!(filter.dependencies(), D::FEATURE_PROPERTIES | dep);
-        assert_eq!(filter.property_keys(), ml_style_eval::analysis::PropertyKeys::Known(["label".into()].into()));
+        assert_eq!(filter.property_keys(), ml_style_vm::analysis::PropertyKeys::Known(["label".into()].into()));
         let angle = compile_expression(&json!([op]), &J::Null, None).unwrap();
         let mut ctx = EvalCtx::default();
         assert_eq!(angle.evaluate(&ctx).as_f64(), Some(0.0));

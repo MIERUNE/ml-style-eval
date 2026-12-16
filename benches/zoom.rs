@@ -2,7 +2,7 @@
 #[path = "support/timing.rs"]
 mod timing;
 
-use ml_style_eval::{EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
 use serde_json::json;
 use std::hint::black_box;
 use timing::{now, report};

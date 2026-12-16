@@ -29,7 +29,7 @@ pub(crate) trait Section {
 /// A key from one root section of the bundled style reference.
 ///
 /// ```compile_fail
-/// fn fields<K: ml_style_eval::style::RootKey>() { let _ = K::FIELDS; }
+/// fn fields<K: ml_style_vm::style::RootKey>() { let _ = K::FIELDS; }
 /// ```
 #[expect(private_bounds, reason = "Only generated keys may access section metadata")]
 pub trait RootKey: Section + Copy + Eq + core::fmt::Debug + for<'a> PropertyName<'a, Self> {
@@ -47,7 +47,7 @@ pub trait RootKey: Section + Copy + Eq + core::fmt::Debug + for<'a> PropertyName
 /// Keys from other sections are rejected at compile time.
 ///
 /// ```compile_fail
-/// use ml_style_eval::style::{Light, RootProperties, Sky};
+/// use ml_style_vm::style::{Light, RootProperties, Sky};
 /// fn example(light: &RootProperties<Light>) {
 ///     light.evaluate(Sky::SkyColor, 14.);
 /// }

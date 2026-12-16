@@ -4,7 +4,7 @@
 //! Overriding the state at evaluation time must match a static compile whose declared
 //! defaults already hold the merged values. Every evaluation object is built once and
 //! reused across state changes to expose stale caches.
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, GeometryType, GlobalState, Properties, TagTable, Value,
     analysis::Dependencies,
     plan::{FilterBatch, FilterPlan, LayerPlan, LineProgram, PartialLinePlan},
@@ -253,7 +253,7 @@ fn merged_state(
     merged
 }
 
-fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_eval::Expression {
+fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_vm::Expression {
     oracle.iter().filter_map(|l| l.filter()).nth(i).unwrap()
 }
 

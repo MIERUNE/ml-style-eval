@@ -176,7 +176,7 @@ impl FilterPlan {
     /// use the same evaluation path as [`Self::evaluate`].
     ///
     /// ```
-    /// use ml_style_eval::{EvalCtx, Feature, GeometryType, plan::FilterPlan, compile_filter};
+    /// use ml_style_vm::{EvalCtx, Feature, GeometryType, plan::FilterPlan, compile_filter};
     /// use serde_json::json;
     /// use std::sync::Arc;
     ///

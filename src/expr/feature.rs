@@ -301,7 +301,7 @@ impl TagRange {
 /// Shared dictionary and flat tag storage for an MVT layer.
 ///
 /// ```
-/// use ml_style_eval::{Properties, TagTable, TagValue};
+/// use ml_style_vm::{Properties, TagTable, TagValue};
 /// let table = TagTable::from_tags(
 ///     vec!["class".into()],
 ///     vec![TagValue::String("road".into())],

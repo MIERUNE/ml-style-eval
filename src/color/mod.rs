@@ -13,14 +13,14 @@ pub use css::parse_css_color;
 /// RGBA and [Self::premultiplied_rgba] for compositing.
 ///
 /// ```
-/// use ml_style_eval::color::Color;
+/// use ml_style_vm::color::Color;
 /// let red = Color::new(1., 0., 0., 0.);
 /// assert_eq!(red.rgba(), [1., 0., 0., 0.]);
 /// assert_eq!(red.premultiplied_rgba(), [0.; 4]);
 /// ```
 ///
 /// ```compile_fail
-/// let mut color = ml_style_eval::color::Color::BLACK;
+/// let mut color = ml_style_vm::color::Color::BLACK;
 /// color.a = 0.5;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]

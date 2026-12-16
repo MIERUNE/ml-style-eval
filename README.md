@@ -1,6 +1,6 @@
-# ml-style-eval
+# ml-style-vm
 
-A Rust library for evaluating [MapLibre Style Spec](https://maplibre.org/maplibre-style-spec/) expressions with a bytecode VM.
+A bytecode virtual machine for [MapLibre Style Spec](https://maplibre.org/maplibre-style-spec/) expressions, written in Rust.
 
 Supports filters, layer properties, style validation, static analysis, and optimization.
 
@@ -9,7 +9,7 @@ Runs on native targets and WebAssembly.
 ## Example
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, Object, Properties, Value, compile_filter};
+use ml_style_vm::{EvalCtx, Feature, Object, Properties, Value, compile_filter};
 use serde_json::json;
 
 let filter = compile_filter(&json!(["==", ["get", "class"], "primary"]), None).unwrap();
@@ -76,6 +76,6 @@ The `internal-testing` and `internal-verify-vm` features and their APIs are outs
 
 ## License and acknowledgments
 
-ml-style-eval is an experimental project inspired by [ml2drender](https://github.com/Kanahiro/ml2drender). Many parts of the implementation are based on or ported from [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) and the [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec).
+ml-style-vm is an experimental project inspired by [ml2drender](https://github.com/Kanahiro/ml2drender). Many parts of the implementation are based on or ported from [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) and the [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec).
 
 See [LICENSE](LICENSE) for the BSD-3-Clause terms and third-party notices.

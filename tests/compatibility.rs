@@ -1,4 +1,4 @@
-use ml_style_eval::style::{StyleCompiler, optimize};
+use ml_style_vm::style::{StyleCompiler, optimize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -38,7 +38,7 @@ fn optimizer_compatibility_cases() {
 
 #[test]
 fn outline_follows_fill_only_when_absent() {
-    use ml_style_eval::style::Paint;
+    use ml_style_vm::style::Paint;
     let style = json!({"layers":[
         {"id":"a","type":"fill","paint":{"fill-color":"red"}},
         {"id":"b","type":"fill","paint":{"fill-outline-color":null}},
@@ -56,7 +56,7 @@ fn outline_follows_fill_only_when_absent() {
 
 #[test]
 fn explicit_overlap_takes_precedence_over_legacy_flags() {
-    use ml_style_eval::{EvalCtx, style::Layout};
+    use ml_style_vm::{EvalCtx, style::Layout};
     let style = json!({"layers":[
         {"id":"a","type":"symbol","layout":{"icon-allow-overlap":true}},
         {"id":"b","type":"symbol","layout":{"icon-allow-overlap":true,"icon-overlap":"never",

@@ -1,5 +1,5 @@
-use ml_style_eval::GeometryType;
-use ml_style_eval::{
+use ml_style_vm::GeometryType;
+use ml_style_vm::{
     EvalCtx, Feature, PropValue, Properties, TagTable, Value, compile_expression,
     plan::LineProgram,
     style::{Document, Paint},
@@ -94,14 +94,14 @@ fn specialized_lines_keep_stops_remainders_and_zoom_guards() {
             assert!(batch.evaluate(&EvalCtx::at_zoom(z.next_up()).with_feature(&f)).is_none());
             let actual = batch.evaluate(&EvalCtx::at_zoom(z).with_feature(&f)).unwrap();
             let reference =
-                |k| layer.paint(k).evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f)).as_f64().unwrap();
+                |k| layer.paint(k).evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f)).as_f64().unwrap();
             assert_eq!(actual.width.to_bits(), reference(Paint::LineWidth).to_bits());
             assert_eq!(actual.opacity, reference(Paint::LineOpacity));
         }
     }
 }
 
-fn object(v: Json) -> Arc<ml_style_eval::Object> {
+fn object(v: Json) -> Arc<ml_style_vm::Object> {
     let Value::Object(o) = Value::from_json(&v) else { unreachable!() };
     o
 }
@@ -128,9 +128,9 @@ fn number_evaluator_preserves_defaults_zoom_signed_zero_and_other_inputs() {
             let mut f = Feature::new(Properties::Object(object(json!({"v":v,"other":i}))));
             f.id = Some(Value::Number(i as f64));
 
-            let state = ml_style_eval::GlobalState::from_values(&json!({"scale":i})).unwrap();
+            let state = ml_style_vm::GlobalState::from_values(&json!({"scale":i})).unwrap();
             for z in [1., 2.5, 4., 2.5] {
-                let ctx = ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone());
+                let ctx = ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone());
                 let actual = scan.evaluate(&ctx);
                 let reference = p.evaluate(&ctx).as_f64();
                 assert_eq!(actual.map(f64::to_bits), reference.map(f64::to_bits), "{input} {i} {z}");
@@ -147,12 +147,12 @@ fn numeric_cache_survives_growth_evictions_and_revisited_zooms() {
         compile_expression(&json!(["*", ["zoom"], ["number", ["get", "v"]]]), &json!({"type":"number"}), None).unwrap();
     let p = PropValue::from(expr);
     let mut scan = p.number_evaluator();
-    let state = ml_style_eval::GlobalState::default();
+    let state = ml_style_vm::GlobalState::default();
     for zoom in [14.5, 16.25, 14.5] {
         for n in (0..512).map(f64::from).chain([0., -0., 100., 0.]) {
             let f = Feature::new(Properties::Object(object(json!({"v":n}))));
             let actual = scan
-                .evaluate(&ml_style_eval::EvalCtx::at_zoom(zoom).with_feature(&f).with_global_state(state.clone()))
+                .evaluate(&ml_style_vm::EvalCtx::at_zoom(zoom).with_feature(&f).with_global_state(state.clone()))
                 .unwrap();
             assert_eq!(actual.to_bits(), (zoom * n).to_bits());
         }
@@ -198,18 +198,16 @@ fn numeric_zoom_intervals_preserve_bindings_boundaries_and_errors() {
     ] {
         let p = PropValue::from(compile_expression(&input, &json!({"type":"number","default":13}), None).unwrap());
         let mut scan = p.number_evaluator();
-        let state = ml_style_eval::GlobalState::default();
+        let state = ml_style_vm::GlobalState::default();
         for z in [0., 0.1, 1.5, 3.999, 4., 4.25, 9.9, 10., 11., 3., f64::NAN] {
             for v in [1., 2., 0., -0., 3., 4., 5., 6., 7., 8., 9., 1.] {
                 let f = Feature::new(Properties::Object(object(json!({"v":v}))));
                 let expected = p
-                    .evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                    .evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
                     .as_f64();
                 assert_eq!(
-                    scan.evaluate(
-                        &ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone())
-                    )
-                    .map(f64::to_bits),
+                    scan.evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                        .map(f64::to_bits),
                     expected.map(f64::to_bits),
                     "{input} at {z}, {v}"
                 );
@@ -231,15 +229,15 @@ fn additional_zoom_reads_prevent_endpoint_reuse() {
     ] {
         let p = PropValue::from(compile_expression(&input, &json!({"type":"number"}), None).unwrap());
         let mut scan = p.number_evaluator();
-        let state = ml_style_eval::GlobalState::default();
+        let state = ml_style_vm::GlobalState::default();
         let f = Feature::new(Properties::Object(object(json!({"v":7}))));
         for z in [1., 2., 5., 2.] {
             let expected = p
-                .evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                .evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
                 .as_f64()
                 .unwrap();
             assert_eq!(
-                scan.evaluate(&ml_style_eval::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                scan.evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
                     .unwrap()
                     .to_bits(),
                 expected.to_bits()

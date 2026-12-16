@@ -22,7 +22,7 @@ Omit `-o` to print the migrated or optimized style. The CLI refuses to overwrite
 `style::migrate` edits a parsed v8 style in place. Run it before optimization and validate the result separately.
 
 ```rust
-use ml_style_eval::style::migrate;
+use ml_style_vm::style::migrate;
 use serde_json::json;
 
 let mut style = json!({"layers":[{"type":"line","filter":["==","class","road"],
@@ -50,7 +50,7 @@ Check `report.skipped` for `MigrationSkipped` warnings. Composite functions, rep
 The top-level `state` must be an object. Direct calls to `GlobalState::from_declarations` also require each entry to be an object.
 
 ```rust
-use ml_style_eval::style::{lint, DiagnosticCode, Severity};
+use ml_style_vm::style::{lint, DiagnosticCode, Severity};
 use serde_json::json;
 
 let input = json!({

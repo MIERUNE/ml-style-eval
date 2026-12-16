@@ -1,4 +1,4 @@
-use ml_style_eval::{Object, Value};
+use ml_style_vm::{Object, Value};
 
 #[test]
 fn property_order_survives_replacement_removal_and_collection() {

@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, Globals, Object, PropValue, Properties, TagTable, Value, plan::LayerPlan, style::*,
 };
 use serde_json::{Value as J, json};
@@ -179,7 +179,7 @@ fn mixed_outputs_follow_image_changes() {
 #[test]
 fn errors_can_be_propagated() {
     fn compile() -> Result<(), Box<dyn std::error::Error>> {
-        ml_style_eval::compile_filter(&json!(["=="]), None)?;
+        ml_style_vm::compile_filter(&json!(["=="]), None)?;
         Ok(())
     }
     assert!(!compile().unwrap_err().to_string().is_empty());
@@ -293,7 +293,7 @@ fn visibility_respects_the_layer_binding_mode_and_zoom_range() {
     let fixed = StyleCompiler::new(&style).compile();
     let (dynamic, issues) = StyleCompiler::new(&style).with_dynamic_global_state().compile_with_diagnostics();
     assert!(issues.is_empty(), "{issues:?}");
-    let state = ml_style_eval::GlobalState::from_values(&json!({"vis":"visible"})).unwrap();
+    let state = ml_style_vm::GlobalState::from_values(&json!({"vis":"visible"})).unwrap();
     assert!(dynamic[0].is_hidden(&EvalCtx::at_zoom(3.)));
     for (zoom, hidden) in [(2., true), (3., false), (5.5, false), (6., true)] {
         let ctx = EvalCtx::at_zoom(zoom).with_global_state(state.clone());
@@ -335,7 +335,7 @@ fn shared_filters_query_images_for_each_layer() {
 
 #[test]
 fn owned_plans_preserve_selection_after_dropping_layers() {
-    fn build() -> (ml_style_eval::plan::PropertyPlan, LayerPlan) {
+    fn build() -> (ml_style_vm::plan::PropertyPlan, LayerPlan) {
         let layers = StyleCompiler::new(&style()).compile_filtered();
         let keys = [Paint::LineOpacity, Paint::LineWidth, Paint::LineOpacity];
         let properties = layers[0].layer().prepare_properties(keys).unwrap();

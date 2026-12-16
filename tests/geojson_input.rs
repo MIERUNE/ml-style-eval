@@ -1,5 +1,5 @@
-use ml_style_eval::GeometryType;
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, Value, compile_expression};
+use ml_style_vm::GeometryType;
+use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, Value, compile_expression};
 use serde_json::json;
 
 const TILE: CanonicalTileId = CanonicalTileId { z: 1, x: 1, y: 1 };

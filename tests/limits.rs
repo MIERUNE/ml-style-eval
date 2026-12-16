@@ -1,7 +1,7 @@
 //! Expressions whose cost could grow faster than their length stay within fixed limits.
 
-use ml_style_eval::GeometryType;
-use ml_style_eval::{
+use ml_style_vm::GeometryType;
+use ml_style_vm::{
     CanonicalTileId, EvalCtx, Feature, MAX_BOUND_BYTES, MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, Value,
     compile_expression,
 };
@@ -300,9 +300,9 @@ fn depth_limit_compiles_and_evaluates_on_one_mib_in_release() {
 fn excessive_depth_is_reported_before_recursive_parsing() {
     let expr = nested_expression("all", 129);
     let errors = compile_expression(&expr, &json!({}), None).err().unwrap();
-    assert!(errors[0].message.contains("ml-style-eval's limit of 128 levels of nesting"));
+    assert!(errors[0].message.contains("ml-style-vm's limit of 128 levels of nesting"));
     assert!(errors[0].message.contains("Flatten nested"));
-    assert_eq!(ml_style_eval::compile_filter(&expr, None).err().unwrap(), errors);
+    assert_eq!(ml_style_vm::compile_filter(&expr, None).err().unwrap(), errors);
 
     let literal = Json::Array(vec![json!("literal"), nested_expression("+", 128)]);
     assert_eq!(compile_expression(&literal, &json!({}), None).err().unwrap(), errors);
@@ -312,13 +312,13 @@ fn excessive_depth_is_reported_before_recursive_parsing() {
 
     let mut style = json!({"version":8,"layers":[{"id":"l","type":"line","paint":{}}]});
     style["layers"][0]["paint"]["line-width"] = nested_expression("+", 129);
-    let diagnostics = ml_style_eval::style::StyleCompiler::new(&style).layer_diagnostics();
+    let diagnostics = ml_style_vm::style::StyleCompiler::new(&style).layer_diagnostics();
     assert!(diagnostics.iter().any(|d| d.path.contains("line-width") && d.message.contains("128")));
 }
 
 #[test]
 fn excessive_depth_bypasses_style_sharing_and_optimization() {
-    use ml_style_eval::style::{StyleCompiler, optimize};
+    use ml_style_vm::style::{StyleCompiler, optimize};
     let mut style = json!({"layers":[
         {"id":"a","type":"line","layout":{},"paint":{}},
         {"id":"b","type":"line","layout":{},"paint":{}}
@@ -335,6 +335,6 @@ fn excessive_depth_bypasses_style_sharing_and_optimization() {
     assert_eq!(optimize(&mut style), 0);
     let mut function = json!({"type":"identity","property":"x"});
     function["default"] = nested_expression("+", 128);
-    let error = ml_style_eval::convert_function(&function, &json!({"type":"number"})).unwrap_err();
+    let error = ml_style_vm::convert_function(&function, &json!({"type":"number"})).unwrap_err();
     assert!(error[0].message.contains("128"));
 }

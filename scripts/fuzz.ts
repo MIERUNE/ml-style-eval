@@ -33,7 +33,7 @@ for (const line of messages.trim().split('\n')) {
     const lib = msg.filenames.find((path: string) => path.endsWith('.rlib'));
     if (!lib) continue;
     deps.add('-Ldependency=' + dirname(lib));
-    if (['ml_style_eval', 'serde_json'].includes(msg.target.name)) {
+    if (['ml_style_vm', 'serde_json'].includes(msg.target.name)) {
         externs.push('--extern', msg.target.name + '=' + lib);
     }
 }

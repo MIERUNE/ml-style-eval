@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression, compile_filter, plan::FilterPlan,
 };
 use serde_json::{Value as Json, json};
@@ -83,9 +83,9 @@ fn runtime_state_guard_failures_and_defaults_stay_local() {
     let stateful = json!(["==", ["get", "kind"], ["global-state", "target"]]);
     let expressions = [
         compile_filter(&stateful, None).unwrap(),
-        compile_filter(&stateful, Some(&ml_style_eval::GlobalState::from_values(&json!({"target":"a"})).unwrap()))
+        compile_filter(&stateful, Some(&ml_style_vm::GlobalState::from_values(&json!({"target":"a"})).unwrap()))
             .unwrap(),
-        compile_filter(&stateful, Some(&ml_style_eval::GlobalState::from_values(&json!({"target":"b"})).unwrap()))
+        compile_filter(&stateful, Some(&ml_style_vm::GlobalState::from_values(&json!({"target":"b"})).unwrap()))
             .unwrap(),
         filter(json!(["==", "kind", "c"])),
         filter(json!(["any", [">", ["number", ["get", "n"]], 0], true])),
@@ -152,7 +152,7 @@ fn planned_batches_dispatch_step_filters() {
 #[test]
 fn plan_outlives_its_document_and_releases_filters() {
     let (plan, weak) = {
-        let doc = ml_style_eval::style::Document::parse_lenient(json!({"version":8,"layers":[
+        let doc = ml_style_vm::style::Document::parse_lenient(json!({"version":8,"layers":[
             {"id":"a","type":"line","source":"v","filter":["step",["zoom"],false,12,["has","code"]]},
             {"id":"b","type":"line","source":"v","filter":["has","name"]}
         ]}));

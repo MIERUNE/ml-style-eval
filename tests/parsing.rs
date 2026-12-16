@@ -1,4 +1,4 @@
-use ml_style_eval::{EvalCtx, compile_expression};
+use ml_style_vm::{EvalCtx, compile_expression};
 use serde_json::json;
 
 #[test]
@@ -100,7 +100,7 @@ fn property_errors_identify_the_unsupported_input_or_curve() {
         (json!(["zoom"]), &fixed, "Remove the 'zoom' expression"),
         (json!(["interpolate", ["linear"], ["zoom"], 0, 1, 12, 3]), &stepped, "Use 'step'"),
     ] {
-        let errors = ml_style_eval::compile_property_expression(&input, spec, None).unwrap_err();
+        let errors = ml_style_vm::compile_property_expression(&input, spec, None).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].message.contains(hint), "{errors:?}");
     }
@@ -113,9 +113,9 @@ fn zoom_curve_survives_nested_let_and_coalesce() {
     for i in 0..12 {
         input = json!(["let", format!("v{i}"), 1, ["coalesce", input, 0]]);
     }
-    let expr = ml_style_eval::compile_property_expression(&input, &spec, None).unwrap();
+    let expr = ml_style_vm::compile_property_expression(&input, &spec, None).unwrap();
     assert_eq!(expr.zoom_stops(), [2., 8.]);
-    assert_eq!(expr.interpolation(), Some(ml_style_eval::Interpolation::Linear));
+    assert_eq!(expr.interpolation(), Some(ml_style_vm::Interpolation::Linear));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn zoom_diagnostics_preserve_wrapper_precedence() {
         (json!(["coalesce", curve, curve, nested]), "top-level"),
         (json!(["let", "v", nested, ["coalesce", curve, curve]]), "Only one zoom-based"),
     ] {
-        let errors = ml_style_eval::compile_property_expression(&input, &spec, None).unwrap_err();
+        let errors = ml_style_vm::compile_property_expression(&input, &spec, None).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].message.contains(message), "{input} {errors:?}");
     }
@@ -157,7 +157,7 @@ fn incomplete_branches_describe_the_expected_pairs() {
 #[test]
 fn zoom_curve_wrappers_keep_the_outer_curve_and_check_other_children() {
     let spec = json!({"type":"number","expression":{"parameters":["zoom"],"interpolated":true}});
-    let compile = |input: &serde_json::Value| ml_style_eval::compile_property_expression(input, &spec, None);
+    let compile = |input: &serde_json::Value| ml_style_vm::compile_property_expression(input, &spec, None);
     let a = json!(["step", ["zoom"], 0, 3, 1]);
     let b = json!(["step", ["zoom"], 0, 6, 2]);
     let nested = json!(["let", "x", 1, ["coalesce", ["let", "y", 2, a], 0]]);
@@ -203,7 +203,7 @@ fn assertion_diagnostics_preserve_operand_indices_and_last_candidate_type() {
 fn scans_preserve_raw_errors_and_property_defaults() {
     let expr =
         compile_expression(&json!(["number", ["get", "width"]]), &json!({"type":"number", "default":7}), None).unwrap();
-    let feature = ml_style_eval::Feature::default();
+    let feature = ml_style_vm::Feature::default();
     let ctx = EvalCtx::at_zoom(12.).with_feature(&feature);
     let mut scan = expr.scan();
     let prepared = expr.prepare_zoom(12.);

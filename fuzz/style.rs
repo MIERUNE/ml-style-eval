@@ -3,7 +3,7 @@
 //! The tree evaluator is the reference. Each JSON input is used as a filter, as
 //! line paint values and as a property expression.
 
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Expression, Feature, GeometryType, Properties, TagTable, Value,
     analysis::Dependencies,
     analysis::PropertyKeys,

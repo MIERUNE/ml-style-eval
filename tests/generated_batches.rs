@@ -1,6 +1,6 @@
 #![cfg(feature = "internal-testing")]
-use ml_style_eval::GeometryType;
-use ml_style_eval::{
+use ml_style_vm::GeometryType;
+use ml_style_vm::{
     EvalCtx, Feature, Properties, TagTable, Value, compile_filter,
     plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
     style::Document,
@@ -233,7 +233,7 @@ proptest! {
     fn changing_state_and_zoom_preserves_line_results(
         samples in prop::collection::vec((prop::option::of(-100i16..100), 0u8..40), 1..16),
     ) {
-        use ml_style_eval::style::Paint;
+        use ml_style_vm::style::Paint;
         let doc = Document::parse_lenient(json!({"layers":[{"id":"road","type":"line","paint":{
             "line-width":["number",["get","width"]],
             "line-opacity":["number",["get","opacity"]],
@@ -253,7 +253,7 @@ proptest! {
         );
         let feature = Feature::new(Properties::tags(Arc::new(table), 0..4));
         for (value, half_zoom) in samples {
-            let mut state = ml_style_eval::Object::new();
+            let mut state = ml_style_vm::Object::new();
             if let Some(v) = value {
                 state.insert("offset".into(), Value::Number(f64::from(v)));
             }

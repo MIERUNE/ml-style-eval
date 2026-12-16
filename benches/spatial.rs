@@ -1,5 +1,5 @@
-use ml_style_eval::GeometryType;
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, compile_expression};
+use ml_style_vm::GeometryType;
+use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, compile_expression};
 use serde_json::{Value, json};
 use std::{f64::consts::TAU, hint::black_box, time::Instant};
 #[path = "support/ci.rs"]

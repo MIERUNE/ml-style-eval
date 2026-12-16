@@ -1,5 +1,5 @@
 //! Measure creation and repeated sampling separately. No renderer or external data.
-use ml_style_eval::{EvalCtx, Value, compile_expression};
+use ml_style_vm::{EvalCtx, Value, compile_expression};
 use serde_json::json;
 use std::hint::black_box;
 #[path = "support/ci.rs"]

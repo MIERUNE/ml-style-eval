@@ -1,4 +1,4 @@
-use ml_style_eval::color::parse_css_color;
+use ml_style_vm::color::parse_css_color;
 
 #[test]
 fn shorthand_and_full_hex_decode_the_same_bytes() {

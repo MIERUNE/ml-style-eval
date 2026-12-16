@@ -1,4 +1,4 @@
-use ml_style_eval::{EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 
 #[test]

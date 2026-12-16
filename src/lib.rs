@@ -7,12 +7,12 @@
 //! For a single expression, compile the JSON once and supply an [`EvalCtx`] for each evaluation.
 //!
 //! ```
-//! use ml_style_eval::{EvalCtx, compile_expression};
+//! use ml_style_vm::{EvalCtx, compile_expression};
 //! use serde_json::json;
 //!
 //! let expr = compile_expression(&json!(["+", ["zoom"], 1]), &json!({"type": "number"}), None)?;
 //! assert_eq!(expr.evaluate(&EvalCtx::at_zoom(12.)).as_f64(), Some(13.));
-//! # Ok::<(), ml_style_eval::ParseErrors>(())
+//! # Ok::<(), ml_style_vm::ParseErrors>(())
 //! ```
 //!
 //! [`Expression::evaluate`] applies the default on failure. [`Expression::try_evaluate`]
@@ -170,7 +170,7 @@ pub mod value;
 /// JavaScript number conversions shared by style expressions and GL JS rendering code.
 ///
 /// ```
-/// use ml_style_eval::js;
+/// use ml_style_vm::js;
 /// assert_eq!(js::round(-2.5), -2.0);
 /// assert_eq!(js::number_to_string(1e-7), "1e-7");
 /// ```
@@ -218,8 +218,8 @@ pub enum Kind {
 /// from the expression. These values are read-only.
 ///
 /// ```compile_fail
-/// fn change_kind(expr: &mut ml_style_eval::Expression) {
-///     expr.kind = ml_style_eval::Kind::Constant;
+/// fn change_kind(expr: &mut ml_style_vm::Expression) {
+///     expr.kind = ml_style_vm::Kind::Constant;
 /// }
 /// ```
 #[derive(Debug, Clone)]
@@ -425,7 +425,7 @@ impl Expression {
     /// Sampling supplies the interpolation input directly and skips its input expression.
     ///
     /// ```
-    /// use ml_style_eval::compile_expression;
+    /// use ml_style_vm::compile_expression;
     /// use serde_json::json;
     /// let input = json!(["interpolate-lab", ["linear"], ["elevation"], 0, "blue", 800, "red"]);
     /// let expr = compile_expression(&input, &json!({"type":"color"}), None).unwrap();

@@ -1,8 +1,8 @@
 #[path = "../benches/support/mvt.rs"]
 mod mvt;
 
-use ml_style_eval::GeometryType;
-use ml_style_eval::{EvalCtx, Feature, Properties, TagRange, TagTable, Value, compile_expression};
+use ml_style_vm::GeometryType;
+use ml_style_vm::{EvalCtx, Feature, Properties, TagRange, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -54,7 +54,7 @@ fn tag_lookup_and_object_use_the_last_complete_valid_pair() {
         vec![0, 0, 1, 1, 0, 9, 8, 0, 0],
     ));
     let properties = Properties::tags(table, 0..9);
-    assert_eq!(properties.get("k").and_then(ml_style_eval::PropertyRef::as_f64), Some(2.));
+    assert_eq!(properties.get("k").and_then(ml_style_vm::PropertyRef::as_f64), Some(2.));
     let object = properties.to_object();
     assert_eq!(object.len(), 1);
     assert_eq!(object["k"].as_f64(), Some(2.));
@@ -70,7 +70,7 @@ fn mvt_benchmark_rejects_out_of_range_keys() {
 
 #[test]
 fn compact_dictionary_keeps_scalar_types_and_borrowed_text() {
-    use ml_style_eval::{PropertyRef, TagValue};
+    use ml_style_vm::{PropertyRef, TagValue};
     let text: Arc<str> = "東京".into();
     let table = TagTable::from_tags(
         ["text", "zero", "flag", "empty", "nan"].into_iter().map(Arc::from).collect(),
@@ -108,7 +108,7 @@ fn arbitrary_dictionary_values_keep_their_type() {
 
 #[test]
 fn borrowed_property_text_can_outlive_its_input_only_after_conversion() {
-    use ml_style_eval::PropertyRef;
+    use ml_style_vm::PropertyRef;
     let owned = {
         let input = String::from("水路");
         let value = PropertyRef::from(input.as_str());

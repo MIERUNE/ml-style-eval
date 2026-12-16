@@ -1,7 +1,7 @@
 //! Synthetic line features for the optional GSI standard style workload.
 use super::{Document, Feature, FilterPlan, Properties, Value, black_box, compare_filters, json, now, report};
-use ml_style_eval::GeometryType;
-use ml_style_eval::TagTable;
+use ml_style_vm::GeometryType;
+use ml_style_vm::TagTable;
 use std::sync::Arc;
 
 fn feature(layer: &str, zoom: f64, i: usize) -> Feature {

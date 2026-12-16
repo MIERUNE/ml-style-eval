@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, GeometryType, GlobalState, Value, compile_expression, compile_filter,
     plan::FilterBatch,
     style::{DiagnosticCode, Document, Severity, validate},
@@ -7,7 +7,7 @@ use serde_json::{Value as Json, json};
 
 #[test]
 fn string_conversions_preserve_text_and_js_truthiness() {
-    use ml_style_eval::value::Formatted;
+    use ml_style_vm::value::Formatted;
 
     for text in ["", "0", "道路"] {
         let borrowed = Value::from(text);
@@ -23,7 +23,7 @@ fn string_conversions_preserve_text_and_js_truthiness() {
 
 #[test]
 fn prepared_scan_uses_the_callers_zoom_and_preserves_errors() {
-    use ml_style_eval::analysis::ExpressionInfo;
+    use ml_style_vm::analysis::ExpressionInfo;
 
     let expr = compile_expression(
         &json!(["step", ["zoom"], 2, 10, ["number", ["get", "width"]]]),
@@ -47,7 +47,7 @@ fn prepared_scan_uses_the_callers_zoom_and_preserves_errors() {
 
 #[test]
 fn legacy_conversion_checks_numeric_labels_before_building_the_expression() {
-    use ml_style_eval::{ParseErrors, convert_function};
+    use ml_style_vm::{ParseErrors, convert_function};
     let spec = json!({"type":"number","expression":{"interpolated":true}});
     let input: Json = serde_json::from_str(r#"{"stops":[[0,2],[-0.0,2],[1,4],[1e0,4]]}"#).unwrap();
     let converted: Result<Json, ParseErrors> = convert_function(&input, &spec);
@@ -152,7 +152,7 @@ fn numeric_expressions_reject_overflow_at_the_literal() {
 
 #[test]
 fn invalid_opacity_uses_the_default_only_in_lenient_documents() {
-    use ml_style_eval::style::Paint;
+    use ml_style_vm::style::Paint;
     for (raw, suffix) in [("1e400", ""), (r#"["literal",1e400]"#, "[1]"), (r#"["+",1e400,0]"#, "[1]")] {
         let mut style = json!({"version":8,"sources":{},"layers":[{"id":"bg","type":"background","paint":{}}]});
         style["layers"][0]["paint"]["background-opacity"] = serde_json::from_str(raw).unwrap();
@@ -170,7 +170,7 @@ fn invalid_opacity_uses_the_default_only_in_lenient_documents() {
 
 #[test]
 fn invalid_root_and_state_numbers_fall_back_without_affecting_valid_siblings() {
-    use ml_style_eval::GlobalState;
+    use ml_style_vm::GlobalState;
     let style: Json = serde_json::from_str(
         r#"{
         "version":8,"sources":{},"layers":[],
@@ -235,7 +235,7 @@ fn source_zooms_and_coordinates_require_finite_numbers() {
 fn numeric_defaults_must_fit_a_finite_double() {
     let spec: Json =
         serde_json::from_str(r#"{"type":"number","default":1e400,"property-type":"data-driven"}"#).unwrap();
-    for compile in [compile_expression, ml_style_eval::compile_property_expression] {
+    for compile in [compile_expression, ml_style_vm::compile_property_expression] {
         let errors = compile(&json!(["get", "n"]), &spec, None).err().unwrap();
         assert_eq!(errors[0].path, "default");
         assert!(errors[0].message.contains("finite"));
@@ -256,7 +256,7 @@ fn mixed_dependencies_keep_libm_for_folded_and_dynamic_math() {
 #[cfg(feature = "archive")]
 #[test]
 fn archived_geojson_preserves_depth_and_reserved_property_names() {
-    use ml_style_eval::{archive::Archive, source::Source};
+    use ml_style_vm::{archive::Archive, source::Source};
 
     let mut nested = json!(123);
     for _ in 0..126 {

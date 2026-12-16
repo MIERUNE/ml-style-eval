@@ -1,5 +1,5 @@
-use ml_style_eval::GeometryType;
-use ml_style_eval::{
+use ml_style_vm::GeometryType;
+use ml_style_vm::{
     EvalCtx, Expression, Feature, Object, Properties, RuntimeError, Value, compile_expression, compile_filter,
 };
 use serde_json::{Value as Json, json};

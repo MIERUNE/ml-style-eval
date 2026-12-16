@@ -1,6 +1,6 @@
 //! MapLibre Style Spec expression conformance tests.
-use ml_style_eval::GeometryType;
-use ml_style_eval::{self as ex, compile_property_expression};
+use ml_style_vm::GeometryType;
+use ml_style_vm::{self as ex, compile_property_expression};
 use serde_json::{Value, json};
 
 const ROOT_KEY: &str = "layers[0].paint.some-property";

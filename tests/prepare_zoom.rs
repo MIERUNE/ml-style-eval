@@ -1,9 +1,9 @@
-use ml_style_eval::{EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 
 #[test]
 fn property_errors_survive_zoom_preparation_and_scanning() {
-    use ml_style_eval::style::{Document, Paint};
+    use ml_style_vm::style::{Document, Paint};
     let doc = Document::parse(json!({
         "version":8, "sources":{"s":{"type":"vector","url":"local://tiles"}},
         "layers":[{"id":"road","type":"line","source":"s","source-layer":"road","paint":{
@@ -46,7 +46,7 @@ fn check(input: Json) {
             for z in [zoom, zoom.next_up(), 0., -0., 1.5, zoom] {
                 ctx.globals.zoom = z;
                 assert_eq!(p.evaluate(&ctx).as_f64().unwrap().to_bits(), e.evaluate(&ctx).as_f64().unwrap().to_bits());
-                let result = |r: Result<Value, ml_style_eval::RuntimeError>| r.map(|v| v.as_f64().unwrap().to_bits());
+                let result = |r: Result<Value, ml_style_vm::RuntimeError>| r.map(|v| v.as_f64().unwrap().to_bits());
                 assert_eq!(result(p.try_evaluate(&ctx)), result(e.try_evaluate(&ctx)));
             }
         }

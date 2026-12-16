@@ -22,7 +22,7 @@ pub enum Declared {
 /// Only keys generated from the bundled style reference implement this trait.
 ///
 /// ```compile_fail
-/// use ml_style_eval::style::Key;
+/// use ml_style_vm::style::Key;
 /// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// struct Custom;
 /// impl Key for Custom {
@@ -32,7 +32,7 @@ pub enum Declared {
 /// ```
 ///
 /// ```compile_fail
-/// fn storage<K: ml_style_eval::style::Key>() { let _ = K::slots(0); }
+/// fn storage<K: ml_style_vm::style::Key>() { let _ = K::slots(0); }
 /// ```
 #[expect(private_bounds, reason = "Only generated keys may access property storage")]
 pub trait Key: Storage + Copy + Eq + core::fmt::Debug + 'static {

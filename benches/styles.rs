@@ -8,8 +8,8 @@ mod style_runner;
 #[path = "support/timing.rs"]
 mod timing;
 
-use ml_style_eval::GeometryType;
-use ml_style_eval::{
+use ml_style_vm::GeometryType;
+use ml_style_vm::{
     EvalCtx, Expression, Feature, Properties, Value,
     plan::{FilterBatch, FilterPlan, LineProgram},
     style::{Document, LayerType, Paint},
@@ -174,7 +174,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
             [6., 10., 14., 16.].into_iter().flat_map(|zoom| data.iter().map(move |feature| (zoom, feature))).collect()
         }
     };
-    let selected = |l: &ml_style_eval::style::Layer| {
+    let selected = |l: &ml_style_vm::style::Layer| {
         tile.is_none_or(|t| {
             l.source() == Some(t.source.as_str())
                 && l.min_zoom() <= t.zoom
@@ -259,7 +259,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         .flat_map(|(inputs, programs)| {
             programs.iter().filter_map(move |(props, _, _, _)| {
                 let e = props[1].as_expression()?;
-                if e.kind() != ml_style_eval::Kind::Composite || inputs.is_empty() {
+                if e.kind() != ml_style_vm::Kind::Composite || inputs.is_empty() {
                     return None;
                 }
                 Some((inputs, e))
@@ -379,7 +379,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
                         out.push(([v.opacity, v.width, v.gap, v.offset, v.blur], rgb(v.color)));
                         hits += 1;
                     } else {
-                        let eval = |p: &ml_style_eval::PropValue| p.evaluate(&ctx);
+                        let eval = |p: &ml_style_vm::PropValue| p.evaluate(&ctx);
                         out.push((props.map(|p| eval(p).as_f64().unwrap()), rgb(&eval(color))));
                     }
                 }
