@@ -1,0 +1,353 @@
+//! Scalar operations shared by lowering, optimization and bytecode emission.
+use super::*;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+#[inline]
+pub(super) fn compare(op: CmpOp, x: f64, y: f64) -> bool {
+    match op {
+        CmpOp::Eq => x == y,
+        CmpOp::Ne => x != y,
+        CmpOp::Lt => x < y,
+        CmpOp::Gt => x > y,
+        CmpOp::Le => x <= y,
+        CmpOp::Ge => x >= y,
+    }
+}
+
+pub(super) fn flag(b: bool) -> f64 {
+    if b { 1. } else { 0. }
+}
+
+// Booleans use numeric flags and choices use indices into the literal pool.
+// A guard can trigger tree evaluation only on an executed path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ResultKind {
+    Number,
+    Boolean,
+    Choice,
+    Image,
+}
+pub(super) use ResultKind::{Boolean, Choice, Image, Number};
+// IDs belong to one lowering pass. Bytecode never retains them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NodeId(u32);
+impl core::ops::Index<NodeId> for [Op] {
+    type Output = Op;
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn index(&self, id: NodeId) -> &Op {
+        &self[id.0 as usize]
+    }
+}
+
+// Builders take a shared reference so nested operations can be emitted
+// inside out. No borrow survives an insertion. Keep the small builders
+// out of line on wasm to limit duplicated checks in lowering.
+#[derive(Default)]
+pub(super) struct Arena(core::cell::RefCell<Vec<Op>>);
+impl Arena {
+    pub(super) fn into_nodes(self) -> Vec<Op> {
+        self.0.into_inner()
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn nodes(&self) -> core::cell::Ref<'_, [Op]> {
+        core::cell::Ref::map(self.0.borrow(), Vec::as_slice)
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn push(&self, op: Op) -> NodeId {
+        let mut nodes = self.0.borrow_mut();
+        let id = NodeId(u32::try_from(nodes.len()).expect("IR exceeds four billion nodes"));
+        nodes.push(op);
+        id
+    }
+    pub(super) fn checkpoint(&self) -> usize {
+        self.0.borrow().len()
+    }
+    pub(super) fn rewind(&self, mark: usize) {
+        self.0.borrow_mut().truncate(mark);
+    }
+    pub(super) fn same(&self, a: NodeId, b: NodeId) -> bool {
+        let nodes = self.nodes();
+        same(&nodes, &nodes[a], &nodes[b])
+    }
+    pub(super) fn budget(&self, id: NodeId, left: &mut usize) -> Option<()> {
+        let nodes = self.nodes();
+        nodes[id].budget(&nodes, left)
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Bin {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Pow,
+    Min,
+    Max,
+    Compare(CmpOp),
+}
+impl Bin {
+    #[inline]
+    pub(super) fn apply(self, a: f64, b: f64) -> f64 {
+        match self {
+            Bin::Add => a + b,
+            Bin::Sub => a - b,
+            Bin::Mul => a * b,
+            Bin::Div => a / b,
+            Bin::Rem => a % b,
+            Bin::Pow => crate::value::number::js_pow(a, b),
+            Bin::Min => crate::value::number::js_min(a, b),
+            Bin::Max => crate::value::number::js_max(a, b),
+            Bin::Compare(op) => flag(compare(op, a, b)),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum Op {
+    // Each binding has a distinct Local node. The emitters use its identity,
+    // never structural equality, to find the saved value.
+    Bind { value: NodeId, local: NodeId, body: NodeId },
+    Local,
+    Const(f64),
+    Load(usize, usize),
+    Truthy { slot: usize, empty: f64 },
+    Lookup(NodeId, Arc<NumberLookup>),
+    Binary(Bin, NodeId, NodeId),
+    Lerp { from: NodeId, factor: NodeId, to: NodeId },
+    Unary(Unary, NodeId),
+    If(NodeId, NodeId, NodeId),
+    Guard(NodeId, NodeId),
+}
+#[derive(Debug)]
+pub(super) struct NumberLookup {
+    pub(super) cases: Arc<[(f64, u32)]>,
+    // Encoded VM values. Color and string choices index the program's literals.
+    pub(super) outputs: Box<[f64]>,
+    pub(super) fallback: f64,
+}
+
+impl NumberLookup {
+    pub(super) fn get(&self, number: f64) -> f64 {
+        crate::expr::number_case(&self.cases, number).map_or(self.fallback, |index| self.outputs[index])
+    }
+
+    pub(super) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cases, &other.cases)
+            && self.fallback.to_bits() == other.fallback.to_bits()
+            && self.outputs.iter().map(|v| v.to_bits()).eq(other.outputs.iter().map(|v| v.to_bits()))
+    }
+}
+
+// String IDs are local to the program. An unknown string is nonempty because
+// the compiler always registers the empty string for this operation.
+pub(super) fn truthy([ty, value]: [f64; 2], empty: f64) -> bool {
+    match ty {
+        STR => value != empty,
+        OTHER => true,
+        NUM | BOOL => value != 0.0 && !value.is_nan(),
+        _ => false,
+    }
+}
+
+// IR equality assumes a shared input schema and compares float bits to preserve the sign of zero.
+pub(super) fn same(nodes: &[Op], a: &Op, b: &Op) -> bool {
+    match (a, b) {
+        (Op::Const(x), Op::Const(y)) => x.to_bits() == y.to_bits(),
+        (Op::Load(i, j), Op::Load(k, l)) => (i, j) == (k, l),
+        (Op::Truthy { slot: i, empty: a }, Op::Truthy { slot: j, empty: b }) => i == j && a == b,
+        (Op::Lookup(a, x), Op::Lookup(b, y)) => x.same(y) && same(nodes, &nodes[*a], &nodes[*b]),
+        (Op::Binary(x, l, r), Op::Binary(y, u, v)) => {
+            x == y && same(nodes, &nodes[*l], &nodes[*u]) && same(nodes, &nodes[*r], &nodes[*v])
+        }
+        (Op::Unary(u, x), Op::Unary(v, y)) => u == v && same(nodes, &nodes[*x], &nodes[*y]),
+        (Op::If(x, l, r), Op::If(y, u, v))
+        | (Op::Lerp { from: x, factor: l, to: r }, Op::Lerp { from: y, factor: u, to: v }) => {
+            same(nodes, &nodes[*x], &nodes[*y])
+                && same(nodes, &nodes[*l], &nodes[*u])
+                && same(nodes, &nodes[*r], &nodes[*v])
+        }
+        (Op::Guard(l, r), Op::Guard(u, v)) => {
+            same(nodes, &nodes[*l], &nodes[*u]) && same(nodes, &nodes[*r], &nodes[*v])
+        }
+        _ => false,
+    }
+}
+
+impl Arena {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn lit(&self, x: f64) -> NodeId {
+        self.push(Op::Const(x))
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn tag(&self, i: usize) -> NodeId {
+        self.push(Op::Load(i, 0))
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn data(&self, i: usize) -> NodeId {
+        self.push(Op::Load(i, 1))
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn bin(&self, op: Bin, x: NodeId, y: NodeId) -> NodeId {
+        self.push(Op::Binary(op, x, y))
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn cmp(&self, op: CmpOp, x: NodeId, y: NodeId) -> NodeId {
+        if let (Some(a), Some(b)) = (self.constant(x), self.constant(y)) {
+            return self.lit(flag(compare(op, a, b)));
+        }
+        self.bin(Bin::Compare(op), x, y)
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn constant(&self, id: NodeId) -> Option<f64> {
+        match self.nodes()[id] {
+            Op::Const(v) => Some(v),
+            _ => None,
+        }
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn conditional(&self, id: NodeId) -> Option<(NodeId, NodeId, NodeId)> {
+        match self.nodes()[id] {
+            Op::If(c, a, b) => Some((c, a, b)),
+            _ => None,
+        }
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn test(&self, i: usize, t: f64) -> NodeId {
+        self.cmp(CmpOp::Eq, self.tag(i), self.lit(t))
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn branch(&self, cond: NodeId, a: NodeId, b: NodeId) -> NodeId {
+        if let Some(v) = self.constant(cond) {
+            return if v != 0. { a } else { b };
+        }
+        self.push(Op::If(cond, a, b))
+    }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn guard(&self, cond: NodeId, v: NodeId) -> NodeId {
+        if self.constant(cond) == Some(1.) {
+            return v;
+        }
+        self.push(Op::Guard(cond, v))
+    }
+}
+pub(super) fn check_kind(k: ResultKind) -> Option<f64> {
+    match k {
+        Number => Some(NUM),
+        Boolean => Some(BOOL),
+        Choice | Image => None,
+    }
+}
+impl Op {
+    #[cfg(any(test, feature = "internal-testing"))]
+    pub(super) fn run(&self, nodes: &[Op], f: &InputFrame) -> Option<f64> {
+        self.run_in(nodes, f, None)
+    }
+    #[cfg(any(test, feature = "internal-testing"))]
+    fn run_in(&self, nodes: &[Op], f: &InputFrame, local: Option<f64>) -> Option<f64> {
+        Some(match self {
+            Self::Bind { value, body, .. } => {
+                nodes[*body].run_in(nodes, f, Some(nodes[*value].run_in(nodes, f, local)?))?
+            }
+            Self::Local => local?,
+            Self::Const(n) => *n,
+            Self::Load(i, j) => f[*i][*j],
+            Self::Truthy { slot, empty } => flag(truthy(f[*slot], *empty)),
+            Self::Lookup(value, table) => table.get(nodes[*value].run_in(nodes, f, local)?),
+            Self::Unary(op, x) => op.apply(nodes[*x].run_in(nodes, f, local)?),
+            Self::Lerp { from, factor, to } => {
+                let a = nodes[*from].run_in(nodes, f, local)?;
+                a + nodes[*factor].run_in(nodes, f, local)? * (nodes[*to].run_in(nodes, f, local)? - a)
+            }
+            Self::If(c, a, b) => {
+                if nodes[*c].run_in(nodes, f, local)? != 0. {
+                    nodes[*a].run_in(nodes, f, local)?
+                } else {
+                    nodes[*b].run_in(nodes, f, local)?
+                }
+            }
+            Self::Guard(c, v) => {
+                if nodes[*c].run_in(nodes, f, local)? == 0. {
+                    return None;
+                }
+                nodes[*v].run_in(nodes, f, local)?
+            }
+            Self::Binary(op, l, r) => {
+                let (a, b) = (nodes[*l].run_in(nodes, f, local)?, nodes[*r].run_in(nodes, f, local)?);
+                op.apply(a, b)
+            }
+        })
+    }
+    pub(super) fn budget(&self, nodes: &[Op], left: &mut usize) -> Option<()> {
+        *left = left.checked_sub(1)?;
+        match self {
+            Self::If(c, a, b) | Self::Lerp { from: c, factor: a, to: b } => {
+                nodes[*c].budget(nodes, left)?;
+                nodes[*a].budget(nodes, left)?;
+                nodes[*b].budget(nodes, left)?
+            }
+            Self::Binary(_, a, b) | Self::Guard(a, b) | Self::Bind { value: a, body: b, .. } => {
+                nodes[*a].budget(nodes, left)?;
+                nodes[*b].budget(nodes, left)?
+            }
+            Self::Unary(_, x) | Self::Lookup(x, _) => nodes[*x].budget(nodes, left)?,
+            _ => (),
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rewind_preserves_earlier_outputs_across_reallocation() {
+        let arena = Arena::default();
+        let a = arena.lit(3.);
+        let mark = arena.checkpoint();
+        for i in 0..MAX_OPS {
+            arena.lit(i as f64);
+        }
+        arena.rewind(mark);
+        let b = arena.lit(4.);
+        assert_eq!(arena.nodes().len(), mark + 1);
+        let sum = arena.bin(Bin::Add, a, b);
+        let nodes = arena.into_nodes();
+        assert_eq!(nodes.as_slice()[sum].run(&nodes, &[[0.; 2]; CAP]), Some(7.));
+    }
+}
+
+#[cfg(feature = "archive")]
+variants!(ResultKind {
+    0 => Number,
+    1 => Boolean,
+    2 => Choice,
+    3 => Image,
+});
+
+#[cfg(feature = "archive")]
+variants!(Bin {
+    0 => Add,
+    1 => Sub,
+    2 => Mul,
+    3 => Div,
+    4 => Rem,
+    5 => Pow,
+    6 => Min,
+    7 => Max,
+    8 => Compare(a),
+});
+
+#[cfg(feature = "archive")]
+record!(NumberLookup { cases, outputs, fallback });
+
+#[cfg(feature = "archive")]
+impl crate::archive::Wire for alloc::sync::Arc<NumberLookup> {
+    fn put(&self, w: &mut crate::archive::Writer) -> crate::archive::Result<()> {
+        w.put(self.as_ref())
+    }
+    fn get(r: &mut crate::archive::Reader<'_>) -> crate::archive::Result<Self> {
+        Ok(Self::new(r.get()?))
+    }
+}

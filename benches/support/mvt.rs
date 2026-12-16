@@ -59,7 +59,7 @@ enum Scalar {
 impl From<Attribute> for Value {
     fn from(value: Attribute) -> Self {
         match value.scalar.expect("MVT value missing its scalar") {
-            Scalar::String(s) => Value::str(&s),
+            Scalar::String(s) => Value::from(s),
             Scalar::Float(x) => Value::Number(x.into()),
             Scalar::Double(x) => Value::Number(x),
             Scalar::Int(x) | Scalar::Sint(x) => Value::Number(x as f64),
@@ -106,7 +106,7 @@ impl Input {
                     end = end.checked_add(f.tags.len().try_into().unwrap()).unwrap();
                     let kind = GeometryType::from_mvt(f.kind).unwrap_or(GeometryType::Unknown);
                     {
-                        let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
+                        let mut input = Feature::new(Properties::tags(table.clone(), start..end));
                         input.id = f.id.map(|id| Value::Number(id as f64));
                         input.geometry_type = Some(kind);
                         input

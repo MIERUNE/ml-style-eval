@@ -315,3 +315,26 @@ fn excessive_depth_is_reported_before_recursive_parsing() {
     let diagnostics = ml_style_eval::style::StyleCompiler::new(&style).layer_diagnostics();
     assert!(diagnostics.iter().any(|d| d.path.contains("line-width") && d.message.contains("128")));
 }
+
+#[test]
+fn excessive_depth_bypasses_style_sharing_and_optimization() {
+    use ml_style_eval::style::{StyleCompiler, optimize};
+    let mut style = json!({"layers":[
+        {"id":"a","type":"line","layout":{},"paint":{}},
+        {"id":"b","type":"line","layout":{},"paint":{}}
+    ]});
+    for layer in style["layers"].as_array_mut().unwrap() {
+        layer["filter"] = nested_expression("all", 129);
+        layer["layout"]["line-cap"] = nested_expression("case", 129);
+        layer["paint"]["line-width"] = nested_expression("+", 129);
+    }
+    let (layers, diagnostics) = StyleCompiler::new(&style).compile_with_diagnostics();
+    assert_eq!(diagnostics.iter().filter(|d| d.message.contains("128")).count(), 6);
+    assert_eq!(layers[1].layout_group_index(), 1);
+    assert_eq!(layers[1].layout_zoom_group_index(), 1);
+    assert_eq!(optimize(&mut style), 0);
+    let mut function = json!({"type":"identity","property":"x"});
+    function["default"] = nested_expression("+", 128);
+    let error = ml_style_eval::convert_function(&function, &json!({"type":"number"})).unwrap_err();
+    assert!(error[0].message.contains("128"));
+}

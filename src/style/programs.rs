@@ -1,12 +1,14 @@
 use super::{Builtin, Declared, LayerType, PropertyMap, compiler::Report};
 use crate::{Expression, Object, ParseError, PropValue, Spec, Value, hash::HashMap};
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use serde_json::Value as J;
-use std::sync::Arc;
 
 // JSON equality ignores object order and the sign of zero. Both can be observed
 // in literal values, so sharing a compiled program needs a stricter check.
 #[derive(Clone, Copy)]
-pub(super) struct Syntax<'a>(pub(super) &'a J);
+pub(crate) struct Syntax<'a>(pub(crate) &'a J);
 
 impl PartialEq for Syntax<'_> {
     fn eq(&self, other: &Self) -> bool {
@@ -23,8 +25,8 @@ impl PartialEq for Syntax<'_> {
     }
 }
 impl Eq for Syntax<'_> {}
-impl std::hash::Hash for Syntax<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+impl core::hash::Hash for Syntax<'_> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         crate::hash::hash_json(self.0, state);
     }
 }
@@ -67,7 +69,9 @@ impl<'a> Programs<'a> {
         input: &'a J,
         build: impl FnOnce() -> Result<Expression, Vec<ParseError>>,
     ) -> Result<Arc<Expression>, Vec<ParseError>> {
-        use std::collections::hash_map::Entry;
+        use crate::hash::Entry;
+        // Hashing, equality and incremental serialization all walk the input.
+        crate::check_expression_depth(input)?;
         Ok(match self.expressions.entry((declaration, Syntax(input))) {
             Entry::Occupied(e) => e.get().clone(),
             Entry::Vacant(e) => {
@@ -129,9 +133,9 @@ pub(super) fn compile_non_expression(value: &J, spec: &Spec<'_>) -> Option<PropV
         ("padding" | "numberArray" | "colorArray" | "variableAnchorOffsetCollection", _) => {
             // Count the implicit literal wrapper without building a temporary expression.
             crate::check_depth(value, 1).ok()?;
-            crate::expression::convert_property_array(spec.ty, &Value::from_json(value))?
+            crate::expr::convert_property_array(spec.ty, &Value::from_json(value))?
         }
-        ("formatted", J::String(s)) => Value::Formatted(Arc::new(crate::value::Formatted::from_string(s.to_string()))),
+        ("formatted", J::String(s)) => Value::Formatted(Arc::new(crate::value::Formatted::from(s.to_string()))),
         _ => Value::from_json(value),
     };
     Some(PropValue::from(v))
@@ -299,12 +303,12 @@ fn compile_entry<'a>(
             Ok(value) => return (value, Some(Declared::Expression), None),
             Err(errors) => (Some(Declared::Expression), Some(Fallback::Invalid(errors))),
         },
-        Some(v) if let Err(error) = crate::parse::check_literal(v) => {
-            (Some(Declared::Value), Some(Fallback::Invalid(vec![error])))
-        }
-        Some(v) => match compile_non_expression(v, pspec) {
-            Some(value) => return (value, Some(Declared::Value), None),
-            None => (Some(Declared::Value), Some(Fallback::Value)),
+        Some(v) => match crate::parse::check_literal(v) {
+            Err(error) => (Some(Declared::Value), Some(Fallback::Invalid(vec![error]))),
+            Ok(()) => match compile_non_expression(v, pspec) {
+                Some(value) => return (value, Some(Declared::Value), None),
+                None => (Some(Declared::Value), Some(Fallback::Value)),
+            },
         },
     };
     (programs.property_default(declaration, pspec, state), how, fallback)

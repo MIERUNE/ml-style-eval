@@ -6,6 +6,7 @@ use super::{
     properties::Storage,
 };
 use crate::{EvalCtx, Node, PropValue, Value};
+use alloc::vec::Vec;
 use serde_json::Value as J;
 
 /// A layer and its optional paint specializations, built by
@@ -88,14 +89,14 @@ impl FilteredLayer {
     ///     "paint":{"line-width":["match",["get","class"],"road",6,1]}}]});
     /// let layers = StyleCompiler::new(&style).compile_filtered();
     /// let feature = Feature::new(Properties::Object(std::sync::Arc::new(
-    ///     [("class".into(), Value::str("road"))].into_iter().collect()
+    ///     [("class".into(), Value::from("road"))].into_iter().collect()
     /// )));
     /// let ctx = EvalCtx::new(&feature);
     /// let paint = layers[0].select(&ctx).unwrap();
     /// assert_eq!(paint.evaluate(Paint::LineWidth).unwrap().as_f64(), Some(6.));
     /// ```
     pub fn select<'a, 'f>(&'a self, ctx: &'a EvalCtx<'f>) -> Option<MatchedPaint<'a, 'f>> {
-        if self.layer.filter.as_ref().is_some_and(|filter| !filter.evaluate(ctx).truthy()) {
+        if self.layer.filter.as_ref().is_some_and(|filter| !filter.evaluate(ctx).is_truthy()) {
             return None;
         }
         let overrides = if ctx.globals.zoom.is_finite() { self.overrides.as_slice() } else { &[] };
@@ -183,7 +184,7 @@ mod tests {
         let layers = StyleCompiler::new(&style).compile_filtered();
         let program = |i: usize| {
             let e = layers[i].overrides[0].1.as_expression().unwrap();
-            std::ptr::from_ref(e)
+            core::ptr::from_ref(e)
         };
         assert_eq!(program(0), program(1));
         assert_ne!(program(0), program(2));

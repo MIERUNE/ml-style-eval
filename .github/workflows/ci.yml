@@ -19,6 +19,32 @@ env:
   RUSTUP_TOOLCHAIN: "1.100"
 
 jobs:
+  msrv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: "1.88.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - run: cargo build --locked --lib
+      - run: cargo build --locked --lib --target wasm32-unknown-unknown
+
+  no-std:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target thumbv7em-none-eabihf
+      # Build separately from tests so dev-dependencies cannot enable std.
+      - run: cargo build --locked --lib --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo build --locked --lib --no-default-features --features archive --target thumbv7em-none-eabihf
+      - run: cargo test --locked --no-default-features
+
   semver:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -96,6 +122,8 @@ jobs:
           diff -u src/keys.rs "$RUNNER_TEMP/keys.rs"
           node scripts/validation-rules.ts reference/v8.json > "$RUNNER_TEMP/rules.json"
           diff -u src/style/rules.json "$RUNNER_TEMP/rules.json"
+          node scripts/gen-compatibility.ts > "$RUNNER_TEMP/compatibility.rs"
+          diff -u src/style/compatibility.rs "$RUNNER_TEMP/compatibility.rs"
       - name: Smoke test the expression and style fuzzers
         id: fuzz
         timeout-minutes: 8
@@ -138,7 +166,9 @@ jobs:
           - os: ubuntu-24.04
             features: internal-verify-vm
           - os: ubuntu-24.04
-            features: internal-testing,internal-verify-vm
+            features: archive
+          - os: ubuntu-24.04
+            features: internal-testing,internal-verify-vm,archive
           - os: ubuntu-24.04-arm
             features: internal-testing,internal-verify-vm
           - os: macos-15

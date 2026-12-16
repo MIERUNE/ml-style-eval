@@ -1,10 +1,22 @@
-//! FxHash for the short property names and integer IDs used by the evaluator.
-//! Its fixed seed makes hashing deterministic and offers no collision protection.
+//! Use foldhash for style and feature keys, including numeric labels.
+//! A fixed seed keeps iteration reproducible within a given build.
+//! The previous fixed-key SipHash gave no protection against crafted collisions either.
 
-use std::hash::{BuildHasherDefault, Hasher};
+use core::hash::{BuildHasher, Hasher};
 
-pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FxHasher>>;
-pub type IndexMap<K, V> = indexmap::IndexMap<K, V, BuildHasherDefault<FxHasher>>;
+#[cfg(not(feature = "std"))]
+pub(crate) use hashbrown::{HashMap as Map, HashSet as Set, hash_map::Entry};
+#[cfg(feature = "std")]
+pub(crate) use std::collections::{HashMap as Map, HashSet as Set, hash_map::Entry};
+
+pub type KeyState = foldhash::fast::FixedState;
+pub type KeyHasher = foldhash::fast::FoldHasher<'static>;
+pub type HashMap<K, V> = Map<K, V, KeyState>;
+pub type IndexMap<K, V> = indexmap::IndexMap<K, V, KeyState>;
+
+pub(crate) fn key_hasher() -> KeyHasher {
+    KeyState::default().build_hasher()
+}
 
 /// Keys for numeric equality only. Bit-exact caches must preserve signed zero.
 pub(crate) fn number_key(n: f64) -> u64 {
@@ -38,7 +50,7 @@ pub(crate) fn hash_json<H: Hasher>(value: &serde_json::Value, state: &mut H) {
         // Object equality ignores the order of keys, so sum independent entry hashes.
         J::Object(map) => {
             let sum = map.iter().fold(0u64, |sum, (key, value)| {
-                let mut entry = FxHasher::default();
+                let mut entry = key_hasher();
                 entry.write(key.as_bytes());
                 entry.write_u8(0xff);
                 hash_json(value, &mut entry);
@@ -50,61 +62,14 @@ pub(crate) fn hash_json<H: Hasher>(value: &serde_json::Value, state: &mut H) {
     }
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct FxHasher(u64);
-
-impl Hasher for FxHasher {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        // Consume 64-bit words, then at most one 32-bit word and three bytes.
-        let (words, tail) = bytes.as_chunks::<8>();
-        for &word in words {
-            self.write_u64(u64::from_le_bytes(word));
-        }
-        let (halves, tail) = tail.as_chunks::<4>();
-        for &half in halves {
-            self.write_u32(u32::from_le_bytes(half));
-        }
-        for &byte in tail {
-            self.write_u8(byte);
-        }
-    }
-
-    #[inline]
-    fn write_u64(&mut self, word: u64) {
-        const MULTIPLIER: u64 = 0x517c_c1b7_2722_0a95;
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(MULTIPLIER);
-    }
-
-    #[inline]
-    fn write_u8(&mut self, byte: u8) {
-        self.write_u64(u64::from(byte));
-    }
-
-    #[inline]
-    fn write_u32(&mut self, word: u32) {
-        self.write_u64(u64::from(word));
-    }
-
-    #[inline]
-    fn write_usize(&mut self, word: usize) {
-        self.write_u64(word as u64);
-    }
-
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{FxHasher, hash_json};
+    use super::{hash_json, key_hasher};
+    use core::hash::Hasher;
     use serde_json::json;
-    use std::hash::Hasher;
 
     fn hash(value: &serde_json::Value) -> u64 {
-        let mut state = FxHasher::default();
+        let mut state = key_hasher();
         hash_json(value, &mut state);
         state.finish()
     }

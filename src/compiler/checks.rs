@@ -3,13 +3,28 @@ use crate::GeometryType;
 use crate::{Expression, Feature, Globals, Properties, compile_expression};
 use serde_json::{Value as Json, json};
 
+/// Bytecode instruction count when the expression compiled to the VM.
+fn vm_instructions(e: &Expression) -> Option<usize> {
+    match backend(e) {
+        Backend::Vm { instructions } => Some(instructions),
+        _ => None,
+    }
+}
+
+#[test]
+fn explain_reports_compiled_bytecode_with_instructions() {
+    let e = compile_expression(&json!(["+", ["get", "n"], 1]), &json!({"type":"number"}), None).unwrap();
+    assert_eq!(e.explain().execution, ExecutionPath::Compiled);
+    assert!(vm_instructions(&e).is_some_and(|n| n > 0));
+}
+
 pub(super) fn feature(v: Json) -> Feature {
     let Value::Object(o) = Value::from_json(&v) else { unreachable!() };
     let (keys, values): (Vec<_>, Vec<_>) = o.iter().map(|(k, v)| (k.clone(), v.clone())).unzip();
     let tags: Vec<_> = (0..keys.len() as u32).flat_map(|i| [i, i]).collect();
     let end = tags.len() as u32;
-    let table = Arc::new(crate::TagTable { keys, values, tags });
-    Feature { properties: Properties::Tags(table, 0, end), ..Default::default() }
+    let table = Arc::new(crate::TagTable::new(keys, values, tags));
+    Feature { properties: Properties::tags(table, 0..end), ..Default::default() }
 }
 fn object_feature(v: Json) -> Feature {
     let Value::Object(o) = Value::from_json(&v) else { unreachable!() };
@@ -25,11 +40,92 @@ fn expressions(s: &Json, ty: &str) -> [Expression; 3] {
         e
     })
 }
-fn same_result(a: &crate::expression::EvalResult, b: &crate::expression::EvalResult) -> bool {
+fn same_result(a: &crate::expr::EvalResult, b: &crate::expr::EvalResult) -> bool {
     match (a, b) {
         (Ok(a), Ok(b)) => same_value(a, b),
         (Err(a), Err(b)) => a == b,
         _ => false,
+    }
+}
+
+#[test]
+fn truthy_load_is_one_instruction_and_branches_in_compound_filters() {
+    let input = json!(["to-boolean", ["get", "v"]]);
+    let single = expressions(&input, "boolean");
+    assert_eq!(vm_instructions(&single[2]), Some(1));
+    let both = expressions(&json!(["all", input, ["==", ["get", "class"], "shop"]]), "boolean");
+    assert!(vm_instructions(&both[2]).is_some());
+    for data in [
+        json!({}),
+        json!({"class":"shop"}),
+        json!({"class":"shop","v":null}),
+        json!({"class":"shop","v":""}),
+        json!({"class":"shop","v":"unlisted"}),
+        json!({"class":"shop","v":false}),
+        json!({"class":"shop","v":true}),
+        json!({"class":"shop","v":-0.0}),
+        json!({"class":"shop","v":-2}),
+        json!({"class":"shop","v":[]}),
+        json!({"class":"shop","v":{}}),
+        json!({"class":"road","v":"shop"}),
+    ] {
+        for f in [object_feature(data.clone()), feature(data.clone())] {
+            let ctx = EvalCtx::new(&f);
+            for [tree, ir, vm] in [&single, &both] {
+                let expected = tree.try_evaluate(&ctx).unwrap();
+                for e in [ir, vm] {
+                    let actual = e.compiled.as_ref().unwrap().eval(&ctx).unwrap();
+                    assert!(same_value(&actual, &expected), "{data}: {actual:?} vs {expected:?}");
+                }
+            }
+        }
+    }
+    for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let props = [("v".into(), Value::Number(n))].into_iter().collect();
+        let f = Feature::new(Properties::Object(Arc::new(props)));
+        let ctx = EvalCtx::new(&f);
+        let actual = single[2].compiled.as_ref().unwrap().eval(&ctx).unwrap();
+        assert!(same_value(&actual, &single[0].try_evaluate(&ctx).unwrap()));
+    }
+}
+
+#[test]
+fn unary_math_runs_in_bytecode_and_matches_the_tree() {
+    use crate::math;
+    type Reference = fn(f64) -> f64;
+    let cases: [(&str, Reference); 9] = [
+        ("sin", math::sin),
+        ("cos", math::cos),
+        ("tan", math::tan),
+        ("asin", math::asin),
+        ("acos", math::acos),
+        ("atan", math::atan),
+        ("ln", math::ln),
+        ("log2", |x| math::ln(x) / std::f64::consts::LN_2),
+        ("log10", |x| math::ln(x) / std::f64::consts::LN_10),
+    ];
+    for (name, reference) in cases {
+        let input = json!([name, ["number", ["get", "x"]]]);
+        let [tree, ir, vm] = expressions(&input, "number");
+        assert!(vm_instructions(&vm).is_some(), "{name}");
+        for x in [-2.0, -1.0, -0.0, 0.0, 0.5, 1.0, 2.0, 10.0] {
+            let f = object_feature(json!({"x":x}));
+            let ctx = EvalCtx::new(&f);
+            let expected = tree.try_evaluate(&ctx).unwrap();
+            let number = expected.as_f64().unwrap();
+            let want = reference(x);
+            assert!(number.to_bits() == want.to_bits() || (number.is_nan() && want.is_nan()), "{name}({x})");
+            for expr in [&ir, &vm] {
+                let compiled = expr.compiled.as_ref().unwrap().eval(&ctx);
+                // Non-finite results deliberately fall back to the tree.
+                assert_eq!(compiled.is_some(), want.is_finite(), "{name}({x})");
+                let actual = expr.try_evaluate(&ctx).unwrap();
+                assert!(same_value(&actual, &expected), "{name}({x}): {actual:?} vs {expected:?}");
+            }
+        }
+        let missing = Feature::default();
+        let ctx = EvalCtx::new(&missing);
+        assert_eq!(vm.try_evaluate(&ctx).unwrap_err(), tree.try_evaluate(&ctx).unwrap_err());
     }
 }
 
@@ -404,7 +500,7 @@ fn match_labels_compare_as_values() {
         for e in exprs {
             let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
             let actual = e.try_evaluate(&ctx).unwrap();
-            assert!(actual.strict_eq(&Value::str(expected)), "{s}, {x}: {actual:?}");
+            assert!(actual.strict_eq(&Value::from(expected)), "{s}, {x}: {actual:?}");
         }
     }
     MODE.set(1);
@@ -451,7 +547,7 @@ fn filter_batches_reject_type_errors_that_end_the_predicate() {
                     let actual = batch.evaluate(0., GeometryType::Point, &f.properties).get(slot);
                     match reference {
                         Err(_) if !resolved => assert_eq!(actual, None, "{s}, {f:?}"),
-                        _ => assert_eq!(actual, Some(reference.is_ok_and(|v| v.truthy())), "{s}, {f:?}"),
+                        _ => assert_eq!(actual, Some(reference.is_ok_and(|v| v.is_truthy())), "{s}, {f:?}"),
                     }
                 }
             }
@@ -533,8 +629,15 @@ fn a_whole_expression_is_the_unit_of_compilation() {
     assert!(matches!(compiled.function.code, Code::Bytecode(_)));
     assert_eq!(counts(), [1, 1, 2, 2, 0]);
 
-    // An unsupported arm forces tree evaluation even when other branches could be lowered.
     tree[2][2] = json!(["ln", ["number", ["get", "x"]]]);
+    let e = compile_expression(&tree, &spec, None).unwrap();
+    assert!(vm_instructions(&e).is_some());
+    let f = feature(json!({"x":1}));
+    assert_eq!(e.evaluate(&EvalCtx::new(&f)).as_f64(), Some(1.0));
+    assert_eq!(counts(), [1, 1, 1, 1, 0]);
+
+    // An unsupported arm forces tree evaluation even when other branches could be lowered.
+    tree[2][2] = json!(["length", ["string", ["get", "x"]]]);
     let e = compile_expression(&tree, &spec, None).unwrap();
     assert!(e.compiled.is_none());
     assert_eq!(counts(), [1, 0, 0, 0, 0]);
@@ -630,8 +733,8 @@ fn failed_lowering_preserves_existing_inputs_and_releases_new_slots() {
     assert_eq!(inputs.geometry_slot, None);
     assert!(!inputs.properties);
     assert!(inputs.uses_globals);
-    assert_eq!(inputs.runtime_globals.len(), 1);
-    assert_eq!(&*inputs.runtime_globals[0].key, "existing");
+    assert_eq!(inputs.context_inputs.len(), 1);
+    assert!(matches!(&inputs.context_inputs[0], ContextInput::Global { key, .. } if &**key == "existing"));
     assert_eq!(inputs.strings, [Arc::<str>::from("kept")]);
     assert!(inputs.literals.is_empty());
     assert_eq!(inputs.nodes, 7);
@@ -696,5 +799,80 @@ fn independent_curves_do_not_share_locals_or_hoist_conditional_guards() {
     let ctx = EvalCtx { feature: Some(&f), globals: Globals { zoom: 5., ..Default::default() }, ..Default::default() };
     for expr in [&tree, &ir, &vm] {
         assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(13.5));
+    }
+}
+
+#[test]
+fn scalar_conversions_and_sequences_match_the_tree_including_errors() {
+    for input in [
+        json!(["match", ["to-string", ["get", "v"]], "", 1, "2", 2, "true", 3, "other", 4, 5]),
+        json!(["match", ["string", ["get", "v"]], "", 1, "2", 2, "true", 3, 5]),
+        json!(["to-number", ["get", "v"], -7]),
+        json!(["length", ["get", "v"]]),
+        json!(["index-of", ["get", "v"], ["literal", ["2", 2, true, null, "2", 0]]]),
+        json!(["case", ["has", "skip"], 7, ["length", ["get", "v"]]]),
+    ] {
+        let [tree, ir, vm] = expressions(&input, "number");
+        assert!(vm_instructions(&vm).is_some());
+        for data in [
+            json!({}),
+            json!({"v":null}),
+            json!({"v":true}),
+            json!({"v":-0.0}),
+            json!({"v":2}),
+            json!({"v":""}),
+            json!({"v":"2"}),
+            json!({"v":"🚊東京"}),
+            json!({"v":"other"}),
+            json!({"v":" 0x10 "}),
+            json!({"v":[2]}),
+            json!({"v":{}}),
+            json!({"skip":true}),
+        ] {
+            for f in [feature(data.clone()), object_feature(data.clone())] {
+                let ctx = EvalCtx::new(&f);
+                let expected = tree.try_evaluate(&ctx);
+                for e in [&ir, &vm] {
+                    assert!(same_result(&expected, &e.try_evaluate(&ctx)), "{input} {data}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_ids_never_reuse_a_dictionary_only_result() {
+    use crate::plan::{FilterBatch, FilterPlan};
+    let base = feature(json!({"k":"x"}));
+    for input in [
+        json!(["==", "$id", 2]),
+        json!([">=", "$id", 2]),
+        json!(["has", "$id"]),
+        json!(["in", "$id", "a", "b"]),
+        json!(["to-boolean", ["id"]]),
+        json!(["all", ["==", ["get", "k"], "x"], ["==", ["id"], 2]]),
+    ] {
+        let expr = Arc::new(crate::compile_filter(&input, None).unwrap());
+        assert!(vm_instructions(&expr).is_some(), "{input}");
+        assert!(!FilterBatch::supports(&expr));
+        assert!(expr.filter_inputs().is_none());
+        let plan = FilterPlan::compile(std::slice::from_ref(&expr), 12.);
+        let mut scan = expr.scan();
+        for id in [
+            None,
+            Some(Value::Number(2.)),
+            Some(Value::from("a")),
+            Some(Value::Null),
+            Some(Value::Number(1.)),
+            Some(Value::Number(2.)),
+        ] {
+            let f = Feature { id, properties: base.properties.clone(), ..Default::default() };
+            let ctx = EvalCtx::at_zoom(12.).with_feature(&f);
+            let expected = expr.eval_tree(&ctx).unwrap();
+            assert!(same_value(&expected, &scan.evaluate(&ctx)), "{input}");
+            let mut result = [false];
+            plan.evaluate(&ctx, &mut result);
+            assert_eq!(result[0], expected.is_truthy(), "{input}");
+        }
     }
 }

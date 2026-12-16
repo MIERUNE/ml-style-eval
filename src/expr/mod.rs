@@ -1,11 +1,21 @@
 //! Expression nodes, feature inputs and the tree evaluator.
 
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 mod bindings;
+pub(crate) use bindings::TreeContext;
 mod coercion;
+mod context;
+mod feature;
 mod interpolation;
 mod lookup;
 mod sequence;
 pub(crate) use coercion::{convert_property_array, rgba as rgba_value, valid_projection};
+pub use context::{EvalCtx, Globals};
+pub use feature::{
+    CanonicalTileId, Feature, GeometryType, Properties, PropertyRef, PropertyString, TagRange, TagTable, TagValue,
+};
 use interpolation::lower_stop_index;
 pub use interpolation::{ColorRamp, ColorStops, InterpolateNode, Interpolation};
 pub(crate) use interpolation::{lerp_number, lerp_padding};
@@ -16,8 +26,8 @@ use super::geometry;
 use super::intl::{self, Collator};
 use super::types::{Type, is_subtype};
 use super::value::*;
-use std::borrow::Cow;
-use std::sync::Arc;
+use alloc::borrow::Cow;
+use alloc::sync::Arc;
 
 /// An error produced while evaluating a compiled expression.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,435 +96,7 @@ pub(crate) fn runtime_error(message: impl Into<String>, path: &str) -> RuntimeEr
     RuntimeError { message: message.into(), path: path.into() }
 }
 
-/// Tile containing the input geometry, before overscaling or world wrapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CanonicalTileId {
-    /// Canonical zoom level.
-    pub z: u8,
-    /// Tile column counted from the west.
-    pub x: u32,
-    /// Tile row counted from the north.
-    pub y: u32,
-}
-
-/// Camera and operator inputs. Start from [`Globals::at_zoom`] and chain the `with_` methods.
-#[derive(Debug, Clone, Default)]
-#[non_exhaustive]
-#[must_use]
-pub struct Globals {
-    /// Defaults to zoom 0. Pass `f64::NAN` to represent an unspecified zoom.
-    pub zoom: f64,
-    /// Camera pitch in degrees for symbol filters. Defaults to zero.
-    pub pitch: f64,
-    /// Camera bearing in degrees for symbol filters. Defaults to zero.
-    pub bearing: f64,
-    /// Input to `heatmap-density`.
-    pub heatmap_density: Option<f64>,
-    /// Input to `elevation`.
-    pub elevation: Option<f64>,
-    /// Fraction along the line for `line-progress`.
-    pub line_progress: Option<f64>,
-    /// Running result read by `accumulated`.
-    pub accumulated: Option<Value>,
-    /// Overrides for expressions compiled with dynamic global state.
-    pub global_state: Option<crate::GlobalState>,
-    pub(crate) state_defaults: Option<Arc<Object>>,
-}
-
-/// The geometry type of a feature, numbered as in the Mapbox Vector Tile specification.
-/// `geometry-type` and legacy `$type` filters read it by name. GeoJSON multi-part
-/// geometries use the type of their parts, as in tiled GeoJSON sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum GeometryType {
-    /// Unspecified geometry in a vector tile.
-    Unknown = 0,
-    /// A point or collection of points.
-    Point = 1,
-    /// One or more lines.
-    LineString = 2,
-    /// One or more polygons.
-    Polygon = 3,
-}
-
-impl GeometryType {
-    /// Read a vector tile geometry type. Codes outside the specification return None.
-    pub fn from_mvt(code: u32) -> Option<Self> {
-        match code {
-            0 => Some(Self::Unknown),
-            1 => Some(Self::Point),
-            2 => Some(Self::LineString),
-            3 => Some(Self::Polygon),
-            _ => None,
-        }
-    }
-
-    /// The name returned by `geometry-type`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "Unknown",
-            Self::Point => "Point",
-            Self::LineString => "LineString",
-            Self::Polygon => "Polygon",
-        }
-    }
-}
-
-impl std::fmt::Display for GeometryType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// A feature to evaluate. Start from [`Feature::new`] and chain the `with_` methods.
-#[derive(Debug, Clone, Default)]
-#[non_exhaustive]
-#[must_use]
-pub struct Feature {
-    /// Identifier returned by the `id` expression.
-    pub id: Option<Value>,
-    /// Without a geometry type, `geometry-type` returns null.
-    pub geometry_type: Option<GeometryType>,
-    /// Attributes exposed to property lookups.
-    pub properties: Properties,
-    /// Tile coordinates in an extent of 8192. Use [`Feature::with_tile_geometry`]
-    /// to supply coordinates in the source layer's extent.
-    pub(crate) geometry: Option<Vec<Vec<[f64; 2]>>>,
-    pub(crate) geometry_tile: Option<CanonicalTileId>,
-}
-
-/// Feature attributes stored in an object or as pairs of indices into a shared tile dictionary.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum Properties {
-    /// A shared dictionary of feature attributes.
-    Object(Arc<Object>),
-    /// Use a half-open range in the shared tag buffer. Reversed or out-of-bounds
-    /// ranges expose no properties. A trailing index without a value is ignored.
-    Tags(Arc<TagTable>, u32, u32),
-}
-
-/// Shared dictionary and flat tag storage for an MVT layer.
-#[derive(Debug, Default)]
-pub struct TagTable {
-    pub(crate) keys: Vec<Arc<str>>,
-    pub(crate) values: Vec<Value>,
-    pub(crate) tags: Vec<u32>,
-}
-
-impl TagTable {
-    /// Take ownership of an MVT dictionary and its flat key/value index pairs.
-    /// Indices and feature ranges are checked when attributes are read.
-    pub fn new(keys: Vec<Arc<str>>, values: Vec<Value>, tags: Vec<u32>) -> Self {
-        Self { keys, values, tags }
-    }
-
-    /// Property names in dictionary order.
-    pub fn keys(&self) -> &[Arc<str>] {
-        &self.keys
-    }
-
-    /// Property values in dictionary order.
-    pub fn values(&self) -> &[Value] {
-        &self.values
-    }
-
-    /// Flat key/value indices addressed by the ranges in [Properties::Tags].
-    pub fn tags(&self) -> &[u32] {
-        &self.tags
-    }
-
-    #[inline]
-    pub(crate) fn pairs(&self, start: u32, end: u32) -> Option<&[[u32; 2]]> {
-        let range = self.tags.get(start as usize..end as usize)?;
-        Some(range.as_chunks::<2>().0)
-    }
-}
-
-impl Feature {
-    /// Create a feature from object or tile properties.
-    pub fn new(properties: Properties) -> Self {
-        Self { properties, ..Self::default() }
-    }
-
-    /// Set the feature identifier.
-    pub fn with_id(mut self, id: Value) -> Self {
-        self.id = Some(id);
-        self
-    }
-
-    /// Set the type used by `geometry-type` expressions and legacy `$type` filters.
-    /// This leaves the coordinates unchanged. Supply them separately with [Self::with_geometry].
-    pub fn with_geometry_type(mut self, geometry_type: GeometryType) -> Self {
-        self.geometry_type = Some(geometry_type);
-        self
-    }
-
-    /// Coordinates in an extent of 8192, grouped by point, line or ring.
-    pub fn geometry(&self) -> Option<&[Vec<[f64; 2]>]> {
-        self.geometry.as_deref()
-    }
-
-    /// Tile bound to the coordinates by the GeoJSON or tile input builder.
-    pub fn geometry_tile(&self) -> Option<CanonicalTileId> {
-        self.geometry_tile
-    }
-
-    /// Set points, lines or rings already expressed in an extent of 8192.
-    /// This clears any bound tile and uses [EvalCtx::with_canonical] for spatial operators.
-    pub fn with_geometry(mut self, geometry: Vec<Vec<[f64; 2]>>) -> Self {
-        self.geometry = Some(geometry);
-        self.geometry_tile = None;
-        self
-    }
-
-    /// Set tile coordinates in the source layer's extent. Convert in place once,
-    /// without rounding fractional coordinates or clipping buffered geometry.
-    /// The supplied tile takes precedence over the evaluation context.
-    pub fn with_tile_geometry(
-        self,
-        mut geometry: Vec<Vec<[f64; 2]>>,
-        extent: std::num::NonZeroU32,
-        tile: CanonicalTileId,
-    ) -> Self {
-        let scale = geometry::EXTENT / f64::from(extent.get());
-        if scale != 1.0 {
-            for [x, y] in geometry.iter_mut().flatten() {
-                *x *= scale;
-                *y *= scale;
-            }
-        }
-        self.with_projected_geometry(geometry, tile)
-    }
-
-    pub(crate) fn with_projected_geometry(mut self, geometry: Vec<Vec<[f64; 2]>>, tile: CanonicalTileId) -> Self {
-        self.geometry = Some(geometry);
-        self.geometry_tile = Some(tile);
-        self
-    }
-}
-
-impl Globals {
-    pub(crate) fn lookup_state<'a>(&'a self, key: &str, defaults: Option<&'a Object>) -> &'a Value {
-        self.global_state
-            .as_ref()
-            .and_then(|s| s.values().get(key))
-            .or_else(|| defaults.and_then(|s| s.get(key)))
-            .unwrap_or(&Value::Null)
-    }
-
-    /// Use the supplied camera zoom and defaults for the other inputs.
-    pub fn at_zoom(zoom: f64) -> Self {
-        Self { zoom, ..Self::default() }
-    }
-
-    /// Set overrides for dynamic global state.
-    pub fn with_global_state(mut self, state: crate::GlobalState) -> Self {
-        self.global_state = Some(state);
-        self
-    }
-
-    /// Camera pitch in degrees for symbol filters.
-    pub fn with_pitch(mut self, pitch: f64) -> Self {
-        self.pitch = pitch;
-        self
-    }
-
-    /// Camera bearing in degrees for symbol filters.
-    pub fn with_bearing(mut self, bearing: f64) -> Self {
-        self.bearing = bearing;
-        self
-    }
-
-    /// Set the density at the current heatmap sample.
-    pub fn with_heatmap_density(mut self, density: f64) -> Self {
-        self.heatmap_density = Some(density);
-        self
-    }
-
-    /// Set the elevation at the current sample.
-    pub fn with_elevation(mut self, elevation: f64) -> Self {
-        self.elevation = Some(elevation);
-        self
-    }
-
-    /// Set the fraction along the current line.
-    pub fn with_line_progress(mut self, progress: f64) -> Self {
-        self.line_progress = Some(progress);
-        self
-    }
-
-    /// Set the running result of a cluster reduction.
-    pub fn with_accumulated(mut self, value: Value) -> Self {
-        self.accumulated = Some(value);
-        self
-    }
-}
-
-impl Default for Properties {
-    fn default() -> Self {
-        Properties::Object(Arc::default())
-    }
-}
-
-impl Properties {
-    /// Look up a value. For tags, the final valid pair wins and invalid dictionary indices are ignored.
-    pub fn get(&self, key: &str) -> Option<&Value> {
-        match self {
-            Properties::Object(o) => o.get(key),
-            Properties::Tags(table, start, end) => table.pairs(*start, *end)?.iter().rev().find_map(|&[k, v]| {
-                let name = table.keys.get(k as usize)?;
-                if name.as_ref() == key { table.values.get(v as usize) } else { None }
-            }),
-        }
-    }
-
-    /// Test whether the property exists, including a property with a null value.
-    pub fn contains_key(&self, key: &str) -> bool {
-        self.get(key).is_some()
-    }
-
-    /// Share the object or materialize the selected tags into a dictionary.
-    pub fn to_object(&self) -> Arc<Object> {
-        match self {
-            Properties::Object(o) => o.clone(),
-            Properties::Tags(table, start, end) => {
-                let pairs = table.pairs(*start, *end).unwrap_or_default();
-                let capacity = pairs.len().min(table.keys.len());
-                let mut object = Object::with_capacity(capacity);
-                for &[k, v] in pairs {
-                    if let (Some(key), Some(value)) = (table.keys.get(k as usize), table.values.get(v as usize)) {
-                        object.insert(key.clone(), value.clone());
-                    }
-                }
-                Arc::new(object)
-            }
-        }
-    }
-}
-
-/// Inputs for one evaluation. Build it once with [`EvalCtx::at_zoom`] and the `with_`
-/// methods, then reuse it across features with [`EvalCtx::set_feature`].
-#[derive(Default)]
-#[non_exhaustive]
-#[must_use]
-pub struct EvalCtx<'a> {
-    /// Inputs independent of the current feature.
-    pub globals: Globals,
-    pub(crate) feature: Option<&'a Feature>,
-    pub(crate) feature_state: Option<&'a Object>,
-    /// Tile used to locate feature geometry for spatial expressions.
-    pub canonical: Option<CanonicalTileId>,
-    /// Image names used when no lookup callback is supplied.
-    pub available_images: Option<&'a [String]>,
-    /// Query an existing sprite dictionary. Takes precedence over `available_images`.
-    pub image_lookup: Option<&'a dyn Fn(&str) -> bool>,
-}
-
-impl<'a> EvalCtx<'a> {
-    /// Start at zoom 0 with one feature. Use [`Self::at_zoom`] and [`Self::with_feature`] for other zooms.
-    pub fn new(feature: &'a Feature) -> Self {
-        Self::default().with_feature(feature)
-    }
-
-    /// Use the supplied camera zoom and defaults for the other inputs.
-    pub fn at_zoom(zoom: f64) -> Self {
-        Self::with_globals(Globals::at_zoom(zoom))
-    }
-
-    /// Start with the given global inputs and no feature.
-    pub fn with_globals(globals: Globals) -> Self {
-        Self { globals, ..Self::default() }
-    }
-
-    /// The current feature, if any.
-    pub fn feature(&self) -> Option<&'a Feature> {
-        self.feature
-    }
-
-    /// State supplied for the current evaluation.
-    pub fn feature_state(&self) -> Option<&'a Object> {
-        self.feature_state
-    }
-
-    /// Select a feature and clear the previous feature state. Pass `None` to clear both.
-    pub fn set_feature(&mut self, feature: impl Into<Option<&'a Feature>>) {
-        self.feature = feature.into();
-        self.feature_state = None;
-    }
-
-    /// Set the current feature's state, or clear it with `None`.
-    pub fn set_feature_state(&mut self, state: impl Into<Option<&'a Object>>) {
-        self.feature_state = state.into();
-    }
-
-    /// Replace both inputs together when iterating over features with individual state.
-    pub fn set_feature_with_state(&mut self, feature: &'a Feature, state: &'a Object) {
-        self.feature = Some(feature);
-        self.feature_state = Some(state);
-    }
-
-    /// Select a feature, clearing any previous state. Call [`Self::with_feature_state`] afterwards.
-    pub fn with_feature(mut self, feature: &'a Feature) -> Self {
-        self.set_feature(feature);
-        self
-    }
-
-    /// Attach state to the selected feature.
-    pub fn with_feature_state(mut self, state: &'a Object) -> Self {
-        self.set_feature_state(state);
-        self
-    }
-
-    fn spatial_input(&self) -> Option<(&[Vec<[f64; 2]>], CanonicalTileId)> {
-        let feature = self.feature?;
-        Some((feature.geometry()?, feature.geometry_tile().or(self.canonical)?))
-    }
-
-    /// Fallback tile for unbound coordinates supplied by [Feature::with_geometry].
-    pub fn with_canonical(mut self, tile: CanonicalTileId) -> Self {
-        self.canonical = Some(tile);
-        self
-    }
-
-    /// Set global state overrides for dynamically compiled expressions.
-    pub fn with_global_state(mut self, state: crate::GlobalState) -> Self {
-        self.globals.global_state = Some(state);
-        self
-    }
-
-    /// Image names used when no lookup callback is supplied.
-    pub fn with_available_images(mut self, images: &'a [String]) -> Self {
-        self.available_images = Some(images);
-        self
-    }
-
-    /// Query an existing sprite dictionary. Takes precedence over the available images.
-    /// Each image availability check calls the lookup, including repeated
-    /// checks of the same name during a batch. Skipped branches make no calls.
-    pub fn with_image_lookup(mut self, lookup: &'a dyn Fn(&str) -> bool) -> Self {
-        self.image_lookup = Some(lookup);
-        self
-    }
-
-    fn has_image(&self, name: &str) -> bool {
-        match self.image_lookup {
-            Some(lookup) => lookup(name),
-            None => self.available_images.is_some_and(|list| list.iter().any(|item| item == name)),
-        }
-    }
-
-    pub(crate) fn resolve_image(&self, name: String) -> Value {
-        let available = !name.is_empty() && self.has_image(&name);
-        Value::image(name, available)
-    }
-
-    fn geometry_type(&self) -> Option<GeometryType> {
-        self.feature.and_then(|f| f.geometry_type)
-    }
-}
-
-pub type CompoundFn = fn(&EvalCtx, &[Expr], &str) -> EvalResult;
+pub type CompoundFn = fn(&TreeContext, &[Expr], &str) -> EvalResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpOp {
@@ -538,7 +120,7 @@ impl CmpOp {
         }
     }
 
-    pub(crate) fn accepts(self, order: std::cmp::Ordering) -> bool {
+    pub(crate) fn accepts(self, order: core::cmp::Ordering) -> bool {
         match self {
             Self::Eq => order.is_eq(),
             Self::Ne => order.is_ne(),
@@ -681,7 +263,7 @@ pub enum Node {
     Semiliteral(Vec<Expr>),
 }
 
-fn coalesce(args: &[Expr], ctx: &EvalCtx) -> EvalResult {
+fn coalesce(args: &[Expr], ctx: &TreeContext) -> EvalResult {
     let mut requested = None;
     for (i, arg) in args.iter().enumerate() {
         // Defer allocating an image until a candidate is available. Literal
@@ -696,7 +278,7 @@ fn coalesce(args: &[Expr], ctx: &EvalCtx) -> EvalResult {
             }
             requested.get_or_insert(name)
         } else {
-            match arg.evaluate(ctx)? {
+            match arg.eval(ctx)? {
                 Value::Null => continue,
                 Value::ResolvedImage(img) if !img.available => {
                     requested.get_or_insert_with(|| Cow::Owned(Arc::unwrap_or_clone(img).name))
@@ -706,7 +288,7 @@ fn coalesce(args: &[Expr], ctx: &EvalCtx) -> EvalResult {
         };
         // A trailing null skips this fallback, as does an empty image name.
         if i + 1 == args.len() {
-            return Ok(Value::str(first));
+            return Ok(Value::from(first.as_ref()));
         }
     }
     Ok(Value::Null)
@@ -721,12 +303,12 @@ impl Expr {
 
     /// Numeric operands are type-checked during parsing. Preserve NaN for a
     /// missing numeric value without applying the conversions of `to-number`.
-    pub(crate) fn eval_number(&self, ctx: &EvalCtx) -> Result<f64, RuntimeError> {
-        Ok(self.evaluate(ctx)?.as_f64().unwrap_or(f64::NAN))
+    pub(crate) fn eval_number(&self, ctx: &TreeContext) -> Result<f64, RuntimeError> {
+        Ok(self.eval(ctx)?.as_f64().unwrap_or(f64::NAN))
     }
 
     /// Property names, delimiters and formatting options are often literal strings.
-    pub(crate) fn eval_text(&self, ctx: &EvalCtx) -> Result<Cow<'_, str>, RuntimeError> {
+    pub(crate) fn eval_text(&self, ctx: &TreeContext) -> Result<Cow<'_, str>, RuntimeError> {
         match &self.node {
             Node::Literal(Value::String(s)) => Ok(Cow::Borrowed(s)),
             Node::Compound { name, args, evaluator: crate::compound::Evaluator::Call(_, key), .. }
@@ -734,7 +316,7 @@ impl Expr {
             {
                 crate::compound::concat(ctx, args, key).map(Cow::Owned)
             }
-            _ => Ok(Cow::Owned(self.evaluate(ctx)?.to_js_string())),
+            _ => Ok(Cow::Owned(self.eval(ctx)?.to_js_string())),
         }
     }
 
@@ -845,17 +427,21 @@ impl Expr {
     }
 
     pub fn evaluate(&self, ctx: &EvalCtx) -> EvalResult {
+        self.eval(&TreeContext::new(ctx))
+    }
+
+    pub(crate) fn eval(&self, ctx: &TreeContext) -> EvalResult {
         match &self.node {
             Node::Literal(v) => Ok(v.clone()),
             Node::Compound { evaluator, args, .. } => evaluator.evaluate(ctx, args),
             Node::Var { bound, name, key } => bindings::resolve(bound, ctx, name, key),
             Node::Let { bindings, result } => {
-                let _scope = bindings::Scope::enter(bindings);
-                result.evaluate(ctx)
+                let _scope = bindings::Scope::enter(ctx, bindings);
+                result.eval(ctx)
             }
             Node::Assertion { args, key } => {
                 for (i, a) in args.iter().enumerate() {
-                    let v = a.evaluate(ctx)?;
+                    let v = a.eval(ctx)?;
                     let t = v.type_of();
                     if is_subtype(&self.ty, &t) {
                         return Ok(v);
@@ -880,40 +466,40 @@ impl Expr {
             Node::Length { input, key } => sequence::length(ctx, input, key),
             Node::Case { branches, otherwise } => {
                 for (test, out) in branches {
-                    if test.evaluate(ctx)?.truthy() {
-                        return out.evaluate(ctx);
+                    if test.eval(ctx)?.is_truthy() {
+                        return out.eval(ctx);
                     }
                 }
-                otherwise.evaluate(ctx)
+                otherwise.eval(ctx)
             }
             Node::Match { input, cases, outputs, otherwise } => {
-                let v = input.evaluate(ctx)?;
+                let v = input.eval(ctx)?;
                 let found = match &v {
                     Value::Number(n) => cases.number(*n),
                     Value::String(s) => cases.string(s),
                     _ => None,
                 };
                 let out = found.map_or(&**otherwise, |i| &outputs[i]);
-                out.evaluate(ctx)
+                out.eval(ctx)
             }
             Node::Coalesce(args) => coalesce(args, ctx),
             Node::Step { input, labels, outputs, key } => {
                 if labels.len() == 1 {
-                    return outputs[0].evaluate(ctx);
+                    return outputs[0].eval(ctx);
                 }
                 let v = input.eval_number(ctx)?;
                 if v <= labels[0] {
-                    return outputs[0].evaluate(ctx);
+                    return outputs[0].eval(ctx);
                 }
                 if v >= labels[labels.len() - 1] {
-                    return outputs[labels.len() - 1].evaluate(ctx);
+                    return outputs[labels.len() - 1].eval(ctx);
                 }
-                outputs[lower_stop_index(labels, v, key)?].evaluate(ctx)
+                outputs[lower_stop_index(labels, v, key)?].eval(ctx)
             }
             Node::Interpolate(node) => node.evaluate(&self.ty, ctx),
             Node::Comparison { op, lhs, rhs, collator, key } => {
-                let l = lhs.evaluate(ctx)?;
-                let r = rhs.evaluate(ctx)?;
+                let l = lhs.eval(ctx)?;
+                let r = rhs.eval(ctx)?;
                 let untyped = lhs.ty == Type::Value || rhs.ty == Type::Value;
                 if op.is_order()
                     && untyped
@@ -924,7 +510,7 @@ impl Expr {
                 if let Some(c) = collator {
                     let both_strings = matches!((&l, &r), (Value::String(_), Value::String(_)));
                     if !(!op.is_order() && untyped && !both_strings) {
-                        let Value::Collator(c) = c.evaluate(ctx)? else { return Ok(Value::Bool(false)) };
+                        let Value::Collator(c) = c.eval(ctx)? else { return Ok(Value::Bool(false)) };
                         let ord = c.compare(l.as_str().unwrap_or(""), r.as_str().unwrap_or(""));
                         return Ok(Value::Bool(op.accepts(ord)));
                     }
@@ -933,19 +519,19 @@ impl Expr {
             }
             Node::FixedCollator(c) => Ok(Value::Collator(c.clone())),
             Node::Collator { case_sensitive, diacritic_sensitive, locale } => Ok(Value::Collator(Arc::new(Collator {
-                case_sensitive: case_sensitive.evaluate(ctx)?.truthy(),
-                diacritic_sensitive: diacritic_sensitive.evaluate(ctx)?.truthy(),
+                case_sensitive: case_sensitive.eval(ctx)?.is_truthy(),
+                diacritic_sensitive: diacritic_sensitive.eval(ctx)?.is_truthy(),
                 locale: match locale {
-                    Some(l) => Some(l.evaluate(ctx)?.to_js_string()),
+                    Some(l) => Some(l.eval(ctx)?.to_js_string()),
                     None => None,
                 },
             }))),
             Node::Format(sections) => {
                 let mut out = Vec::with_capacity(sections.len());
                 for s in sections {
-                    let content = s.content.evaluate(ctx)?;
+                    let content = s.content.eval(ctx)?;
                     let vertical_align = match &s.vertical_align {
-                        Some(e) => Some(e.evaluate(ctx)?.to_js_string()),
+                        Some(e) => Some(e.eval(ctx)?.to_js_string()),
                         None => None,
                     };
                     if let Value::ResolvedImage(img) = content {
@@ -964,14 +550,14 @@ impl Expr {
                         None => None,
                     };
                     let font_stack = match &s.font {
-                        Some(e) => Some(match e.evaluate(ctx)? {
+                        Some(e) => Some(match e.eval(ctx)? {
                             Value::Array(a) => Value::join_text(&a, ","),
                             v => v.to_js_string(),
                         }),
                         None => None,
                     };
                     let text_color = match &s.text_color {
-                        Some(e) => match e.evaluate(ctx)? {
+                        Some(e) => match e.eval(ctx)? {
                             Value::Color(c) => Some(c),
                             _ => None,
                         },
@@ -1005,7 +591,7 @@ impl Expr {
                     max_fraction_digits: eval_precision(max)?,
                 };
                 options.validate_precision().map_err(|message| runtime_error(message, options_path))?;
-                Ok(Value::str(&intl::format_number(number.eval_number(ctx)?, &options)))
+                Ok(Value::from(intl::format_number(number.eval_number(ctx)?, &options)))
             }
             Node::Image(e) => Ok(ctx.resolve_image(e.eval_text(ctx)?.into_owned())),
             Node::GlobalState(key) => Ok(ctx.globals.lookup_state(key, ctx.globals.state_defaults.as_deref()).clone()),
@@ -1018,9 +604,7 @@ impl Expr {
                     .ok_or_else(|| runtime_error("A geometry is missing a point required by 'distance'.", key))?,
                 _ => f64::NAN,
             })),
-            Node::Semiliteral(items) => {
-                Ok(Value::Array(items.iter().map(|e| e.evaluate(ctx)).collect::<Result<_, _>>()?))
-            }
+            Node::Semiliteral(items) => Ok(Value::Array(items.iter().map(|e| e.eval(ctx)).collect::<Result<_, _>>()?)),
         }
     }
 }
@@ -1073,5 +657,276 @@ mod traversal_tests {
         let mut all = 0;
         expr.expr.each_child(|_| all += 1);
         assert_eq!(all, 4);
+    }
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Corrupt, Reader, Result, Wire, Writer};
+    variants!(CmpOp {
+        0 => Eq,
+        1 => Ne,
+        2 => Lt,
+        3 => Gt,
+        4 => Le,
+        5 => Ge,
+    });
+
+    record!(FormatSection { content, scale, font, text_color, vertical_align });
+
+    record!(Expr { ty, node });
+
+    record!(Binding { expression, referenced });
+
+    impl Wire for Node {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            match self {
+                Self::Literal(a) => {
+                    w.put(&0u8)?;
+                    w.put(a)?;
+                }
+                Self::Compound { name, evaluator, args, .. } => {
+                    w.put(&1u8)?;
+                    w.put_str(name)?;
+                    let (_, def) = crate::compound::definition(name).ok_or(Corrupt)?;
+                    let index = def
+                        .overloads
+                        .iter()
+                        .position(|o| {
+                            o.signature.accepts_arity(args.len())
+                                && args
+                                    .iter()
+                                    .enumerate()
+                                    .all(|(i, a)| crate::types::is_subtype(o.signature.parameter(i), &a.ty))
+                        })
+                        .ok_or(Corrupt)?;
+                    w.put(&index)?;
+                    let key = match evaluator {
+                        crate::compound::Evaluator::Call(_, k) => k.as_ref(),
+                        _ => "",
+                    };
+                    w.put_str(key)?;
+                    w.put(args)?;
+                }
+                Self::Assertion { args, key } => {
+                    w.put(&2u8)?;
+                    w.put(args)?;
+                    w.put(key)?;
+                }
+                Self::Coercion { args, key } => {
+                    w.put(&3u8)?;
+                    w.put(args)?;
+                    w.put(key)?;
+                }
+                Self::Let { bindings, result } => {
+                    w.put(&4u8)?;
+                    w.put(bindings)?;
+                    w.put(result)?;
+                }
+                Self::Var { bound, name, key } => {
+                    w.put(&5u8)?;
+                    w.put(bound)?;
+                    w.put(name)?;
+                    w.put(key)?;
+                }
+                Self::At { index, input, key } => {
+                    w.put(&6u8)?;
+                    w.put(index)?;
+                    w.put(input)?;
+                    w.put(key)?;
+                }
+                Self::In { needle, haystack, key, .. } => {
+                    w.put(&7u8)?;
+                    w.put(needle)?;
+                    w.put(haystack)?;
+                    w.put(key)?;
+                }
+                Self::IndexOf { needle, haystack, from, key, .. } => {
+                    w.put(&8u8)?;
+                    w.put(needle)?;
+                    w.put(haystack)?;
+                    w.put(from)?;
+                    w.put(key)?;
+                }
+                Self::Slice { input, begin, end, key } => {
+                    w.put(&9u8)?;
+                    w.put(input)?;
+                    w.put(begin)?;
+                    w.put(end)?;
+                    w.put(key)?;
+                }
+                Self::Length { input, key } => {
+                    w.put(&10u8)?;
+                    w.put(input)?;
+                    w.put(key)?;
+                }
+                Self::Case { branches, otherwise } => {
+                    w.put(&11u8)?;
+                    w.put(branches)?;
+                    w.put(otherwise)?;
+                }
+                Self::Match { input, cases, outputs, otherwise } => {
+                    w.put(&12u8)?;
+                    w.put(input)?;
+                    w.put(cases)?;
+                    w.put(outputs)?;
+                    w.put(otherwise)?;
+                }
+                Self::Coalesce(a) => {
+                    w.put(&13u8)?;
+                    w.put(a)?;
+                }
+                Self::Step { input, labels, outputs, key } => {
+                    w.put(&14u8)?;
+                    w.put(input)?;
+                    w.put(labels)?;
+                    w.put(outputs)?;
+                    w.put(key)?;
+                }
+                Self::Interpolate(a) => {
+                    w.put(&15u8)?;
+                    w.put(a)?;
+                }
+                Self::Comparison { op, lhs, rhs, collator, key } => {
+                    w.put(&16u8)?;
+                    w.put(op)?;
+                    w.put(lhs)?;
+                    w.put(rhs)?;
+                    w.put(collator)?;
+                    w.put(key)?;
+                }
+                Self::FixedCollator(a) => {
+                    w.put(&17u8)?;
+                    w.put(a)?;
+                }
+                Self::Collator { case_sensitive, diacritic_sensitive, locale } => {
+                    w.put(&18u8)?;
+                    w.put(case_sensitive)?;
+                    w.put(diacritic_sensitive)?;
+                    w.put(locale)?;
+                }
+                Self::Format(a) => {
+                    w.put(&19u8)?;
+                    w.put(a)?;
+                }
+                Self::NumberFormat { options_path, number, locale, currency, unit, min, max } => {
+                    w.put(&20u8)?;
+                    w.put(options_path)?;
+                    w.put(number)?;
+                    w.put(locale)?;
+                    w.put(currency)?;
+                    w.put(unit)?;
+                    w.put(min)?;
+                    w.put(max)?;
+                }
+                Self::Image(a) => {
+                    w.put(&21u8)?;
+                    w.put(a)?;
+                }
+                Self::GlobalState(a) => {
+                    w.put(&22u8)?;
+                    w.put(a)?;
+                }
+                Self::Within(a) => {
+                    w.put(&23u8)?;
+                    w.put(a)?;
+                }
+                Self::Distance { geometries, key } => {
+                    w.put(&24u8)?;
+                    w.put(geometries)?;
+                    w.put(key)?;
+                }
+                Self::Semiliteral(a) => {
+                    w.put(&25u8)?;
+                    w.put(a)?;
+                }
+            }
+            Ok(())
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let node = match r.get::<u8>()? {
+                0 => Self::Literal(r.get()?),
+                1 => {
+                    let s = r.get::<Arc<str>>()?;
+                    let (name, def) = crate::compound::definition(&s).ok_or(Corrupt)?;
+                    let o = def.overloads.get(r.get::<usize>()?).ok_or(Corrupt)?;
+                    let key = r.get::<String>()?;
+                    let args = r.get::<Box<[Expr]>>()?;
+                    if !o.signature.accepts_arity(args.len())
+                        || !args
+                            .iter()
+                            .enumerate()
+                            .all(|(i, a)| crate::types::is_subtype(o.signature.parameter(i), &a.ty))
+                    {
+                        return Err(Corrupt);
+                    }
+                    let evaluator = crate::compound::Evaluator::prepare(name, &args, o.call, || key);
+                    Self::Compound { name, evaluation: o.evaluation, evaluator, args }
+                }
+                2 => Self::Assertion { args: r.get()?, key: r.get()? },
+                3 => Self::Coercion { args: r.get()?, key: r.get()? },
+                4 => Self::Let { bindings: r.get()?, result: r.get()? },
+                5 => Self::Var { bound: r.get()?, name: r.get()?, key: r.get()? },
+                6 => Self::At { index: r.get()?, input: r.get()?, key: r.get()? },
+                7 => {
+                    let needle = r.get()?;
+                    let haystack: Box<Expr> = r.get()?;
+                    let index = LiteralIndex::build(&haystack);
+                    Self::In { needle, haystack, index, key: r.get()? }
+                }
+                8 => {
+                    let needle = r.get()?;
+                    let haystack: Box<Expr> = r.get()?;
+                    let index = LiteralIndex::for_index_of(&haystack);
+                    Self::IndexOf { needle, haystack, from: r.get()?, index, key: r.get()? }
+                }
+                9 => Self::Slice { input: r.get()?, begin: r.get()?, end: r.get()?, key: r.get()? },
+                10 => Self::Length { input: r.get()?, key: r.get()? },
+                11 => Self::Case { branches: r.get()?, otherwise: r.get()? },
+                12 => Self::Match { input: r.get()?, cases: r.get()?, outputs: r.get()?, otherwise: r.get()? },
+                13 => Self::Coalesce(r.get()?),
+                14 => Self::Step { input: r.get()?, labels: r.get()?, outputs: r.get()?, key: r.get()? },
+                15 => Self::Interpolate(r.get()?),
+                16 => {
+                    Self::Comparison { op: r.get()?, lhs: r.get()?, rhs: r.get()?, collator: r.get()?, key: r.get()? }
+                }
+                17 => Self::FixedCollator(r.get()?),
+                18 => Self::Collator { case_sensitive: r.get()?, diacritic_sensitive: r.get()?, locale: r.get()? },
+                19 => Self::Format(r.get()?),
+                20 => Self::NumberFormat {
+                    options_path: r.get()?,
+                    number: r.get()?,
+                    locale: r.get()?,
+                    currency: r.get()?,
+                    unit: r.get()?,
+                    min: r.get()?,
+                    max: r.get()?,
+                },
+                21 => Self::Image(r.get()?),
+                22 => Self::GlobalState(r.get()?),
+                23 => Self::Within(r.get()?),
+                24 => Self::Distance { geometries: r.get()?, key: r.get()? },
+                25 => Self::Semiliteral(r.get()?),
+                _ => return Err(Corrupt),
+            };
+            if !node.check_archive() {
+                return Err(Corrupt);
+            }
+            Ok(node)
+        }
+    }
+
+    impl Node {
+        pub(crate) fn check_archive(&self) -> bool {
+            match self {
+                Self::Match { outputs, cases, .. } => match cases {
+                    Cases::Numbers(c) => c.iter().all(|x| (x.1 as usize) < outputs.len()),
+                    Cases::Strings(c) => c.iter().all(|x| (x.1 as usize) < outputs.len()),
+                },
+                Self::Step { outputs, labels, .. } => !labels.is_empty() && labels.len() == outputs.len(),
+                _ => true,
+            }
+        }
     }
 }

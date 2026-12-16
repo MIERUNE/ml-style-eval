@@ -2,6 +2,8 @@
 //! The style evaluator uses the same stop groups directly in `LegacyFunction`.
 
 use crate::{hash::IndexMap, style::token_ranges};
+use alloc::string::String;
+use alloc::vec::Vec;
 use serde_json::{Value as J, json};
 
 pub fn is_function(input: &J) -> bool {
@@ -36,9 +38,32 @@ pub(crate) fn stops(rows: &[J]) -> impl ExactSizeIterator<Item = Stop<'_>> + Clo
     rows.iter().map(|row| (&row[0], &row[1]))
 }
 
+// Group labels using JS numeric equality while preserving the first JSON
+// spelling in the converted expression. Other label types stay distinct.
+#[derive(Clone, Copy, Eq)]
+struct StopLabel<'a>(&'a J);
+
+impl PartialEq for StopLabel<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0.as_f64(), other.0.as_f64()) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.0 == other.0,
+        }
+    }
+}
+
+impl core::hash::Hash for StopLabel<'_> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        match self.0.as_f64() {
+            Some(n) => state.write_u64(crate::hash::number_key(n)),
+            None => self.0.hash(state),
+        }
+    }
+}
+
 // Preserve first-seen zoom order even for interleaved input. Conversion keeps the
 // original JSON zoom labels, while runtime lookup uses numeric zooms.
-pub(crate) fn by_zoom<'a, K: std::hash::Hash + Eq>(
+pub(crate) fn by_zoom<'a, K: core::hash::Hash + Eq>(
     rows: &'a [J],
     key: impl Fn(&'a J) -> K,
 ) -> IndexMap<K, Vec<Stop<'a>>> {
@@ -56,53 +81,172 @@ fn output_expression(value: &J) -> J {
     }
 }
 
-/// Convert a legacy function without evaluating it or binding feature data.
+/// Convert a legacy function to type-checked expression JSON.
 ///
 /// Like GL JS's `convertFunction`, composite functions use a linear zoom curve
 /// for interpolated properties and a step curve otherwise. Inner curves use
 /// base one. Conversion can therefore change values when `base` differs from one.
 /// [`crate::style::migrate`] leaves composite functions unchanged.
-pub fn convert_function(params: &J, spec: &J) -> J {
+///
+/// Returns an error for malformed functions, conflicting duplicate stops or
+/// generated expressions that fail type checking. Equivalent numeric labels
+/// share one stop only when the outputs are identical.
+pub fn convert_function(params: &J, spec: &J) -> Result<J, crate::ParseErrors> {
+    let expression = lower_function(params, spec, DuplicateStops::RejectConflicts)?;
+    // Callers that compile or migrate already type-check the generated expression.
+    crate::compile_with_spec(&expression, &crate::Spec::from_json(spec), None, false)?;
+    Ok(expression)
+}
+
+fn invalid(path: impl Into<String>, message: &str) -> Vec<crate::ParseError> {
+    vec![crate::ParseError { path: path.into(), message: message.into() }]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DuplicateStops {
+    RejectConflicts,
+    MapLibre,
+}
+
+pub(crate) fn lower_function(params: &J, spec: &J, duplicates: DuplicateStops) -> Result<J, Vec<crate::ParseError>> {
+    use FunctionType::*;
+    crate::check_expression_depth(params)?;
+    crate::parse::check_literal(params).map_err(|error| vec![error])?;
+    crate::check_expression_depth(spec)?;
+    crate::parse::check_literal(spec).map_err(|error| vec![error])?;
     let function = LegacyExpressionBuilder { params, spec };
-    let Some(rows) = params["stops"].as_array() else {
-        return function.build_identity();
-    };
     let interpolated = spec["expression"]["interpolated"] == true;
-    let kind = FunctionType::parse(params, interpolated);
-    if rows.first().is_some_and(|row| row[0].is_object()) {
-        // The outer curve follows the property declaration. The inner curves
-        // always use the default base, even if the function specifies one.
-        let outer = if interpolated { FunctionType::Exponential } else { FunctionType::Interval };
-        let groups = by_zoom(rows, |z| z);
-        return function.build_curve(
+    let kind = FunctionType::parse(params, interpolated)
+        .filter(|_| params.get("type").is_none_or(J::is_string))
+        .ok_or_else(|| invalid("type", "Expected a supported legacy function type."))?;
+    let source = params.get("property").is_some();
+    if (source || matches!(kind, Identity | Categorical)) && !params["property"].is_string() {
+        return Err(invalid("property", "Expected a feature property name."));
+    }
+    if kind == Identity {
+        if params.get("stops").is_some() {
+            return Err(invalid("stops", "Identity functions cannot have stops."));
+        }
+        return Ok(function.build_identity());
+    }
+    let rows = params["stops"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| invalid("stops", "Expected at least one function stop."))?;
+    if params.get("base").is_some_and(|v| v.as_f64().is_none_or(|n| n <= 0.)) {
+        return Err(invalid("base", "Expected a positive numeric base."));
+    }
+    if params.get("colorSpace").is_some_and(|v| !matches!(v.as_str(), Some("rgb" | "lab" | "hcl" | "oklab" | "oklch")))
+    {
+        return Err(invalid("colorSpace", "Unknown color space."));
+    }
+    let composite = rows[0][0].is_object();
+    if composite && !source {
+        return Err(invalid("property", "Composite functions require a feature property."));
+    }
+    let mut groups = IndexMap::<StopLabel, StopGroup>::default();
+    let mut simple = StopGroup::default();
+    for (i, row) in rows.iter().enumerate() {
+        let Some([input, output]) = row.as_array().map(Vec::as_slice) else {
+            return Err(invalid(format!("stops[{i}]"), "Expected a pair at each stop."));
+        };
+        let (group, label) = if composite {
+            let zoom = &input["zoom"];
+            if !zoom.is_number() {
+                return Err(invalid(format!("stops[{i}][0].zoom"), "Expected a numeric zoom."));
+            }
+            (groups.entry(StopLabel(zoom)).or_default(), &input["value"])
+        } else {
+            (&mut simple, input)
+        };
+        group.insert(kind, duplicates, i, label, output)?;
+    }
+    if composite {
+        // The outer curve follows the declaration. The inner curves use base one.
+        let outer = if interpolated { Exponential } else { Interval };
+        return Ok(function.build_curve(
             outer,
             json!(["zoom"]),
             1.0,
-            groups
-                .into_iter()
-                .map(|(zoom, group)| (zoom, function.build_property_function(kind, group.into_iter(), 1.0))),
-        );
+            groups.into_iter().map(|(StopLabel(zoom), group)| {
+                (zoom, function.build_property_function(kind, group.rows.into_iter(), 1.0))
+            }),
+        ));
     }
     let base = params["base"].as_f64().unwrap_or(1.0);
-    if params.get("property").is_some() {
-        return function.build_property_function(kind, stops(rows), base);
+    if source {
+        return Ok(function.build_property_function(kind, simple.rows.into_iter(), base));
     }
-    let Some(kind @ (FunctionType::Interval | FunctionType::Exponential)) = kind else {
-        return J::Null;
-    };
     let tokens = spec["tokens"] == true;
-    function.build_curve(
+    Ok(function.build_curve(
         kind,
         json!(["zoom"]),
         base,
-        stops(rows).map(|(zoom, output)| {
+        simple.rows.into_iter().map(|(zoom, output)| {
             let result = match output {
                 J::String(text) if tokens => convert_token_string(text),
                 _ => output_expression(output),
             };
             (zoom, result)
         }),
-    )
+    ))
+}
+
+#[derive(Default)]
+struct StopGroup<'a> {
+    rows: Vec<Stop<'a>>,
+    categories: crate::hash::HashMap<StopLabel<'a>, &'a J>,
+}
+
+impl<'a> StopGroup<'a> {
+    fn insert(
+        &mut self,
+        kind: FunctionType,
+        duplicates: DuplicateStops,
+        index: usize,
+        label: &'a J,
+        output: &'a J,
+    ) -> Result<(), Vec<crate::ParseError>> {
+        let path = || format!("stops[{index}][0]");
+        let previous = if kind == FunctionType::Categorical {
+            if !matches!(label, J::String(_) | J::Number(_) | J::Bool(_))
+                || self
+                    .rows
+                    .first()
+                    .is_some_and(|(first, _)| core::mem::discriminant(*first) != core::mem::discriminant(label))
+            {
+                return Err(invalid(path(), "Expected categorical labels of one supported type."));
+            }
+            self.categories.insert(StopLabel(label), output)
+        } else {
+            let n = label.as_f64().ok_or_else(|| invalid(path(), "Expected a numeric stop."))?;
+            if let Some(&(last, _)) = self.rows.last()
+                && last.as_f64().is_some_and(|v| v > n)
+            {
+                return Err(invalid(path(), "Numeric stops must be in ascending order."));
+            }
+            self.rows.last().filter(|(last, _)| StopLabel(last) == StopLabel(label)).map(|&(_, v)| v)
+        };
+        if let Some(old) = previous {
+            // A repeated stop can select different outputs at and just beyond
+            // the threshold. Removing either output would change the curve.
+            // In GL JS the first interval output is the step default,
+            // so the second row supplies the first explicit threshold.
+            if duplicates == DuplicateStops::MapLibre && kind == FunctionType::Interval && self.rows.len() == 1 {
+                self.rows.push((label, output));
+            } else if duplicates == DuplicateStops::RejectConflicts
+                && crate::style::Syntax(old) != crate::style::Syntax(output)
+            {
+                return Err(invalid(
+                    path(),
+                    "Duplicate stop has a different output. Use distinct labels or evaluate the original function with Document::parse.",
+                ));
+            }
+        } else {
+            self.rows.push((label, output));
+        }
+        Ok(())
+    }
 }
 
 struct LegacyExpressionBuilder<'a> {
@@ -147,13 +291,12 @@ impl LegacyExpressionBuilder<'_> {
 
     fn build_property_function<'a>(
         &self,
-        kind: Option<FunctionType>,
+        kind: FunctionType,
         rows: impl ExactSizeIterator<Item = Stop<'a>>,
         base: f64,
     ) -> J {
-        let Some(kind) = kind else { return J::Null };
         match kind {
-            FunctionType::Identity => J::Null,
+            FunctionType::Identity => unreachable!("identity has no curve"),
             FunctionType::Categorical => {
                 let mut rows = rows.peekable();
                 let boolean = rows.peek().is_some_and(|(label, _)| label.is_boolean());
@@ -166,7 +309,9 @@ impl LegacyExpressionBuilder<'_> {
                     }
                 } else {
                     args.extend(["match".into(), self.property_lookup()]);
-                    append_distinct_stops(&mut args, rows.map(|(label, output)| (label, output_expression(output))));
+                    for (label, output) in rows {
+                        args.extend([label.clone(), output_expression(output)]);
+                    }
                 }
                 args.push(match self.params.get("default").or_else(|| self.spec.get("default")) {
                     Some(value) => output_expression(value),
@@ -222,19 +367,10 @@ impl LegacyExpressionBuilder<'_> {
             let method = if base == 1.0 { json!(["linear"]) } else { json!(["exponential", base]) };
             args.extend([op.into(), method, input]);
         }
-        append_distinct_stops(&mut args, rows);
-        J::Array(args)
-    }
-}
-
-// Keep the first output in each run of equal labels without reordering the stops.
-fn append_distinct_stops<'a>(args: &mut Vec<J>, rows: impl Iterator<Item = (&'a J, J)>) {
-    let mut previous = None;
-    for (label, output) in rows {
-        if previous != Some(label) {
+        for (label, output) in rows {
             args.extend([label.clone(), output]);
-            previous = Some(label);
         }
+        J::Array(args)
     }
 }
 
@@ -277,3 +413,11 @@ mod tests {
         assert_eq!(convert_token_string("{a}{b}"), json!(["concat", ["get", "a"], ["get", "b"]]));
     }
 }
+
+#[cfg(feature = "archive")]
+variants!(FunctionType {
+    0 => Identity,
+    1 => Categorical,
+    2 => Interval,
+    3 => Exponential,
+});

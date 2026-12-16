@@ -3,13 +3,15 @@
 mod gsi;
 #[path = "support/mvt.rs"]
 mod mvt;
+#[path = "support/style_runner.rs"]
+mod style_runner;
 #[path = "support/timing.rs"]
 mod timing;
 
 use ml_style_eval::GeometryType;
 use ml_style_eval::{
-    EvalCtx, Expression, Feature, FilterBatch, LineProgram, Properties, Value,
-    plan::FilterPlan,
+    EvalCtx, Expression, Feature, Properties, Value,
+    plan::{FilterBatch, FilterPlan, LineProgram},
     style::{Document, LayerType, Paint},
 };
 use serde_json::json;
@@ -175,8 +177,8 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     let selected = |l: &ml_style_eval::style::Layer| {
         tile.is_none_or(|t| {
             l.source() == Some(t.source.as_str())
-                && l.minzoom() <= t.zoom
-                && t.zoom < l.maxzoom()
+                && l.min_zoom() <= t.zoom
+                && t.zoom < l.max_zoom()
                 && l.source_layer().is_some_and(|k| t.layers.contains_key(k))
         })
     };
@@ -207,8 +209,12 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
             ctx.globals.zoom = tile.zoom;
             ctx.globals.global_state = Some(doc.global_state().clone());
 
-            compare(&format!("filter plan {name}"), ["single", "many"], |mode, out| {
+            let mut scan = plan.scan();
+            compare(&format!("filter plan {name}"), ["single", "many", "reused scan"], |mode, out| {
                 out.resize(features.len() * width, false);
+                if mode == 2 {
+                    return scan.evaluate_many(&ctx, features, out) * width;
+                }
                 if mode == 1 {
                     return plan.evaluate_many(&ctx, features, out) * width;
                 }
@@ -313,7 +319,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         });
     }
     let rgb = |v: &Value| match v {
-        Value::Color(c) => c.rgb(),
+        Value::Color(c) => c.rgba(),
         _ => panic!("expected color"),
     };
     // Keep the per-layer scan order of a renderer. Build plans and select
@@ -383,37 +389,6 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     });
 }
 
-#[cfg(target_arch = "wasm32")]
-#[unsafe(no_mangle)]
-pub extern "C" fn run_benchmarks(len: usize, tile_len: usize, source_len: usize, zoom: f64) {
-    #[link(wasm_import_module = "bench")]
-    unsafe extern "C" {
-        safe fn read_style(ptr: *mut u8, len: usize);
-    }
-    let mut input = vec![0; len + tile_len + source_len];
-    read_style(input.as_mut_ptr(), input.len());
-    let (style, rest) = input.split_at(len);
-    let (bytes, source) = rest.split_at(tile_len);
-    let tile = (source_len > 0).then(|| mvt::Input::decode(bytes, String::from_utf8(source.to_vec()).unwrap(), zoom));
-    measure(style, tile.as_ref());
-}
-
 fn main() {
-    #[cfg(not(target_arch = "wasm32"))]
-    if std::env::args().any(|arg| arg == "--bench") {
-        let mut args = std::env::args().skip(1).filter(|s| s != "--bench").peekable();
-        let tile = if args.next_if(|s| s == "--mvt").is_some() {
-            let zoom = args.next().expect("Expected zoom").parse().unwrap();
-            let source = args.next().expect("Expected source id");
-            let bytes = std::fs::read(args.next().expect("Expected MVT path")).unwrap();
-            assert!(args.peek().is_some(), "Expected style JSON path");
-            Some(mvt::Input::decode(&bytes, source, zoom))
-        } else {
-            None
-        };
-        for path in args {
-            report(&path);
-            measure(&std::fs::read(path).unwrap(), tile.as_ref());
-        }
-    }
+    style_runner::run();
 }

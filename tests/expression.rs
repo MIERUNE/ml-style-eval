@@ -13,6 +13,20 @@ fn upstream_expressions() {
     check_expressions(|id, expected, actual| eprintln!("{id} expected {expected}, got {actual}"));
 }
 
+// Integration tests link the library without cfg(test), so disabling std
+// exercises the same floating-point backend as a no_std consumer.
+#[cfg(not(feature = "std"))]
+#[test]
+fn zoom_math_matches_libm() {
+    for (op, reference) in [("sin", libm::sin as fn(f64) -> f64), ("cos", libm::cos), ("ln", libm::log)] {
+        let expr = ex::compile_expression(&json!([op, ["zoom"]]), &json!({"type":"number"}), None).unwrap();
+        for zoom in [0.125, 0.247, 1.0, 3.25, 7.75, 12.5, 16.3, 22.0] {
+            let actual = expr.try_evaluate(&ex::EvalCtx::at_zoom(zoom)).unwrap().as_f64().unwrap();
+            assert_eq!(actual.to_bits(), reference(zoom).to_bits(), "{op}({zoom})");
+        }
+    }
+}
+
 // Node calls this export on the same test binary. Report the failing fixture
 // before a Rust assertion traps, since wasm32-unknown-unknown has no stderr.
 #[cfg(target_arch = "wasm32")]
@@ -72,6 +86,18 @@ fn evaluate_fixture(fixture: &Value) -> Value {
             let errors: Vec<_> = errors.iter().map(|e| json!({"key": e.path, "error": e.message})).collect();
             return json!({"compiled": {"result": "error", "errors": errors}});
         }
+    };
+    #[cfg(feature = "archive")]
+    let expr = {
+        let archive = expr.to_archive().unwrap_or_else(|e| panic!("{e}: {}", fixture["expression"]));
+        let binary = ex::archive::Archive::from_bytes(&archive.to_bytes().unwrap()).unwrap();
+        let binary = ex::Expression::from_archive(binary).unwrap();
+        for input in items(&fixture["inputs"]) {
+            let eval = |e| evaluate_input(e, input, root_key, expr.type_name() == "color");
+            let expected = eval(&expr);
+            assert_eq!(expected, eval(&binary));
+        }
+        binary
     };
     let result_type = expr.type_name();
     let outputs: Vec<_> =
@@ -140,7 +166,7 @@ fn fixture_programs_agree_when_inputs_change() {
     let changed = fixture_object(&json!({"active":true,"offset":7})).unwrap();
     let images = ["default".to_owned()];
     let table = ex::TagTable::new(vec!["x".into()], vec![ex::Value::Number(3.)], vec![0, 0]);
-    let tagged = ex::Feature::new(ex::Properties::Tags(table.into(), 0, 2)).with_geometry_type(GeometryType::Point);
+    let tagged = ex::Feature::new(ex::Properties::tags(table.into(), 0..2)).with_geometry_type(GeometryType::Point);
     let plain = ex::EvalCtx::at_zoom(8.).with_feature(&tagged);
     for (id, fixture) in fixtures.as_object().unwrap() {
         let (Ok(expr), _) = compile_fixture(fixture) else { continue };

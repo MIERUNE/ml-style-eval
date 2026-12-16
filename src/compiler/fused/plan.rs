@@ -1,14 +1,16 @@
 //! Plan a single pass over a source layer at a known filter zoom.
+use alloc::borrow::ToOwned;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 mod many;
 
 use super::{BoundDictionary, FILTERS, FilterBatch, enabled};
 use crate::GeometryType;
+use crate::hash::Map;
 use crate::{Dependencies, EvalCtx, Expr, Expression, FilterConstraints, Value};
-use std::{
-    collections::{BTreeMap, HashMap},
-    ops::Range,
-    sync::Arc,
-};
+use alloc::{collections::BTreeMap, sync::Arc};
+use core::ops::Range;
 
 /// A reusable set of filters in input order. Build once per source layer and
 /// range of filter zooms. The plan shares ownership of the expressions and
@@ -34,8 +36,8 @@ pub struct FilterPlan {
     filters: Vec<Arc<Expression>>,
     zooms: Range<f64>,
     common: Group,
-    dispatch: Option<(String, HashMap<Key, Group>)>,
-    batch_inputs: std::sync::OnceLock<Option<many::Inputs>>,
+    dispatch: Option<(String, Map<Key, Group>)>,
+    batch_inputs: crate::sync::OnceLock<Option<many::Inputs>>,
 }
 
 #[derive(Default, Debug)]
@@ -47,6 +49,7 @@ struct Group {
 // Hash only primitive get results. Missing keys read as null, and strict
 // equality distinguishes types, merges signed zeros and never matches NaN.
 #[derive(Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "archive", derive(PartialOrd, Ord))]
 enum Key {
     Null,
     Boolean(bool),
@@ -55,12 +58,13 @@ enum Key {
 }
 
 impl Key {
-    fn new(value: &Value) -> Option<Self> {
+    fn new(value: crate::PropertyRef<'_>) -> Option<Self> {
+        use crate::PropertyRef as P;
         Some(match value {
-            Value::Null => Self::Null,
-            Value::Bool(b) => Self::Boolean(*b),
-            Value::Number(n) if !n.is_nan() => Self::Number(crate::hash::number_key(*n)),
-            Value::String(s) => Self::String(s.clone()),
+            P::Null => Self::Null,
+            P::Bool(b) => Self::Boolean(b),
+            P::Number(n) if !n.is_nan() => Self::Number(crate::hash::number_key(n)),
+            P::String(s) => Self::String(s.to_shared()),
             _ => return None,
         })
     }
@@ -82,11 +86,11 @@ fn restrict_zooms(e: &Expr, z: f64, range: &mut Range<f64>) {
 
 // Pick the property that rules out the most filters in the worst case.
 // Each filter counts once, even when many values can select it.
-fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option<(String, HashMap<Key, Group>)> {
+fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option<(String, Map<Key, Group>)> {
     // Cap extra index entries across all candidate properties. Keep short
     // compilable lists in their original batches.
     let mut remaining = 4096;
-    let mut candidates = BTreeMap::<&str, (usize, HashMap<Key, Group>)>::new();
+    let mut candidates = BTreeMap::<&str, (usize, Map<Key, Group>)>::new();
     for (i, c) in bounds.iter().enumerate().filter(|(_, c)| !c.is_impossible()) {
         for (name, values) in c.finite_properties() {
             if values.len() > 1 {
@@ -95,13 +99,13 @@ fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option
                 }
                 remaining -= values.len();
             }
-            if values.iter().any(|v| Key::new(v).is_none()) {
+            if values.iter().any(|v| Key::new(v.into()).is_none()) {
                 continue;
             }
             let (count, groups) = candidates.entry(name).or_default();
             *count += 1;
             for v in values {
-                groups.entry(Key::new(v).unwrap()).or_default().indices.push(i);
+                groups.entry(Key::new(v.into()).unwrap()).or_default().indices.push(i);
             }
         }
     }
@@ -122,6 +126,7 @@ fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option
 pub struct FilterScan<'a> {
     plan: &'a FilterPlan,
     cache: ScanCache,
+    many: Option<Box<many::Scratch<'a>>>,
 }
 
 #[derive(Default)]
@@ -147,9 +152,14 @@ impl FilterScan<'_> {
 }
 
 impl FilterPlan {
+    /// Number of booleans per feature for [Self::evaluate] and [Self::evaluate_many].
+    pub fn filter_count(&self) -> usize {
+        self.filters.len()
+    }
+
     /// Prepare a worker-local scan for repeated evaluation of individual features.
     pub fn scan(&self) -> FilterScan<'_> {
-        FilterScan { plan: self, cache: ScanCache::default() }
+        FilterScan { plan: self, cache: ScanCache::default(), many: None }
     }
 
     /// Specialize zoom steps, rule out impossible filters, and group filters
@@ -161,7 +171,7 @@ impl FilterPlan {
             zooms: f64::NEG_INFINITY..f64::INFINITY,
             common: Group::default(),
             dispatch: None,
-            batch_inputs: std::sync::OnceLock::new(),
+            batch_inputs: crate::sync::OnceLock::new(),
         };
         if !zoom.is_finite() || enabled() & FILTERS == 0 {
             plan.zooms = 0.0..0.0;
@@ -238,7 +248,7 @@ impl FilterPlan {
         }
         let mut individual = self.common.run(&self.filters, ctx, feature, out, cache.as_deref_mut());
         if let Some((key, groups)) = &self.dispatch
-            && let Some(value) = Key::new(feature.properties.get(key).unwrap_or(&Value::Null))
+            && let Some(value) = Key::new(feature.properties.get(key).unwrap_or(crate::PropertyRef::Null))
             && let Some(group) = groups.get(&value)
         {
             individual += group.run(&self.filters, ctx, feature, out, cache);
@@ -301,5 +311,49 @@ impl Group {
             );
         }
         individual
+    }
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Corrupt, Reader, Result, Wire, Writer};
+    variants!(Key {
+        0 => Null, 1 => Boolean(a), 2 => Number(a), 3 => String(a),
+    });
+    record!(Group { indices, batches });
+    impl Wire for FilterPlan {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.filters)?;
+            w.put(&self.zooms)?;
+            w.put(&self.common)?;
+            w.put(&self.dispatch)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let plan = Self {
+                filters: r.get()?,
+                zooms: r.get()?,
+                common: r.get()?,
+                dispatch: r.get()?,
+                batch_inputs: Default::default(),
+            };
+            for g in core::iter::once(&plan.common).chain(plan.dispatch.iter().flat_map(|(_, groups)| groups.values()))
+            {
+                if g.indices.iter().any(|&i| i >= plan.filters.len()) {
+                    return Err(Corrupt);
+                }
+                let mut end = 0;
+                for (range, b) in &g.batches {
+                    if range.start < end
+                        || range.end > g.indices.len()
+                        || range.end.checked_sub(range.start) != Some(b.len)
+                    {
+                        return Err(Corrupt);
+                    }
+                    end = range.end;
+                }
+            }
+            Ok(plan)
+        }
     }
 }

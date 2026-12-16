@@ -1,19 +1,20 @@
 //! Keep the individual diagnostics accessible when propagating a failure with `?`.
 use crate::{ParseError, RuntimeError, style::Diagnostic};
-use std::{fmt, ops::Deref};
+use alloc::vec::Vec;
+use core::{fmt, ops::Deref};
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_message(f, &self.path, &self.message)
     }
 }
-impl std::error::Error for ParseError {}
+impl core::error::Error for ParseError {}
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_message(f, &self.path, &self.message)
     }
 }
-impl std::error::Error for RuntimeError {}
+impl core::error::Error for RuntimeError {}
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_message(f, &self.path, &self.message)
@@ -48,14 +49,14 @@ impl<T> Deref for Errors<T> {
 }
 impl<T> IntoIterator for Errors<T> {
     type Item = T;
-    type IntoIter = std::vec::IntoIter<T>;
+    type IntoIter = alloc::vec::IntoIter<T>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }
 }
 impl<'a, T> IntoIterator for &'a Errors<T> {
     type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
+    type IntoIter = core::slice::Iter<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -71,7 +72,7 @@ impl<T: fmt::Display> fmt::Display for Errors<T> {
         Ok(())
     }
 }
-impl<T: fmt::Debug + fmt::Display> std::error::Error for Errors<T> {}
+impl<T: fmt::Debug + fmt::Display> core::error::Error for Errors<T> {}
 
 /// Expression compilation failures.
 pub type ParseErrors = Errors<ParseError>;

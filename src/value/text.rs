@@ -2,6 +2,8 @@
 //! syntax even when its top-level string representation is a plain label.
 
 use super::{Color, FormattedSection, ResolvedImage, Value, number::write_js_number};
+use alloc::string::String;
+#[cfg(feature = "std")]
 use std::io;
 
 struct Text<'a> {
@@ -55,7 +57,33 @@ impl Text<'_> {
         if s.len().saturating_add(2) > self.limit.saturating_sub(self.out.len()) {
             return None;
         }
-        serde_json::to_writer(self, s).ok()
+        #[cfg(feature = "std")]
+        return serde_json::to_writer(self, s).ok();
+        #[cfg(not(feature = "std"))]
+        {
+            use core::fmt::Write;
+            self.push("\"")?;
+            let mut start = 0;
+            for (i, byte) in s.bytes().enumerate() {
+                if byte >= 32 && !matches!(byte, b'"' | b'\\') {
+                    continue;
+                }
+                self.push(&s[start..i])?;
+                match byte {
+                    b'"' => self.push("\\\"")?,
+                    b'\\' => self.push("\\\\")?,
+                    8 => self.push("\\b")?,
+                    12 => self.push("\\f")?,
+                    b'\n' => self.push("\\n")?,
+                    b'\r' => self.push("\\r")?,
+                    b'\t' => self.push("\\t")?,
+                    _ => write!(self, "\\u{byte:04x}").ok()?,
+                }
+                start = i + 1;
+            }
+            self.push(&s[start..])?;
+            self.push("\"")
+        }
     }
 
     fn number(&mut self, n: f64) -> Option<()> {
@@ -183,16 +211,17 @@ impl Text<'_> {
     }
 }
 
-impl std::fmt::Write for Text<'_> {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.push(s).ok_or(std::fmt::Error)
+impl core::fmt::Write for Text<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.push(s).ok_or(core::fmt::Error)
     }
 }
 
 // serde_json emits whole UTF-8 fragments and ASCII escape sequences.
+#[cfg(feature = "std")]
 impl io::Write for Text<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let s = std::str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        let s = core::str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
         self.push(s).ok_or(io::ErrorKind::WriteZero)?;
         Ok(bytes.len())
     }
@@ -207,7 +236,19 @@ mod tests {
     use super::*;
     use crate::intl::Collator;
     use crate::value::{Formatted, ProjectionDefinition, js_stringify};
-    use std::sync::Arc;
+    use alloc::sync::Arc;
+
+    #[test]
+    fn bounded_escaping_matches_json_for_control_characters_and_utf8() {
+        let input = format!("駅{}\\\"🌍", (0u8..=31).map(char::from).collect::<String>());
+        let expected = serde_json::to_string(&input).unwrap();
+        let mut out = String::new();
+        assert!(Text { out: &mut out, limit: expected.len() }.quoted(&input).is_some());
+        assert_eq!(out, expected);
+        out.clear();
+        assert!(Text { out: &mut out, limit: expected.len() - 1 }.quoted(&input).is_none());
+        assert!(out.len() < expected.len());
+    }
 
     #[test]
     fn nested_text_matches_the_public_json_view() {

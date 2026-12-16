@@ -1,8 +1,11 @@
 //! Translate MVT dictionary indices into the input slots and string IDs of a compiled program.
 //! A combined program shares the translation across its expressions and rebuilds it when the dictionary changes.
 use super::{CAP, InputField, InputFrame, InputLayout, encode};
+use crate::sync::Mutex;
 use crate::{TagTable, hash::HashMap};
-use std::sync::{Arc, Mutex, Weak};
+use alloc::boxed::Box;
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 
 const UNUSED: u8 = u8::MAX;
 // Nonnegative IDs identify literals in the program. An unrecognized string uses -1.
@@ -13,7 +16,7 @@ const MAX_VALUES: usize = 2048;
 #[cfg(any(test, feature = "internal-testing"))]
 thread_local! {
     /// Tile input strategy captured when a program is built. Existing programs keep their strategy.
-    pub static STRATEGY: std::cell::Cell<u8> = const { std::cell::Cell::new(3) };
+    pub static STRATEGY: core::cell::Cell<u8> = const { core::cell::Cell::new(3) };
 }
 
 #[derive(Default, Debug)]
@@ -106,7 +109,7 @@ impl TileBinding {
         let dict = match local {
             Some(dict) => dict,
             None => {
-                guard = self.current.try_lock().ok()?;
+                guard = crate::sync::try_lock(&self.current)?;
                 &mut *guard
             }
         };
@@ -125,7 +128,7 @@ impl TileBinding {
             }
             let index = pair[1] as usize;
             let Some(value) = table.values.get(index) else { continue };
-            frame[slot as usize] = encode(value, |text| {
+            frame[slot as usize] = encode(value.as_property_ref(), |text| {
                 let Some(id) = dict.string_ids.get_mut(index) else { return schema.string_id(text) };
                 if *id == UNSEEN {
                     *id = schema.string_id(text) as i16;
@@ -139,7 +142,7 @@ impl TileBinding {
 
 // Memoize successful single-string evaluations by the ID visible to compiled code.
 // Unlisted strings share an ID, but a tree fallback may still distinguish their original values.
-type ResultCell<const N: usize> = std::sync::OnceLock<(f64, [f64; N])>;
+type ResultCell<const N: usize> = crate::sync::OnceLock<(f64, [f64; N])>;
 
 pub(super) struct StringResultCache<const N: usize>(Box<[ResultCell<N>]>);
 
@@ -149,11 +152,7 @@ impl<const N: usize> StringResultCache<N> {
         let enabled = schema.binding.strategy >= 3;
         #[cfg(not(any(test, feature = "internal-testing")))]
         let enabled = true;
-        let len = if enabled
-            && schema.runtime_globals.is_empty()
-            && matches!(schema.fields.as_slice(), [InputField::Property(_)])
-            && (1..=256).contains(&schema.strings.len())
-        {
+        let len = if enabled && schema.single_property() && (1..=256).contains(&schema.strings.len()) {
             schema.strings.len() + 1
         } else {
             0
@@ -184,12 +183,12 @@ impl StringResultCache<0> {
         if self.0.is_empty() {
             return None;
         }
-        let crate::Properties::Tags(table, start, end) = props? else { return None };
+        let crate::Properties::Tags(crate::TagRange { table, start, end }) = props? else { return None };
         let guard;
         let dict = match local {
             Some(dict) => dict,
             None => {
-                guard = binding.current.try_lock().ok()?;
+                guard = crate::sync::try_lock(&binding.current)?;
                 &*guard
             }
         };
@@ -226,7 +225,7 @@ mod tests {
 
     fn feature(table: &Arc<TagTable>, start: u32, end: u32) -> Feature {
         Feature {
-            properties: Properties::Tags(Arc::clone(table), start, end),
+            properties: Properties::tags(Arc::clone(table), start..end),
             geometry_type: Some(crate::GeometryType::LineString),
             ..Default::default()
         }
@@ -248,12 +247,12 @@ mod tests {
     fn dictionary_identity_and_unknown_ids() {
         let a = Arc::new(TagTable {
             keys: vec!["class".into(), "n".into()],
-            values: vec![Value::str("橋"), Value::str("unknown")],
+            values: vec![Value::from("橋"), Value::from("unknown")].into_iter().map(Into::into).collect(),
             tags: vec![0, 0, 0, 1],
         });
         let b = Arc::new(TagTable {
             keys: vec!["n".into(), "class".into()],
-            values: vec![Value::str("tunnel"), Value::str("other")],
+            values: vec![Value::from("tunnel"), Value::from("other")].into_iter().map(Into::into).collect(),
             tags: vec![1, 0, 1, 1],
         });
         let expr = label();
@@ -269,7 +268,7 @@ mod tests {
         // as the result so a silent fallback cannot make this test pass.
         let mut scan = expr.scan();
         {
-            let _lock = p.inputs.binding.current.lock().unwrap();
+            let _lock = crate::sync::try_lock(&p.inputs.binding.current).unwrap();
             for (table, value) in [(&a, 2.), (&b, 1.), (&a, 2.)] {
                 let f = feature(table, 0, 2);
                 let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
@@ -298,16 +297,16 @@ mod tests {
         let mut property_scan = property.scan();
         let original = expr.compiled.as_ref().unwrap();
         let specialized = prepared.program.as_ref().unwrap();
-        let _original_lock = original.inputs.binding.current.lock().unwrap();
-        let _specialized_lock = specialized.inputs.binding.current.lock().unwrap();
+        let _original_lock = crate::sync::try_lock(&original.inputs.binding.current).unwrap();
+        let _specialized_lock = crate::sync::try_lock(&specialized.inputs.binding.current).unwrap();
         let a = Arc::new(TagTable {
             keys: vec!["low".into(), "high".into()],
-            values: vec![Value::str("road"), Value::str("rail")],
+            values: vec![Value::from("road"), Value::from("rail")].into_iter().map(Into::into).collect(),
             tags: vec![0, 0, 1, 1, 0, 1, 1, 0],
         });
         let b = Arc::new(TagTable {
             keys: vec!["high".into(), "low".into()],
-            values: vec![Value::str("rail"), Value::str("road")],
+            values: vec![Value::from("rail"), Value::from("road")].into_iter().map(Into::into).collect(),
             tags: vec![0, 0, 1, 1, 0, 1, 1, 0],
         });
         for table in [&a, &b, &a] {
@@ -334,7 +333,10 @@ mod tests {
     fn duplicate_keys_reordered_tags_missing_null_and_type_mismatches() {
         let t = Arc::new(TagTable {
             keys: vec!["class".into(), "n".into(), "class".into()],
-            values: vec![Value::str("tunnel"), Value::str("橋"), Value::Number(2.), Value::Null, Value::Bool(true)],
+            values: vec![Value::from("tunnel"), Value::from("橋"), Value::Number(2.), Value::Null, Value::Bool(true)]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             tags: vec![0, 0, 1, 2, 2, 1, 0, 99, 99, 1, 2, 3, 2, 4, 1, 4],
         });
         let e = label();
@@ -360,7 +362,7 @@ mod tests {
     fn results_are_local_to_the_program_and_only_depend_on_one_string() {
         let t = Arc::new(TagTable {
             keys: vec!["class".into(), "n".into()],
-            values: vec![Value::str("橋"), Value::Number(1.), Value::Number(3.)],
+            values: vec![Value::from("橋"), Value::Number(1.), Value::Number(3.)].into_iter().map(Into::into).collect(),
             tags: vec![0, 0, 1, 1, 0, 0, 1, 2],
         });
         let a = feature(&t, 0, 4);
@@ -389,7 +391,7 @@ mod tests {
     fn cached_string_comparisons_use_the_last_valid_tag_and_bound_state() {
         let table = Arc::new(TagTable {
             keys: vec!["class".into(), "class".into()],
-            values: vec![Value::str("road"), Value::str("other"), Value::Null],
+            values: vec![Value::from("road"), Value::from("other"), Value::Null].into_iter().map(Into::into).collect(),
             tags: vec![0, 0, 1, 1, 0, 99, 0, 0, 1, 2],
         });
         let filter = json!(["==", ["get", "class"], ["global-state", "target"]]);
@@ -419,12 +421,12 @@ mod tests {
     fn changing_inputs_across_shared_and_single_feature_tables() {
         let shared = Arc::new(TagTable {
             keys: vec!["n".into(), "extra".into()],
-            values: vec![Value::Number(2.), Value::Number(4.)],
+            values: vec![Value::Number(2.), Value::Number(4.)].into_iter().map(Into::into).collect(),
             tags: vec![0, 0, 1, 1, 1, 0, 0, 1],
         });
         let single = Arc::new(TagTable {
             keys: vec!["extra".into(), "n".into()],
-            values: vec![Value::Number(8.), Value::Number(9.)],
+            values: vec![Value::Number(8.), Value::Number(9.)].into_iter().map(Into::into).collect(),
             tags: vec![1, 0, 1, 1, 1, 99, 88, 1],
         });
         let e = expression(json!([
@@ -436,7 +438,7 @@ mod tests {
         let binding = &e.compiled.as_ref().unwrap().inputs.binding;
         assert_eq!(eval(&e, &feature(&shared, 0, 4), 1.), 13.);
         assert_eq!(eval(&e, &feature(&single, 0, 8), 2.), 21.);
-        assert_eq!(binding.current.lock().unwrap().table.as_ptr(), Arc::as_ptr(&shared));
+        assert_eq!(crate::sync::try_lock(&binding.current).unwrap().table.as_ptr(), Arc::as_ptr(&shared));
         let mut point = feature(&shared, 4, 8);
         point.geometry_type = Some(crate::GeometryType::Point);
         assert_eq!(eval(&e, &point, 3.), 27.);
@@ -449,12 +451,12 @@ mod tests {
         for (keys, values) in [(MAX_KEYS + 1, 1), (1, MAX_VALUES + 1)] {
             let table = Arc::new(TagTable {
                 keys: vec!["class".into(); keys],
-                values: vec![Value::str("橋"); values],
+                values: vec![Value::from("橋"); values].into_iter().map(Into::into).collect(),
                 tags: vec![keys as u32 - 1, values as u32 - 1, 0, 0],
             });
             assert_eq!(eval(&expr, &feature(&table, 0, 2), 1.), 2.);
             let p = expr.compiled.as_ref().unwrap();
-            assert!(p.inputs.binding.current.lock().unwrap().string_ids.is_empty());
+            assert!(crate::sync::try_lock(&p.inputs.binding.current).unwrap().string_ids.is_empty());
         }
     }
 

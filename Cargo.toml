@@ -3,15 +3,18 @@ name = "ml-style-eval"
 version = "0.1.0"
 description = "Compile and evaluate MapLibre Style Spec expressions, filters, and layer properties"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.88"
 license = "BSD-3-Clause"
 repository = "https://github.com/MIERUNE/ml-style-eval"
 keywords = ["maplibre", "gis", "cartography", "expressions", "wasm"]
-categories = ["science::geo", "wasm"]
+categories = ["science::geo", "wasm", "no-std"]
 include = [
-    "/src/**", "/reference/v8.json", "/README.md", "/LICENSE", "/docs/**",
+    "/src/**", "/reference/*.json", "/README.md", "/CHANGELOG.md", "/LICENSE", "/docs/**",
     "/examples/**/*.rs", "/tests/**", "/benches/**/*.rs",
 ]
+
+[package.metadata.docs.rs]
+features = ["archive"]
 
 # Keep lint settings local when this crate is a path dependency of a workspace.
 [lints]
@@ -20,10 +23,16 @@ include = [
 lto = true
 
 [dependencies]
+crc32fast = { version = "1", default-features = false, optional = true }
+foldhash = { version = "0.2", default-features = false }
 zmij = "1"
-serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
-indexmap = "2"
-unicode-normalization = "0.1"
+serde_json = { version = "1", default-features = false, features = ["alloc", "preserve_order", "float_roundtrip"] }
+indexmap = { version = "2", default-features = false }
+unicode-normalization = { version = "0.1", default-features = false }
+
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
+libm = "0.2"
+spin = { version = "0.9", default-features = false, features = ["lazy", "spin_mutex"] }
 
 [dev-dependencies]
 prost = "0.14"
@@ -32,11 +41,18 @@ prost = "0.14"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [features]
+default = ["std"]
+std = [
+    "serde_json/std", "indexmap/std", "unicode-normalization/std", "foldhash/std",
+    "crc32fast?/std",
+]
+archive = ["dep:crc32fast"]
+
 # Both testing features and the APIs they expose are outside the SemVer guarantees.
 # Cross-check compiled expression results against the tree evaluator.
-internal-verify-vm = []
+internal-verify-vm = ["std"]
 # Backend switches, inspection and counters for tests and benchmarks.
-internal-testing = []
+internal-testing = ["std"]
 
 [[bench]]
 name = "compile"

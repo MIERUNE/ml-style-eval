@@ -1,5 +1,9 @@
 /// Formatting parameters accepted by `number-format`. Currency takes
 /// precedence over the unit.
+use crate::math;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::vec::Vec;
 pub struct NumberFormatOptions<'a> {
     pub currency: Option<&'a str>,
     pub unit: Option<&'a str>,
@@ -25,7 +29,7 @@ impl NumberFormatOptions<'_> {
             }
         }
         if let (Some(min), Some(max)) = (min, max)
-            && min.floor() > max.floor()
+            && math::floor(min) > math::floor(max)
         {
             return Err(format!(
                 "'number-format' option 'min-fraction-digits' ({min}) cannot exceed 'max-fraction-digits' ({max})."
@@ -170,7 +174,7 @@ fn append_decimal(out: &mut String, magnitude: f64, min: usize, max: usize) {
     if keep != 0 || min != 0 {
         out.push('.');
         out.extend(fraction[..keep].iter().copied().map(char::from));
-        out.extend(std::iter::repeat_n('0', min.saturating_sub(keep)));
+        out.extend(core::iter::repeat_n('0', min.saturating_sub(keep)));
     }
 }
 

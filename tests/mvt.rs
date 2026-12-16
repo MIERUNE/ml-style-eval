@@ -2,7 +2,7 @@
 mod mvt;
 
 use ml_style_eval::GeometryType;
-use ml_style_eval::{EvalCtx, Feature, Properties, TagTable, Value, compile_expression};
+use ml_style_eval::{EvalCtx, Feature, Properties, TagRange, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -22,11 +22,13 @@ fn mvt_benchmark_keeps_ids_types_and_per_feature_tag_ranges() {
     assert_eq!(rows[0].geometry_type, Some(GeometryType::LineString));
     assert_eq!(rows[1].geometry_type, Some(GeometryType::Point));
     assert!(rows[1].id.is_none());
-    let (Properties::Tags(a, 0, 2), Properties::Tags(b, 2, 2)) = (&rows[0].properties, &rows[1].properties) else {
+    let (Properties::Tags(a), Properties::Tags(b)) = (&rows[0].properties, &rows[1].properties) else {
         panic!("lost tag ranges")
     };
-    assert!(Arc::ptr_eq(a, b));
-    assert!(a.values()[0].strict_eq(&Value::str("v")));
+    assert!(Arc::ptr_eq(a.table(), b.table()));
+    assert_eq!(a.pairs().next(), Some((0, 0)));
+    assert_eq!(b.pairs().len(), 0);
+    assert_eq!(a.table().value(0).unwrap().as_str(), Some("v"));
 }
 
 #[test]
@@ -34,7 +36,7 @@ fn invalid_tag_ranges_behave_like_empty_properties() {
     let table = Arc::new(TagTable::new(vec!["k".into()], vec![Value::Number(7.)], vec![0, 0]));
     let expr = compile_expression(&json!(["number", ["get", "k"], 42]), &json!({"type":"number"}), None).unwrap();
     for (start, end) in [(2, 1), (0, 3), (3, 3), (0, u32::MAX), (2, 2)] {
-        let properties = Properties::Tags(table.clone(), start, end);
+        let properties = Properties::tags(table.clone(), start..end);
         assert!(properties.get("k").is_none());
         assert!(!properties.contains_key("k"));
         assert!(properties.to_object().is_empty());
@@ -51,8 +53,8 @@ fn tag_lookup_and_object_use_the_last_complete_valid_pair() {
         vec![Value::Number(1.), Value::Number(2.)],
         vec![0, 0, 1, 1, 0, 9, 8, 0, 0],
     ));
-    let properties = Properties::Tags(table, 0, 9);
-    assert_eq!(properties.get("k").and_then(Value::as_f64), Some(2.));
+    let properties = Properties::tags(table, 0..9);
+    assert_eq!(properties.get("k").and_then(ml_style_eval::PropertyRef::as_f64), Some(2.));
     let object = properties.to_object();
     assert_eq!(object.len(), 1);
     assert_eq!(object["k"].as_f64(), Some(2.));
@@ -64,4 +66,78 @@ fn mvt_benchmark_rejects_out_of_range_keys() {
     let mut invalid = TILE.to_vec();
     invalid[11] = 1;
     mvt::Input::decode(&invalid, "source".into(), 14.);
+}
+
+#[test]
+fn compact_dictionary_keeps_scalar_types_and_borrowed_text() {
+    use ml_style_eval::{PropertyRef, TagValue};
+    let text: Arc<str> = "東京".into();
+    let table = TagTable::from_tags(
+        ["text", "zero", "flag", "empty", "nan"].into_iter().map(Arc::from).collect(),
+        vec![
+            TagValue::String(text.clone()),
+            TagValue::Number(-0.),
+            TagValue::Bool(true),
+            TagValue::Null,
+            TagValue::Number(f64::NAN),
+        ],
+        vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4],
+    );
+    let tags = Properties::tags(Arc::new(table), 0..10);
+    let object = Properties::Object(tags.to_object());
+    for props in [&tags, &object] {
+        let Some(PropertyRef::String(s)) = props.get("text") else { panic!() };
+        assert!(Arc::ptr_eq(&s.to_shared(), &text));
+        assert_eq!(props.get("zero").unwrap().as_f64().unwrap().to_bits(), (-0.0_f64).to_bits());
+        assert!(matches!(props.get("flag"), Some(PropertyRef::Bool(true))));
+        assert!(matches!(props.get("empty"), Some(PropertyRef::Null)));
+        assert!(props.get("missing").is_none());
+        assert!(props.get("nan").unwrap().as_f64().unwrap().is_nan());
+    }
+}
+
+#[test]
+fn arbitrary_dictionary_values_keep_their_type() {
+    let array = Value::from_json(&json!([1, "two"]));
+    let table = TagTable::new(vec!["a".into()], vec![array.clone()], vec![0, 0]);
+    let props = Properties::tags(Arc::new(table), 0..2);
+    let val = props.get("a").unwrap().to_value();
+    assert!(val.strict_eq(&array));
+    assert!(props.to_object().get("a").unwrap().strict_eq(&array));
+}
+
+#[test]
+fn borrowed_property_text_can_outlive_its_input_only_after_conversion() {
+    use ml_style_eval::PropertyRef;
+    let owned = {
+        let input = String::from("水路");
+        let value = PropertyRef::from(input.as_str());
+        assert!(std::ptr::eq(value.as_str().unwrap(), input.as_str()));
+        assert_eq!(value.to_js_string(), input);
+        value.to_value()
+    };
+    assert_eq!(owned.as_str(), Some("水路"));
+}
+
+#[test]
+fn dictionary_iteration_preserves_raw_indices_and_feature_lookup_rules() {
+    let table = Arc::new(TagTable::new(
+        vec!["a".into(), "a".into()],
+        vec![Value::Null, Value::Number(3.)],
+        vec![99, 0, 0, 1, 1, 1, 9, 8, 0, 0],
+    ));
+    assert_eq!(table.keys().collect::<Vec<_>>(), ["a", "a"]);
+    assert_eq!(table.values().nth(1).unwrap().as_f64(), Some(3.));
+    assert!(table.key(8).is_none());
+    assert!(table.value(9).is_none());
+    let start = 4;
+    for bounds in [0..11, start..1, 10..10] {
+        assert_eq!(TagRange::new(table.clone(), bounds).pairs().len(), 0);
+    }
+    let range = TagRange::new(table.clone(), 1..10);
+    let pairs = range.pairs();
+    assert_eq!(pairs.clone().next_back(), Some((8, 0)));
+    assert_eq!(pairs.collect::<Vec<_>>(), [(0, 0), (1, 1), (1, 9), (8, 0)]);
+    let props = Properties::tags(table, 1..10);
+    assert_eq!(props.get("a").unwrap().as_f64(), Some(3.));
 }

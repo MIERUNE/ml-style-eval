@@ -1,12 +1,17 @@
 //! Stop selection, interpolation curves and blending between stop outputs.
 
-use super::{EvalCtx, EvalResult, Expr, Node, RuntimeError, bindings, runtime_error};
+use super::{EvalCtx, EvalResult, Expr, Node, RuntimeError, TreeContext, bindings, runtime_error};
+use crate::math;
 use crate::{
     color::{Color, ColorSpace},
     types::Type,
     value::{ProjectionDefinition, Value},
 };
-use std::sync::Arc;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 /// Curve mapping an input between two stops to a blending weight.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,7 +32,7 @@ impl Interpolation {
         if base == 1.0 || labels.len() < 2 {
             return None;
         }
-        Some(labels.windows(2).map(|pair| base.powf(pair[1] - pair[0]) - 1.0).collect())
+        Some(labels.windows(2).map(|pair| math::powf(base, pair[1] - pair[0]) - 1.0).collect())
     }
 
     /// Compute the upper stop weight for an input between the given bounds.
@@ -122,25 +127,25 @@ impl ColorRamp<'_> {
 }
 
 impl InterpolateNode {
-    pub(super) fn evaluate(&self, ty: &Type, ctx: &EvalCtx) -> EvalResult {
+    pub(super) fn evaluate(&self, ty: &Type, ctx: &TreeContext) -> EvalResult {
         let last = self.labels.len() - 1;
         if last == 0 {
-            return self.outputs[0].evaluate(ctx);
+            return self.outputs[0].eval(ctx);
         }
         let input = self.input.eval_number(ctx)?;
         if let Some(ramp) = self.color_ramp() {
             return ramp.sample(input, &mut 0).map(Value::Color);
         }
         if input <= self.labels[0] {
-            return self.outputs[0].evaluate(ctx);
+            return self.outputs[0].eval(ctx);
         }
         if input >= self.labels[last] {
-            return self.outputs[last].evaluate(ctx);
+            return self.outputs[last].eval(ctx);
         }
         let interval = lower_stop_index(&self.labels, input, &self.key)?;
         let factor = self.factor(input, interval);
-        let lower = self.outputs[interval].evaluate(ctx)?;
-        let upper = self.outputs[interval + 1].evaluate(ctx)?;
+        let lower = self.outputs[interval].eval(ctx)?;
+        let upper = self.outputs[interval + 1].eval(ctx)?;
         blend_stop_outputs(ty, self.space, &lower, &upper, factor, &self.key)
     }
 
@@ -150,7 +155,7 @@ impl InterpolateNode {
         if let Interpolation::Exponential(base) = self.interpolation
             && let Some(denominators) = &self.exponential_denominators
         {
-            return (base.powf(input - lower) - 1.0) / denominators[interval];
+            return (math::powf(base, input - lower) - 1.0) / denominators[interval];
         }
         self.interpolation.factor(input, lower, upper)
     }
@@ -172,7 +177,7 @@ pub(crate) fn lerp_number(lower: f64, upper: f64, t: f64) -> f64 {
 }
 
 pub(crate) fn lerp_padding(lower: &[f64; 4], upper: &[f64; 4], t: f64) -> [f64; 4] {
-    std::array::from_fn(|i| lerp_number(lower[i], upper[i], t))
+    core::array::from_fn(|i| lerp_number(lower[i], upper[i], t))
 }
 
 fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value, t: f64, key: &str) -> EvalResult {
@@ -224,7 +229,7 @@ fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value
             let mut blended = Vec::with_capacity(lower.len());
             let coordinates = |offset: &Value| match offset {
                 Value::Array(items) => {
-                    std::array::from_fn(|i| items.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN))
+                    core::array::from_fn(|i| items.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN))
                 }
                 _ => [f64::NAN; 2],
             };
@@ -270,13 +275,17 @@ fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value
 
 impl Expr {
     pub(crate) fn numeric_endpoints(&self, ctx: &EvalCtx, i: usize) -> Option<[f64; 2]> {
+        self.endpoints(&TreeContext::new(ctx), i)
+    }
+
+    fn endpoints(&self, ctx: &TreeContext, i: usize) -> Option<[f64; 2]> {
         match &self.node {
             Node::Let { bindings, result } => {
-                let _scope = bindings::Scope::enter(bindings);
-                result.numeric_endpoints(ctx, i)
+                let _scope = bindings::Scope::enter(ctx, bindings);
+                result.endpoints(ctx, i)
             }
             Node::Interpolate(n) => {
-                Some([n.outputs[i].evaluate(ctx).ok()?.as_f64()?, n.outputs[i + 1].evaluate(ctx).ok()?.as_f64()?])
+                Some([n.outputs[i].eval(ctx).ok()?.as_f64()?, n.outputs[i + 1].eval(ctx).ok()?.as_f64()?])
             }
             _ => None,
         }
@@ -291,7 +300,7 @@ fn exponential_interpolation(input: f64, base: f64, lower: f64, upper: f64) -> f
     } else if base == 1.0 {
         progress / difference
     } else {
-        (base.powf(progress) - 1.0) / (base.powf(difference) - 1.0)
+        (math::powf(base, progress) - 1.0) / (math::powf(base, difference) - 1.0)
     }
 }
 
@@ -343,4 +352,49 @@ fn unit_bezier(p1x: f64, p1y: f64, p2x: f64, p2y: f64, x: f64) -> f64 {
         t
     };
     sample_y(solve_curve_x(x))
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Corrupt, Reader, Result, Wire, Writer};
+    variants!(Interpolation {
+        0 => Linear,
+        1 => Exponential(a),
+        2 => CubicBezier(a),
+    });
+
+    variants!(ColorStops {
+        0 => Other,
+        1 => Rgb,
+        2 => Converted(a),
+    });
+
+    impl Wire for InterpolateNode {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.colors)?;
+            w.put(&self.space)?;
+            w.put(&self.interpolation)?;
+            w.put(&self.input)?;
+            w.put(&self.labels)?;
+            w.put(&self.outputs)?;
+            w.put(&self.key)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let colors = r.get()?;
+            let space = r.get()?;
+            let interpolation = r.get::<Interpolation>()?;
+            let input = r.get()?;
+            let labels = r.get::<Vec<f64>>()?;
+            let outputs = r.get::<Vec<Expr>>()?;
+            if labels.is_empty()
+                || labels.len() != outputs.len()
+                || matches!(&colors,ColorStops::Converted(v) if v.len()!=labels.len())
+            {
+                return Err(Corrupt);
+            }
+            let exponential_denominators = interpolation.exponential_denominators(&labels);
+            Ok(Self { colors, space, interpolation, exponential_denominators, input, labels, outputs, key: r.get()? })
+        }
+    }
 }

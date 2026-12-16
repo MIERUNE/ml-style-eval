@@ -73,8 +73,8 @@ fn dispatch_uses_necessary_conditions_anywhere_and_preserves_order() {
         assert!(verify(&plan, &filters, &mut ctx) >= 4);
     }
     // A repeated MVT key uses the last valid value.
-    let table = TagTable::new(vec!["kind".into()], vec![Value::Number(0.), Value::str("0")], vec![0, 0, 0, 1, 0, 99]);
-    let f = Feature::new(Properties::Tags(Arc::new(table), 0, 6));
+    let table = TagTable::new(vec!["kind".into()], vec![Value::Number(0.), Value::from("0")], vec![0, 0, 0, 1, 0, 99]);
+    let f = Feature::new(Properties::tags(Arc::new(table), 0..6));
     verify(&plan, &filters, &mut EvalCtx::default().with_feature(&f));
 }
 

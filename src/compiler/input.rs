@@ -1,0 +1,331 @@
+//! Frame layout, slot allocation and encoding of feature inputs.
+use super::*;
+use alloc::vec::Vec;
+
+pub(super) const CAP: usize = 16;
+pub(super) type InputFrame = [[f64; 2]; CAP];
+pub(super) const MISSING: f64 = 0.;
+pub(super) const NULL: f64 = 1.;
+pub(super) const NUM: f64 = 2.;
+pub(super) const BOOL: f64 = 3.;
+pub(super) const STR: f64 = 4.;
+pub(super) const OTHER: f64 = 5.;
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum InputField {
+    Property(Arc<str>),
+    Geometry,
+    Zoom,
+}
+
+// Only property reads can be transformed. Keep raw fields in dictionary
+// order and allocate transformed values independently at the tail.
+pub(super) enum InputSource<'a> {
+    Id,
+    Field(InputField),
+    Global(&'a str),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum InputTransform {
+    Length,
+    Stringify,
+    Number,
+}
+
+// Slots filled from EvalCtx at the end of the frame. Batches that receive
+// only dictionary values and geometry cannot supply these inputs.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ContextInput {
+    Id,
+    Property { key: Arc<str>, transform: InputTransform },
+    // Compare original strings when two inputs may share the unknown string ID.
+    Global { key: Arc<str>, compare_with: Option<Arc<str>> },
+}
+
+#[derive(Default, Debug)]
+pub(super) struct InputLayout {
+    pub(super) fields: Vec<InputField>,
+    pub(super) strings: Vec<Arc<str>>,
+    pub(super) literals: Vec<Value>,
+    pub(super) nodes: usize,
+    pub(super) binding: tile_inputs::TileBinding,
+    // Whether any field reads a feature property.
+    pub(super) properties: bool,
+    // Once the dictionary has filled the property slots, only these two
+    // feature inputs can remain. Remember their positions at compile time.
+    pub(super) zoom_slot: Option<u8>,
+    pub(super) geometry_slot: Option<u8>,
+    // Expressions without a feature can still use global state.
+    pub(super) uses_globals: bool,
+    pub(super) context_inputs: Vec<ContextInput>,
+}
+impl InputLayout {
+    // Fused programs receive only raw properties, geometry type and zoom.
+    // Bound globals are constants, but a tail slot needs the full EvalCtx.
+    pub(super) fn supports_batch(&self) -> bool {
+        self.context_inputs.is_empty()
+    }
+
+    // The cache key is frame[0]. It cannot distinguish a second input or zoom.
+    pub(super) fn single_property(&self) -> bool {
+        self.supports_batch() && matches!(self.fields.as_slice(), [InputField::Property(_)])
+    }
+
+    // A line scan fixes zoom. Its tag key does not include geometry type.
+    pub(super) fn supports_tag_key(&self, capacity: usize) -> bool {
+        self.supports_batch() && self.properties && self.geometry_slot.is_none() && self.fields.len() <= capacity
+    }
+
+    pub(super) fn camera_only(&self) -> bool {
+        self.context_inputs.is_empty() && !self.uses_globals && !self.properties && self.geometry_slot.is_none()
+    }
+
+    // Lowering only appends to the pools. The tile binding is populated at runtime.
+    // Destructure exhaustively so new layout fields require a rollback decision.
+    pub(super) fn try_lower<T>(&mut self, lower: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let Self {
+            fields,
+            strings,
+            literals,
+            context_inputs,
+            nodes,
+            properties,
+            zoom_slot,
+            geometry_slot,
+            uses_globals,
+            binding: _,
+        } = self;
+        let lengths = (fields.len(), strings.len(), literals.len(), context_inputs.len());
+        let state = (*nodes, *properties, *zoom_slot, *geometry_slot, *uses_globals);
+        let result = lower(self);
+        if result.is_none() {
+            self.fields.truncate(lengths.0);
+            self.strings.truncate(lengths.1);
+            self.literals.truncate(lengths.2);
+            self.context_inputs.truncate(lengths.3);
+            (self.nodes, self.properties, self.zoom_slot, self.geometry_slot, self.uses_globals) = state;
+        }
+        result
+    }
+
+    pub(super) fn field(&mut self, field: InputField) -> Option<usize> {
+        if let Some(i) = self.fields.iter().position(|k| k == &field) {
+            return Some(i);
+        }
+        if self.fields.len() + self.context_inputs.len() >= CAP {
+            return None;
+        }
+        let slot = self.fields.len() as u8;
+        match field {
+            InputField::Property(_) => self.properties = true,
+            InputField::Zoom => self.zoom_slot = Some(slot),
+            InputField::Geometry => self.geometry_slot = Some(slot),
+        }
+        self.fields.push(field);
+        Some(self.fields.len() - 1)
+    }
+    pub(super) fn global(&mut self, key: &str, compare_with: Option<Arc<str>>) -> Option<usize> {
+        self.uses_globals = true;
+        self.context(ContextInput::Global { key: key.into(), compare_with })
+    }
+
+    pub(super) fn reads_dynamic_globals(&self) -> bool {
+        self.context_inputs.iter().any(|v| matches!(v, ContextInput::Global { .. }))
+    }
+
+    pub(super) fn id(&mut self) -> Option<usize> {
+        self.context(ContextInput::Id)
+    }
+
+    pub(super) fn transform(&mut self, key: Arc<str>, transform: InputTransform) -> Option<usize> {
+        self.context(ContextInput::Property { key, transform })
+    }
+
+    fn context(&mut self, input: ContextInput) -> Option<usize> {
+        let index = self.context_inputs.iter().position(|g| g == &input);
+        if let Some(i) = index {
+            return Some(CAP - 1 - i);
+        }
+        if self.fields.len() + self.context_inputs.len() >= CAP {
+            return None;
+        }
+        self.context_inputs.push(input);
+        Some(CAP - self.context_inputs.len())
+    }
+    pub(super) fn string(&mut self, s: &str) -> f64 {
+        if let Some(i) = self.strings.iter().position(|k| &**k == s) {
+            return i as f64;
+        }
+        self.strings.push(s.into());
+        (self.strings.len() - 1) as f64
+    }
+    #[inline]
+    pub(super) fn fill(
+        &self,
+        local: Option<&mut tile_inputs::BoundDictionary>,
+        zoom: f64,
+        geometry: Option<&str>,
+        props: Option<&crate::Properties>,
+        frame: &mut InputFrame,
+    ) -> Option<()> {
+        if self.properties
+            && let Some(crate::Properties::Tags(crate::TagRange { table, start, end })) = props
+            && self.binding.enabled(table, *start, *end)
+        {
+            self.binding.fill(self, table, *start, *end, frame, local)?;
+            if let Some(i) = self.zoom_slot {
+                frame[i as usize] = [NUM, zoom];
+            }
+            if let Some(i) = self.geometry_slot {
+                frame[i as usize] = geometry.map_or([NULL, 0.], |s| [STR, self.string_id(s)]);
+            }
+            return Some(());
+        }
+        self.fill_fields(zoom, geometry, props, frame)
+    }
+
+    pub(super) fn fill_context(&self, ctx: &EvalCtx, defaults: Option<&Object>, frame: &mut InputFrame) -> Option<()> {
+        if self.context_inputs.is_empty() {
+            return Some(());
+        }
+        let property = |key: &str| {
+            ctx.feature.and_then(|f| property_value(&f.properties, key)).unwrap_or(crate::PropertyRef::Null)
+        };
+        for (dst, input) in frame.iter_mut().rev().zip(&self.context_inputs) {
+            *dst = match input {
+                ContextInput::Id => {
+                    encode(ctx.feature.and_then(|f| f.id.as_ref()).unwrap_or(&Value::Null).into(), |s| {
+                        self.string_id(s)
+                    })?
+                }
+                ContextInput::Property { key, transform } => {
+                    let value = property(key);
+                    match transform {
+                        InputTransform::Length => [NUM, value.sequence_length()? as f64],
+                        InputTransform::Stringify => {
+                            let id = match value {
+                                crate::PropertyRef::String(s) => self.string_id(&s),
+                                v @ (crate::PropertyRef::Null
+                                | crate::PropertyRef::Number(_)
+                                | crate::PropertyRef::Bool(_)) => self.string_id(&v.to_js_string()),
+                                // Complex values may exceed the string limit. Let the tree report the original error.
+                                _ => return None,
+                            };
+                            [STR, id]
+                        }
+                        InputTransform::Number => [NUM, value.to_js_number()],
+                    }
+                }
+                ContextInput::Global { key, compare_with } => {
+                    let value = ctx.globals.lookup_state(key, defaults);
+                    if let Some(other) = compare_with {
+                        [BOOL, flag(property(other).strict_eq(value))]
+                    } else {
+                        encode(value.into(), |s| self.string_id(s))?
+                    }
+                }
+            };
+        }
+        Some(())
+    }
+    fn fill_fields(
+        &self,
+        zoom: f64,
+        geometry: Option<&str>,
+        props: Option<&crate::Properties>,
+        frame: &mut InputFrame,
+    ) -> Option<()> {
+        for (dst, src) in frame.iter_mut().zip(&self.fields) {
+            *dst = match src {
+                InputField::Zoom => [NUM, zoom],
+                InputField::Geometry => geometry.map_or([NULL, 0.], |s| [STR, self.string_id(s)]),
+                InputField::Property(k) => match props.and_then(|p| property_value(p, k)) {
+                    None => [MISSING, 0.],
+                    Some(v) => encode(v, |s| self.string_id(s))?,
+                },
+            };
+        }
+        Some(())
+    }
+    pub(super) fn string_id(&self, s: &str) -> f64 {
+        self.strings.iter().position(|k| &**k == s).map_or(-1., |i| i as f64)
+    }
+}
+#[inline]
+pub(super) fn property_value<'a>(props: &'a crate::Properties, name: &str) -> Option<crate::PropertyRef<'a>> {
+    match props {
+        // Scanning dense entries avoids hashing keys on small objects.
+        crate::Properties::Object(o) if o.len() <= 4 => {
+            o.iter().find_map(|(key, v)| (key.as_ref() == name).then_some(v.into()))
+        }
+        _ => props.get(name),
+    }
+}
+#[inline]
+pub(super) fn encode(value: crate::PropertyRef<'_>, id: impl FnOnce(&str) -> f64) -> Option<[f64; 2]> {
+    use crate::PropertyRef as P;
+    Some(match value {
+        P::Null => [NULL, 0.],
+        P::Number(n) => [NUM, n],
+        P::Bool(b) => [BOOL, flag(b)],
+        P::String(s) => [STR, id(&s)],
+        P::Other(Value::ResolvedImage(_)) => return None,
+        _ => [OTHER, 0.],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transforms_use_distinct_slots_and_disable_raw_tag_reuse() {
+        let mut inputs = InputLayout::default();
+        let key: Arc<str> = "value".into();
+        assert_eq!(inputs.field(InputField::Property(key.clone())), Some(0));
+        assert!(inputs.single_property() && inputs.supports_tag_key(1));
+        for (i, op) in
+            [InputTransform::Number, InputTransform::Length, InputTransform::Stringify].into_iter().enumerate()
+        {
+            assert_eq!(inputs.transform(key.clone(), op), Some(CAP - 1 - i));
+        }
+        assert_eq!(inputs.transform(key, InputTransform::Number), Some(CAP - 1));
+        assert!(!inputs.single_property());
+        assert!(!inputs.supports_tag_key(CAP));
+        assert!(!inputs.supports_batch());
+    }
+}
+
+#[cfg(feature = "archive")]
+variants!(InputField {
+    0 => Property(a),
+    1 => Geometry,
+    2 => Zoom,
+});
+
+#[cfg(feature = "archive")]
+variants!(InputTransform {
+    0 => Length,
+    1 => Stringify,
+    2 => Number,
+});
+
+#[cfg(feature = "archive")]
+variants!(ContextInput {
+    0 => Id,
+    1 => Property{key, transform},
+    2 => Global{key, compare_with},
+});
+
+#[cfg(feature = "archive")]
+record!(InputLayout {
+    fields,
+    strings,
+    literals,
+    nodes,
+    properties,
+    zoom_slot,
+    geometry_slot,
+    uses_globals,
+    context_inputs,
+} skip { binding });

@@ -2,8 +2,11 @@
 //! Object order, number spelling and the shape of typed arrays are observable.
 
 use super::{Color, FormattedSection, ResolvedImage, Value, js_number_to_string};
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use serde_json::{Value as Json, json};
-use std::sync::Arc;
 
 /// Test raw style options and legacy defaults without constructing a typed value.
 pub(crate) fn json_truthy(v: &Json) -> bool {
@@ -44,7 +47,7 @@ impl Value {
             Json::Null => Self::Null,
             Json::Bool(value) => Self::Bool(*value),
             Json::Number(number) => Self::Number(number.as_f64().unwrap_or(f64::NAN)),
-            Json::String(text) => Self::str(text),
+            Json::String(text) => Self::from(text.as_str()),
             Json::Array(items) => Self::Array(items.iter().map(Self::from_json).collect()),
             Json::Object(entries) => {
                 let properties = entries.iter().map(|(key, value)| (key.as_str().into(), Self::from_json(value)));
@@ -111,6 +114,13 @@ pub fn stringify(value: &Json) -> String {
     String::from_utf8(output).expect("JSON is UTF-8")
 }
 
+pub(crate) fn append_json(output: &mut Vec<u8>, value: &Json) {
+    #[cfg(feature = "std")]
+    serde_json::to_writer(output, value).expect("JSON value");
+    #[cfg(not(feature = "std"))]
+    output.extend_from_slice(&serde_json::to_vec(value).expect("JSON value"));
+}
+
 fn write_json(output: &mut Vec<u8>, value: &Json) {
     match value {
         Json::Number(number) => match number.as_f64() {
@@ -133,13 +143,16 @@ fn write_json(output: &mut Vec<u8>, value: &Json) {
                 if index != 0 {
                     output.push(b',');
                 }
+                #[cfg(feature = "std")]
                 serde_json::to_writer(&mut *output, key).unwrap();
+                #[cfg(not(feature = "std"))]
+                output.extend_from_slice(&serde_json::to_vec(key).unwrap());
                 output.push(b':');
                 write_json(output, item);
             }
             output.push(b'}');
         }
-        Json::Null | Json::Bool(_) | Json::String(_) => serde_json::to_writer(output, value).unwrap(),
+        Json::Null | Json::Bool(_) | Json::String(_) => append_json(output, value),
     }
 }
 
@@ -156,7 +169,7 @@ mod tests {
             (Value::ColorArray(Arc::from(vec![Color::BLACK])), r#"[{"r":0,"g":0,"b":0,"a":1}]"#),
             (
                 Value::VariableAnchorOffsetCollection(Arc::from(vec![
-                    Value::str("top"),
+                    Value::from("top"),
                     Value::from_json(&json!([0, 2])),
                 ])),
                 r#"["top",[0,2]]"#,

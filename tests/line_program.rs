@@ -1,6 +1,7 @@
 use ml_style_eval::GeometryType;
 use ml_style_eval::{
-    CanonicalTileId, EvalCtx, Feature, LineProgram, PartialLinePlan, Properties, Value,
+    CanonicalTileId, EvalCtx, Feature, Properties, Value,
+    plan::{LineProgram, PartialLinePlan},
     style::{Document, Paint},
 };
 use serde_json::{Value as Json, json};

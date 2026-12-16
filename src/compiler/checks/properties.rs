@@ -97,7 +97,7 @@ proptest! {
         // Adjacent features share the dictionary. Only even rows carry y.
         let mut table = TagTable {
             keys: if reverse_keys { vec!["y".into(), "x".into()] } else { vec!["x".into(), "y".into()] },
-            values: values.iter().map(|&n| Value::Number(f64::from(n))).collect(),
+            values: values.iter().map(|&n| crate::TagValue::Number(f64::from(n))).collect(),
             tags: vec![],
         };
         let mut ranges = Vec::new();
@@ -112,7 +112,7 @@ proptest! {
         let table = Arc::new(table);
         for (i, range) in ranges.into_iter().enumerate() {
             let feature = Feature {
-                properties: Properties::Tags(Arc::clone(&table), range.start, range.end),
+                properties: Properties::tags(Arc::clone(&table), range.start..range.end),
                 ..Default::default()
             };
             let ctx = EvalCtx { feature: Some(&feature), ..Default::default() };

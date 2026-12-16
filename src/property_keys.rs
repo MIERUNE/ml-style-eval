@@ -3,7 +3,11 @@
 use crate::property::PropertyRepr;
 use crate::style::{Document, Layer, Layout, token_ranges};
 use crate::{Dependencies, Expr, Expression, Node, PropValue, Value};
-use std::{collections::BTreeSet, ops::Range, sync::Arc};
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::{collections::BTreeSet, sync::Arc};
+use core::ops::Range;
 
 /// Feature properties that evaluation may read. The analysis visits all branches and
 /// `let` bindings. It does not include feature IDs, geometry or feature state.
@@ -63,26 +67,17 @@ impl Expression {
     // Keep filter_inputs' borrowed key storage and traversal order. No set is built
     // when a renderer only needs the inputs for filter memoization.
     pub(super) fn visit_property_keys(&self, add: &mut impl FnMut(&Arc<str>)) -> Option<()> {
-        self.visit_inputs(add, &mut |_| {})
-    }
-
-    pub(super) fn visit_inputs(
-        &self,
-        add: &mut impl FnMut(&Arc<str>),
-        observe: &mut impl FnMut(Dependencies),
-    ) -> Option<()> {
-        fn visit(e: &Expr, add: &mut impl FnMut(&Arc<str>), observe: &mut impl FnMut(Dependencies)) -> Option<()> {
+        fn visit(e: &Expr, add: &mut impl FnMut(&Arc<str>)) -> Option<()> {
             let deps = Dependencies::direct(e);
-            observe(deps);
             if deps.contains(Dependencies::FEATURE_PROPERTIES) {
                 let Node::Compound { args, .. } = &e.node else { return None };
                 let Node::Literal(Value::String(key)) = &args.first()?.node else { return None };
                 add(key);
             }
-            e.try_each_child(|child| visit(child, add, observe))
+            e.try_each_child(|child| visit(child, add))
         }
         if self.dependencies().contains(Dependencies::FEATURE_PROPERTIES) {
-            visit(&self.expr, add, observe)?;
+            visit(&self.expr, add)?;
         }
         Some(())
     }
@@ -197,7 +192,7 @@ impl Document {
         self.layers.iter().filter(move |layer| {
             layer.source.as_deref() == Some(source)
                 && layer.source_layer.as_deref() == source_layer
-                && layer.minzoom.max(zooms.start) < layer.maxzoom.min(zooms.end)
+                && layer.min_zoom.max(zooms.start) < layer.max_zoom.min(zooms.end)
         })
     }
 }

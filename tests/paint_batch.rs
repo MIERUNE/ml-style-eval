@@ -1,6 +1,7 @@
 use ml_style_eval::GeometryType;
 use ml_style_eval::{
-    EvalCtx, Feature, LineProgram, PropValue, Properties, TagTable, Value, compile_expression,
+    EvalCtx, Feature, PropValue, Properties, TagTable, Value, compile_expression,
+    plan::LineProgram,
     style::{Document, Paint},
 };
 use serde_json::{Value as Json, json};
@@ -11,7 +12,7 @@ fn line(paint: Json) -> Document {
 }
 
 fn tagged(table: &Arc<TagTable>, start: u32, end: u32) -> Feature {
-    Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type(GeometryType::LineString)
+    Feature::new(Properties::tags(table.clone(), start..end)).with_geometry_type(GeometryType::LineString)
 }
 
 #[test]
@@ -25,7 +26,7 @@ fn scans_handle_interleaved_dictionaries_missing_null_type_errors_and_duplicate_
     let table = |n| {
         Arc::new(TagTable::new(
             vec!["w".into(), "class".into()],
-            vec![Value::Number(n), Value::str("road"), Value::Null, Value::str("wrong"), Value::Number(-0.)],
+            vec![Value::Number(n), Value::from("road"), Value::Null, Value::from("wrong"), Value::Number(-0.)],
             vec![0, 0, 1, 1, 0, 2, 0, 3, 0, 0, 0, 4, 0, 0, 0, 9, 1, 1, 0, 0],
         ))
     };

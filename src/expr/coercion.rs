@@ -1,17 +1,19 @@
 //! Convert evaluated inputs to the type requested by a style expression.
 //! Only the final rejected input contributes to a coercion diagnostic.
 
-use super::{EvalCtx, EvalResult, Expr, MAX_BUILT_STRING, built_too_long, runtime_error};
+use super::{EvalResult, Expr, MAX_BUILT_STRING, TreeContext, built_too_long, runtime_error};
 use crate::color::Color;
 use crate::types::Type;
 use crate::value::{Formatted, Value};
-use std::sync::Arc;
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::sync::Arc;
 
 impl Expr {
-    pub(super) fn eval_coercion(&self, ctx: &EvalCtx, args: &[Expr], key: &str) -> EvalResult {
+    pub(super) fn eval_coercion(&self, ctx: &TreeContext, args: &[Expr], key: &str) -> EvalResult {
         let mut last = Value::Null;
         for (i, arg) in args.iter().enumerate() {
-            let input = arg.evaluate(ctx)?;
+            let input = arg.eval(ctx)?;
             let converted = match self.ty {
                 Type::Color => match &input {
                     Value::Color(_) => return Ok(input),
@@ -27,7 +29,7 @@ impl Expr {
                     let n = input.to_js_number();
                     (!n.is_nan()).then_some(Value::Number(n))
                 }
-                Type::Boolean => Some(Value::Bool(input.truthy())),
+                Type::Boolean => Some(Value::Bool(input.is_truthy())),
                 Type::Padding => parse_padding(&input),
                 Type::NumberArray | Type::ColorArray => match convert_array(&self.ty, &input) {
                     Ok(value) => return Ok(value),
@@ -42,7 +44,7 @@ impl Expr {
                 },
                 Type::VariableAnchorOffsetCollection => parse_variable_anchor_offset_collection(&input),
                 Type::ProjectionDefinition => valid_projection(&input).then(|| input.clone()),
-                Type::Formatted => Some(Value::Formatted(Arc::new(Formatted::from_string(input.to_js_string())))),
+                Type::Formatted => Some(Value::Formatted(Arc::new(Formatted::from(input.to_js_string())))),
                 Type::ResolvedImage => return Ok(Value::image(input.to_js_string(), false)),
                 _ => {
                     // Returning an existing string does not build a new one.
@@ -53,7 +55,7 @@ impl Expr {
                     input
                         .try_append_text(&mut text, MAX_BUILT_STRING)
                         .ok_or_else(|| built_too_long("to-string", key))?;
-                    return Ok(Value::str(&text));
+                    return Ok(Value::from(text));
                 }
             };
             if let Some(value) = converted {
@@ -145,7 +147,7 @@ fn parse_padding(input: &Value) -> Option<Value> {
 fn convert_items<T>(input: &Value, parse: impl Fn(&Value) -> Option<T>) -> Result<Arc<[T]>, usize> {
     let items = match input {
         Value::Array(items) => &**items,
-        scalar => std::slice::from_ref(scalar),
+        scalar => core::slice::from_ref(scalar),
     };
     items.iter().enumerate().map(|(index, value)| parse(value).ok_or(index)).collect::<Result<Arc<[T]>, _>>()
 }

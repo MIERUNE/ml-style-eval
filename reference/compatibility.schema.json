@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["refProperties", "fallbacks"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "refProperties": {
+      "type": "object",
+      "description": "A ref inherits both groups. Zoom bounds refine layout sharing.",
+      "additionalProperties": false,
+      "required": ["source", "layout", "zoom", "allowedOnRef"],
+      "properties": {
+        "source": {"$ref": "#/$defs/text"},
+        "layout": {"$ref": "#/$defs/fields"},
+        "zoom": {"$ref": "#/$defs/fields"},
+        "allowedOnRef": {
+          "description": "Inherited fields that may also appear on a ref layer. Parent values still take precedence.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/text"}
+        }
+      }
+    },
+    "fallbacks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["section", "property", "when", "fallback", "source"],
+        "properties": {
+          "section": {"enum": ["paint_fill", "layout_symbol"]},
+          "property": {"$ref": "#/$defs/text"},
+          "fallback": {"$ref": "#/$defs/text"},
+          "source": {"$ref": "#/$defs/text"},
+          "when": {
+            "description": "absent matches an omitted declaration. unset also matches explicit null.",
+            "enum": ["absent", "unset"]
+          },
+          "booleanValues": {
+            "description": "Enum values for false and true, in that order.",
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {"$ref": "#/$defs/text"}
+          }
+        },
+        "if": {"properties": {"section": {"const": "layout_symbol"}}},
+        "then": {"required": ["booleanValues"]},
+        "else": {"not": {"required": ["booleanValues"]}}
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/text"}}
+  }
+}

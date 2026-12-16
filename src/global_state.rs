@@ -1,6 +1,8 @@
 use crate::{Object, ParseError, ParseErrors, Value};
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use serde_json::Value as Json;
-use std::sync::Arc;
 
 /// A shared snapshot of global state. Pass it to [`crate::EvalCtx::with_global_state`].
 /// Missing keys and keys explicitly set to null are distinct.
@@ -11,14 +13,14 @@ impl GlobalState {
     /// Read the style's `state` object, taking the `default` from each declaration.
     /// A declaration without a default contributes null.
     pub fn from_declarations(input: &Json) -> Result<Self, ParseErrors> {
-        Self::check_declarations(input)?;
+        Self::check_declarations(input, true)?;
         Ok(Self(Arc::new(Self::defaults(input))))
     }
 
-    pub(crate) fn check_declarations(input: &Json) -> Result<(), ParseErrors> {
+    pub(crate) fn check_declarations(input: &Json, require_objects: bool) -> Result<(), ParseErrors> {
         let mut errors = Vec::new();
         for (name, declaration) in Self::object(input)? {
-            if !declaration.is_object() {
+            if require_objects && !declaration.is_object() {
                 errors.push(ParseError {
                     path: format!("[{}]", Json::String(name.clone())),
                     message: "Expected a state declaration object.".into(),
@@ -90,3 +92,6 @@ mod tests {
         assert!(old.upgrade().is_none());
     }
 }
+
+#[cfg(feature = "archive")]
+wrapper!(GlobalState);

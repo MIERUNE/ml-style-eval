@@ -1,0 +1,361 @@
+//! Lower checked expressions to portable bytecode. Unsupported expressions and
+//! failed runtime guards fall back to the original evaluator.
+use super::{
+    EvalCtx, Expr, Interpolation, Node, Object, Type, Value,
+    expr::{Cases, CmpOp, MAX_INLINE_ITEMS},
+};
+use crate::GeometryType;
+use crate::compound::Unary;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+#[cfg(any(test, feature = "internal-testing", feature = "internal-verify-vm"))]
+use core::cell::Cell;
+mod bytecode;
+#[cfg(feature = "archive")]
+pub(crate) use bytecode::Tape;
+mod color_match;
+pub(crate) use color_match::{Palette, ScanColors};
+mod cse;
+mod function;
+pub mod fused;
+mod input;
+mod ir;
+pub(super) mod label;
+mod lower;
+pub(super) mod tile_inputs;
+pub(super) mod zoom;
+
+use function::*;
+use input::*;
+use ir::*;
+use lower::*;
+
+#[cfg(any(test, feature = "internal-testing", feature = "internal-verify-vm"))]
+thread_local! {
+    // Read only at construction. 0 = AST, 1 = compiled.
+    #[cfg(any(test, feature = "internal-testing"))]
+    #[doc(hidden)]
+    pub static MODE: Cell<u8> = const {Cell::new(1)};
+    #[cfg(any(test, feature = "internal-testing"))]
+    #[doc(hidden)]
+    pub static VM_ENABLED: Cell<bool> = const { Cell::new(true) };
+    static COUNTS: Cell<[usize;5]> = const {Cell::new([0;5])};
+}
+/// Read and reset the counters for compilation attempts, lowered programs, evaluation attempts, fast results and fallbacks.
+#[cfg(any(test, feature = "internal-testing", feature = "internal-verify-vm"))]
+#[doc(hidden)]
+pub fn counts() -> [usize; 5] {
+    COUNTS.replace([0; 5])
+}
+fn count(_index: usize) {
+    #[cfg(any(test, feature = "internal-testing", feature = "internal-verify-vm"))]
+    {
+        let mut a = COUNTS.get();
+        a[_index] += 1;
+        COUNTS.set(a);
+    }
+}
+
+const MAX_OPS: usize = 1024;
+
+fn mode() -> u8 {
+    #[cfg(any(test, feature = "internal-testing"))]
+    return MODE.get();
+    #[cfg(not(any(test, feature = "internal-testing")))]
+    1
+}
+
+/// Backend selected at compilation, for tests and benchmarks only.
+#[cfg(any(test, feature = "internal-testing"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// Return a literal value directly.
+    Literal,
+    /// Execute bytecode.
+    Vm {
+        /// Number of instructions in the compiled program.
+        instructions: usize,
+    },
+    /// Walk the lowered intermediate representation.
+    Ir,
+    /// Use the specialized text label evaluator.
+    Label,
+    /// Walk the original expression tree.
+    Ast,
+}
+
+/// Inspect the original backend before zoom specialization and runtime fallback.
+#[cfg(any(test, feature = "internal-testing"))]
+pub fn backend(expression: &crate::Expression) -> Backend {
+    match expression.compiled.as_deref().map(|p| &p.function.code) {
+        Some(Code::Bytecode(vm)) => Backend::Vm { instructions: vm.instruction_count() },
+        Some(Code::Tree(..)) => Backend::Ir,
+        None if matches!(expression.expr.node, Node::Literal(_)) => Backend::Literal,
+        None if expression.label.is_some() => Backend::Label,
+        None => Backend::Ast,
+    }
+}
+
+/// Static execution plan chosen at compile time.
+///
+/// The plan describes the expression before runtime fallbacks, zoom
+/// specialization and result caching. A `Compiled` expression can still fall
+/// back to the interpreter at runtime, for example when an input fails a type
+/// check, so the plan does not guarantee a faster evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExecutionPath {
+    /// The result is a constant and evaluation returns it directly.
+    Constant,
+    /// The expression has a compiled program for its common inputs.
+    Compiled,
+    /// The expression is evaluated by walking the expression tree.
+    Interpreted,
+}
+
+/// Static metadata for one expression. Inspection never executes it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ExpressionInfo {
+    /// Name of the inferred output type.
+    pub result_type: String,
+    /// Static execution plan before runtime fallbacks.
+    pub execution: ExecutionPath,
+    /// Inputs that any branch may read.
+    pub dependencies: crate::Dependencies,
+    /// Feature property names that may be accessed.
+    pub properties: crate::PropertyKeys,
+    /// Zoom breakpoints in the outer curve, empty if absent.
+    pub zoom_stops: Vec<f64>,
+}
+
+impl crate::Expression {
+    /// Inspect the static plan and potential inputs before zoom specialization or batching.
+    ///
+    /// The plan records a constant only when compilation produced a literal.
+    /// A compiled expression can fall back to the interpreter for individual
+    /// inputs. The plan neither predicts execution time nor tracks runtime fallbacks.
+    pub fn explain(&self) -> ExpressionInfo {
+        let execution = match self.compiled.as_deref() {
+            Some(_) => ExecutionPath::Compiled,
+            None if matches!(self.expr.node, Node::Literal(_)) => ExecutionPath::Constant,
+            None if self.label.is_some() => ExecutionPath::Compiled,
+            None => ExecutionPath::Interpreted,
+        };
+        ExpressionInfo {
+            result_type: self.type_name(),
+            execution,
+            dependencies: self.dependencies(),
+            properties: self.property_keys(),
+            zoom_stops: self.zoom_stops.clone(),
+        }
+    }
+}
+
+pub(super) struct Program {
+    inputs: InputLayout,
+    kind: ResultKind,
+    ramp: Option<color_match::Ramp>,
+    function: Function<0>,
+}
+impl core::fmt::Debug for Program {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Program").field("fields", &self.inputs.fields).field("kind", &self.kind).finish()
+    }
+}
+impl Program {
+    pub(super) fn palette(&self, zoom: f64) -> Option<Arc<[crate::color::Color]>> {
+        self.ramp.as_ref()?.palette(zoom)
+    }
+
+    pub(super) fn build(e: &Expr, state: Option<&Arc<Object>>) -> Option<Arc<Self>> {
+        Self::build_at(e, state, None)
+    }
+    pub(super) fn build_at(e: &Expr, state: Option<&Arc<Object>>, zoom: Option<f64>) -> Option<Arc<Self>> {
+        if mode() == 0 || matches!(e.node, Node::Literal(_)) {
+            return None;
+        }
+        count(0);
+        let kind = match e.ty {
+            Type::Number => Number,
+            Type::Boolean => Boolean,
+            Type::Color | Type::String | Type::Array(..) | Type::NumberArray => Choice,
+            Type::ResolvedImage => Image,
+            _ => return None,
+        };
+        let arena = Arena::default();
+        let mut inputs = InputLayout::default();
+        // Convert a standalone property once, including numeric strings.
+        // Nested expressions and fused programs keep the numeric guard
+        // so they can share the original property slot.
+        if kind == Number
+            && let Node::Coercion { args, .. } = &e.node
+            && let [arg, fallback] = args.as_slice()
+            && let Some(InputSource::Field(InputField::Property(key))) = get(arg)
+            && let Some(Value::Number(n)) = literal(fallback)
+        {
+            let x = arena.data(inputs.transform(key, InputTransform::Number)?);
+            let ir = arena.branch(arena.cmp(CmpOp::Eq, x, x), x, arena.lit(*n));
+            return Self::finish(arena, inputs, kind, None, ir);
+        }
+        // Literal ramps consume a position. Matched ramps consume an arm
+        // index and either the current zoom or a prepared palette.
+        let mut lower = Lowering { arena: &arena, inputs: &mut inputs, state, on_error: None, zoom };
+        let (ir, ramp) = match &e.node {
+            Node::Interpolate(n) if e.ty == Type::Color && (zoom.is_none() || n.color_ramp().is_some()) => {
+                lower.zoom = None;
+                let (ir, ramp) = lower.color_ramp(n)?;
+                (ir, Some(ramp))
+            }
+            _ => (lower.lower(e, kind)?, None),
+        };
+        debug_assert!(state.is_none() || !inputs.reads_dynamic_globals());
+        Self::finish(arena, inputs, kind, ramp, ir)
+    }
+    fn finish(
+        arena: Arena,
+        inputs: InputLayout,
+        kind: ResultKind,
+        ramp: Option<color_match::Ramp>,
+        ir: NodeId,
+    ) -> Option<Arc<Self>> {
+        // Camera expressions are evaluated once per layer, not per feature.
+        if inputs.camera_only() {
+            return None;
+        }
+        let function = Function::build(arena, ir, [], &inputs)?;
+        count(1);
+        Some(Arc::new(Self { inputs, kind, ramp, function }))
+    }
+    #[cfg(test)]
+    pub(super) fn eval(&self, ctx: &EvalCtx) -> Option<Value> {
+        self.eval_with(ctx, ctx.globals.zoom, Palette::Direct, None, None)
+    }
+    fn eval_with(
+        &self,
+        ctx: &EvalCtx,
+        zoom_input: f64,
+        palette: Palette<'_>,
+        local: Option<&mut tile_inputs::BoundDictionary>,
+        defaults: Option<&Object>,
+    ) -> Option<Value> {
+        let props = ctx.feature.map(|f| &f.properties);
+        let x = if let Some(x) = self.function.results.lookup(&self.inputs.binding, local.as_deref(), props) {
+            x
+        } else {
+            let mut frame = [[0.; 2]; CAP];
+            self.inputs.fill(
+                local,
+                zoom_input,
+                ctx.feature.and_then(|f| f.geometry_type).map(GeometryType::as_str),
+                props,
+                &mut frame,
+            )?;
+            self.inputs.fill_context(ctx, defaults, &mut frame)?;
+            self.function.eval(&frame, &mut [])?
+        };
+        Some(match self.kind {
+            Number => Value::Number(x),
+            Boolean => Value::Bool(x != 0.),
+            Image => match self.inputs.literals.get(x as usize)? {
+                Value::String(name) => ctx.resolve_image(name.to_string()),
+                value => value.clone(),
+            },
+            Choice => match (palette, &self.ramp) {
+                (Palette::Prepared(colors), _) => Value::Color(*colors.get(x as usize)?),
+                (Palette::Scan(cache), Some(ramp)) => Value::Color(cache.sample(ramp, zoom_input, x)?),
+                (_, Some(ramp)) => Value::Color(ramp.sample(zoom_input, x)?),
+                _ => self.inputs.literals.get(x as usize)?.clone(),
+            },
+        })
+    }
+}
+
+#[cfg(any(test, feature = "internal-verify-vm"))]
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits(),
+        (Value::Color(x), Value::Color(y)) => x == y,
+        (Value::ResolvedImage(x), Value::ResolvedImage(y)) => x == y,
+        (Value::NumberArray(x), Value::NumberArray(y)) => {
+            x.iter().map(|v| v.to_bits()).eq(y.iter().map(|v| v.to_bits()))
+        }
+        _ => a.strict_eq(b),
+    }
+}
+
+pub(super) fn dispatch(expression: &super::Expression, ctx: &EvalCtx) -> Option<Value> {
+    dispatch_local(expression, ctx, None, Palette::Direct)
+}
+
+pub(super) fn dispatch_local(
+    expression: &super::Expression,
+    ctx: &EvalCtx,
+    local: Option<&mut tile_inputs::BoundDictionary>,
+    palette: Palette<'_>,
+) -> Option<Value> {
+    if let Some(label) = &expression.label {
+        count(2);
+        let Some(text) = label.evaluate(&ctx.feature?.properties) else {
+            count(4);
+            return None;
+        };
+        count(3);
+        #[cfg(feature = "internal-verify-vm")]
+        label::verify(&text, expression.eval_tree(ctx).unwrap());
+        return Some(Value::Formatted(Arc::new(crate::value::Formatted::from(text))));
+    }
+    dispatch_with(expression, ctx, ctx.globals.zoom, expression.compiled.as_deref(), palette, local)
+}
+
+pub(super) fn dispatch_with(
+    expression: &super::Expression,
+    ctx: &EvalCtx,
+    zoom_input: f64,
+    program: Option<&Program>,
+    palette: Palette<'_>,
+    local: Option<&mut tile_inputs::BoundDictionary>,
+) -> Option<Value> {
+    if ctx.feature.is_none() && !program?.inputs.uses_globals {
+        return None;
+    }
+    count(2);
+    let p = program?;
+    let Some(v) = p.eval_with(ctx, zoom_input, palette, local, expression.dynamic_defaults.as_deref()) else {
+        count(4);
+        return None;
+    };
+    count(3);
+    #[cfg(feature = "internal-verify-vm")]
+    {
+        let orig = expression.eval_tree(ctx).unwrap();
+        assert!(same_value(&v, &orig), "{v:?} vs {orig:?} {:?}", expression.expr);
+    }
+    Some(v)
+}
+
+#[cfg(test)]
+mod checks;
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Reader, Result, Wire, Writer};
+    impl Wire for Program {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.inputs)?;
+            w.put(&self.kind)?;
+            w.put(&self.ramp)?;
+            self.function.save(w)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let inputs = r.get()?;
+            let kind = r.get()?;
+            let ramp = r.get()?;
+            let function = Function::restore(r, &inputs, 0)?;
+            Ok(Self { inputs, kind, ramp, function })
+        }
+    }
+}

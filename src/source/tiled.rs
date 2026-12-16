@@ -1,14 +1,131 @@
 //! Resolve inline source fields against an optional TileJSON document.
 
+use alloc::borrow::ToOwned;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
 use serde_json::{Map, Value as Json};
+
+/// Binary format of a vector tile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum VectorEncoding {
+    /// Mapbox Vector Tile, the default vector format.
+    #[default]
+    Mvt,
+    /// MapLibre Tile.
+    Mlt,
+}
+
+impl VectorEncoding {
+    /// The encoding name used in style JSON and TileJSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mvt => "mvt",
+            Self::Mlt => "mlt",
+        }
+    }
+}
+
+/// A recognized encoding before applying a source-specific default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TileEncoding {
+    /// Vector tile format.
+    Vector(VectorEncoding),
+    /// Elevation pixel encoding.
+    Dem(DemEncoding),
+}
+
+impl TileEncoding {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "mvt" => Some(Self::Vector(VectorEncoding::Mvt)),
+            "mlt" => Some(Self::Vector(VectorEncoding::Mlt)),
+            _ => DemEncoding::parse(name).map(Self::Dem),
+        }
+    }
+}
+
+/// Pixel encoding for a raster elevation tile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DemEncoding {
+    /// Mapbox Terrain-RGB, the default for raster-dem sources.
+    #[default]
+    Mapbox,
+    /// Terrarium RGB elevation encoding.
+    Terrarium,
+    /// Use the coefficients in [`TiledSource::dem_factors`].
+    Custom,
+}
+
+impl DemEncoding {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "mapbox" => Some(Self::Mapbox),
+            "terrarium" => Some(Self::Terrarium),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+
+    /// The encoding name used in style JSON and TileJSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mapbox => "mapbox",
+            Self::Terrarium => "terrarium",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+/// A vector source's `promoteId` declaration. The tile reader supplies the
+/// selected property's value as the feature ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PromoteId {
+    /// One property name for every source layer.
+    Property(String),
+    /// Property names keyed by vector tile source layer.
+    ByLayer(BTreeMap<String, String>),
+}
+
+impl PromoteId {
+    fn parse(value: Json) -> Option<Self> {
+        match value {
+            Json::String(key) => Some(Self::Property(key)),
+            Json::Object(map) => map
+                .into_iter()
+                .map(|(layer, key)| {
+                    let Json::String(key) = key else { return None };
+                    Some((layer, key))
+                })
+                .collect::<Option<_>>()
+                .map(Self::ByLayer),
+            _ => None,
+        }
+    }
+
+    /// Look up the ID property by source layer name. An unlisted layer has no override.
+    pub fn property_for_layer(&self, source_layer: &str) -> Option<&str> {
+        match self {
+            Self::Property(key) => Some(key),
+            Self::ByLayer(map) => map.get(source_layer).map(String::as_str),
+        }
+    }
+}
 
 const TILE_FIELDS: [&str; 7] = ["tiles", "minzoom", "maxzoom", "scheme", "bounds", "tileSize", "encoding"];
 
 /// A vector, raster or raster-dem source before TileJSON resolution.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TiledSource {
     /// URL to fetch when the style omits the `tiles` field.
     pub url: Option<String>,
+    /// Feature ID selection from the vector style source, independent of TileJSON.
+    pub promote_id: Option<PromoteId>,
     /// Red, green and blue factors followed by the base shift. These come
     /// exclusively from the style's raster-dem declaration.
     pub dem_factors: [f64; 4],
@@ -16,7 +133,8 @@ pub struct TiledSource {
 }
 
 impl TiledSource {
-    pub(super) fn parse(mut fields: Map<String, Json>) -> Self {
+    pub(super) fn parse(mut fields: Map<String, Json>, promote_id: Option<Json>) -> Self {
+        let promote_id = promote_id.and_then(PromoteId::parse);
         let url = if fields.contains_key("tiles") { None } else { super::take_url(&mut fields) };
         let factor = |key: &str, default| fields.get(key).and_then(Json::as_f64).unwrap_or(default);
         let dem_factors =
@@ -26,7 +144,7 @@ impl TiledSource {
             .filter_map(|key| fields.remove_entry(key))
             .filter(|(_, value)| !value.is_null())
             .collect();
-        Self { url, dem_factors, overrides }
+        Self { url, promote_id, dem_factors, overrides }
     }
 
     /// Resolve each field before checking its type. A null style field lets
@@ -44,12 +162,12 @@ impl TiledSource {
             .collect();
         TileJson {
             tiles,
-            minzoom: number("minzoom", 0.0) as u8,
-            maxzoom: number("maxzoom", 22.0) as u8,
+            min_zoom: number("minzoom", 0.0),
+            max_zoom: number("maxzoom", 22.0),
             tms: field("scheme").and_then(Json::as_str) == Some("tms"),
             bounds: field("bounds").and_then(parse_bounds),
             tile_size: number("tileSize", 512.0),
-            encoding: field("encoding").and_then(Json::as_str).map(str::to_owned),
+            encoding: field("encoding").and_then(Json::as_str).and_then(TileEncoding::parse),
         }
     }
 }
@@ -66,22 +184,64 @@ pub struct TileJson {
     /// Tile URL templates.
     pub tiles: Vec<String>,
     /// Lowest available tile zoom.
-    pub minzoom: u8,
+    pub min_zoom: f64,
     /// Highest available tile zoom.
-    pub maxzoom: u8,
+    pub max_zoom: f64,
     /// True for the `tms` scheme.
     pub tms: bool,
     /// West, south, east and north bounds in degrees.
     pub bounds: Option<[f64; 4]>,
     /// Tile side length in pixels.
     pub tile_size: f64,
-    /// Encoding used for elevation tiles.
-    pub encoding: Option<String>,
+    /// Recognized encoding from the style or TileJSON. Missing or unknown names resolve to `None`.
+    pub encoding: Option<TileEncoding>,
 }
 
 impl TileJson {
-    /// Elevation encoding with the raster-dem default applied.
-    pub fn dem_encoding(&self) -> &str {
-        self.encoding.as_deref().unwrap_or("mapbox")
+    /// Vector format, defaulting to MVT when no vector encoding is specified.
+    pub fn vector_encoding(&self) -> VectorEncoding {
+        match self.encoding {
+            Some(TileEncoding::Vector(format)) => format,
+            _ => VectorEncoding::default(),
+        }
+    }
+
+    /// Elevation encoding, defaulting to Mapbox when no DEM encoding is specified.
+    pub fn dem_encoding(&self) -> DemEncoding {
+        match self.encoding {
+            Some(TileEncoding::Dem(format)) => format,
+            _ => DemEncoding::default(),
+        }
     }
 }
+
+#[cfg(feature = "archive")]
+variants!(VectorEncoding {
+    0 => Mvt,
+    1 => Mlt,
+});
+
+#[cfg(feature = "archive")]
+variants!(TileEncoding {
+    0 => Vector(a),
+    1 => Dem(a),
+});
+
+#[cfg(feature = "archive")]
+variants!(DemEncoding {
+    0 => Mapbox,
+    1 => Terrarium,
+    2 => Custom,
+});
+
+#[cfg(feature = "archive")]
+variants!(PromoteId {
+    0 => Property(a),
+    1 => ByLayer(a),
+});
+
+#[cfg(feature = "archive")]
+record!(TiledSource { url, promote_id, dem_factors, overrides });
+
+#[cfg(feature = "archive")]
+record!(TileJson { tiles, min_zoom, max_zoom, tms, bounds, tile_size, encoding });

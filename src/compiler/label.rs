@@ -1,8 +1,12 @@
 //! Single-section labels built from feature properties. Keep the tree for
 //! multi-section labels, arbitrary dynamic keys and inputs with special coercion rules.
 use super::{Expr, Node, Type, Value};
-use crate::{MAX_BUILT_STRING, Properties};
-use std::sync::Arc;
+use crate::{MAX_BUILT_STRING, Properties, PropertyRef};
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 #[derive(Debug)]
 pub(crate) struct Label {
@@ -13,6 +17,7 @@ pub(crate) struct Label {
 #[derive(Debug)]
 enum Text {
     Property(Arc<str>),
+    StringProperty(Arc<str>),
     First(Vec<Arc<str>>),
     Conditional(Box<ConditionalKeys>),
     Concat(Vec<Part>),
@@ -95,14 +100,14 @@ enum Part {
 }
 
 impl Part {
-    fn borrowed_text<'a>(&'a self, props: &'a Properties, tested: Option<&'a Value>) -> Option<&'a str> {
+    fn borrowed_text<'a>(&'a self, props: &'a Properties, tested: Option<PropertyRef<'a>>) -> Option<&'a str> {
         let value = match self {
             Self::Literal(text) => return Some(text),
             Self::Property(key) => props.get(key),
             Self::Tested => tested,
         };
         match value {
-            None | Some(Value::Null) => Some(""),
+            None | Some(PropertyRef::Null) => Some(""),
             Some(value) => value.as_str(),
         }
     }
@@ -146,10 +151,20 @@ impl Label {
             .find_map(|(key, text)| props.get(key).map(|value| (text, Some(value))))
             .unwrap_or((&self.otherwise, None));
         match output {
-            Text::Property(key) => Some(props.get(key).map_or_else(String::new, Value::to_js_string)),
+            Text::Property(key) => Some(props.get(key).map_or_else(String::new, PropertyRef::to_js_string)),
+            Text::StringProperty(key) => {
+                // Explicit to-string limits generated text, but passes existing strings through.
+                let value = props.get(key).unwrap_or(PropertyRef::Null);
+                if let PropertyRef::String(s) = value {
+                    return Some(s.to_string());
+                }
+                let mut text = String::new();
+                value.try_append_text(&mut text, MAX_BUILT_STRING)?;
+                Some(text)
+            }
             Text::First(keys) => first_text(props, keys),
             Text::Conditional(plan) => {
-                let matches = props.get(&plan.key).and_then(Value::as_str) == Some(&plan.expected);
+                let matches = props.get(&plan.key).and_then(PropertyRef::as_str) == Some(&plan.expected);
                 first_text(props, if matches { &plan.yes } else { &plan.no })
             }
             Text::Concat(parts) => {
@@ -193,9 +208,9 @@ impl Label {
 fn first_text(props: &Properties, keys: &[Arc<str>]) -> Option<String> {
     for key in keys {
         match props.get(key) {
-            None | Some(Value::Null) => continue,
+            None | Some(PropertyRef::Null) => continue,
             // coalesce tracks unavailable images and their fallback names.
-            Some(Value::ResolvedImage(_)) => return None,
+            Some(PropertyRef::Other(Value::ResolvedImage(_))) => return None,
             Some(v) => return Some(v.to_js_string()),
         }
     }
@@ -212,6 +227,10 @@ impl Text {
             return None;
         }
         match &input.node {
+            Node::Coercion { args, .. } if input.ty == Type::String => {
+                let [arg] = args.as_slice() else { return None };
+                property(arg, "get").map(Self::StringProperty)
+            }
             Node::Coalesce(args) => {
                 if let Some(plan) = ConditionalKeys::compile(args) {
                     return Some(Self::Conditional(Box::new(plan)));
@@ -292,6 +311,43 @@ mod tests {
     }
 
     #[test]
+    fn explicit_string_labels_match_tree_for_objects_and_tags() {
+        let e = compile(json!(["to-string", ["get", "ref"]]));
+        let plan = e.label.as_ref().unwrap();
+        for data in [
+            json!({}),
+            json!({"ref":null}),
+            json!({"ref":false}),
+            json!({"ref":-0.0}),
+            json!({"ref":12.5}),
+            json!({"ref":"東京"}),
+            json!({"ref":["a", 1]}),
+            json!({"ref":{"name":"山"}}),
+            json!({"ref":"x".repeat(MAX_BUILT_STRING + 1)}),
+            // JSON brackets and quotes add four bytes.
+            json!({"ref":["x".repeat(MAX_BUILT_STRING - 4)]}),
+        ] {
+            for f in [feature(data.clone()), crate::compiler::checks::feature(data)] {
+                let ctx = EvalCtx::new(&f);
+                let text = plan.evaluate(&f.properties).unwrap();
+                verify(&text, e.eval_tree(&ctx).unwrap());
+                verify(&text, e.try_evaluate(&ctx).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_string_labels_fall_back_for_the_original_error() {
+        let e = compile(json!(["to-string", ["get", "ref"]]));
+        let data = json!({"ref":["x".repeat(MAX_BUILT_STRING - 3)]});
+        for f in [feature(data.clone()), crate::compiler::checks::feature(data)] {
+            let ctx = EvalCtx::new(&f);
+            assert!(e.label.as_ref().unwrap().evaluate(&f.properties).is_none());
+            assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.eval_tree(&ctx).unwrap_err());
+        }
+    }
+
+    #[test]
     fn conditional_keys_select_ordered_fallbacks() {
         let test = json!(["==", ["get", "kind"], "park"]);
         let e = compile(json!([
@@ -348,3 +404,25 @@ mod tests {
         assert!(compile(json!(["format",["get","name"],{"font-scale":2}])).label.is_none());
     }
 }
+
+#[cfg(feature = "archive")]
+record!(Label { branches, otherwise });
+
+#[cfg(feature = "archive")]
+variants!(Text {
+    0 => Property(a),
+    1 => StringProperty(a),
+    2 => First(a),
+    3 => Conditional(a),
+    4 => Concat(a),
+});
+
+#[cfg(feature = "archive")]
+record!(ConditionalKeys { key, expected, yes, no });
+
+#[cfg(feature = "archive")]
+variants!(Part {
+    0 => Property(a),
+    1 => Tested,
+    2 => Literal(a),
+});

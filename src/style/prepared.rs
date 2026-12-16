@@ -24,7 +24,7 @@ impl Document {
                 let properties = layer.layout.values().chain(layer.paint.values()).filter_map(PropValue::as_expression);
                 for expr in layer.filter.as_deref().into_iter().chain(properties) {
                     if expr.kind == Kind::Composite {
-                        expressions.entry(std::ptr::from_ref(expr).addr()).or_insert_with(|| expr.prepare_zoom(zoom));
+                        expressions.entry(core::ptr::from_ref(expr).addr()).or_insert_with(|| expr.prepare_zoom(zoom));
                     }
                 }
             }
@@ -37,13 +37,10 @@ impl<'a> PreparedDocument<'a> {
     /// Resolve a filter or other layer expression before iterating over features.
     /// Expressions from outside this document use their original program.
     pub fn expression(&self, expression: &'a Expression) -> PreparedExpression<'a> {
-        self.expressions.get(&std::ptr::from_ref(expression).addr()).cloned().unwrap_or(PreparedExpression {
-            expression,
-            zoom: self.zoom,
-            zoom_input: self.zoom,
-            palette: None,
-            program: None,
-        })
+        self.expressions
+            .get(&core::ptr::from_ref(expression).addr())
+            .cloned()
+            .unwrap_or_else(|| PreparedExpression::unspecialized(expression, self.zoom))
     }
 
     /// Resolve a paint or layout value once for a batch of features.
@@ -84,6 +81,23 @@ impl PreparedProperty<'_> {
         self.evaluate_local(ctx, None)
     }
 
+    /// Preserve expression errors and raw values as in [`PropValue::try_evaluate`].
+    pub fn try_evaluate(&self, ctx: &EvalCtx) -> Result<Value, crate::RuntimeError> {
+        self.try_evaluate_local(ctx, None)
+    }
+
+    fn try_evaluate_local(
+        &self,
+        ctx: &EvalCtx,
+        bindings: Option<&mut crate::PreparedBindings>,
+    ) -> Result<Value, crate::RuntimeError> {
+        match &self.0 {
+            PreparedValue::Expression(expr) => expr.evaluate_local(ctx, bindings),
+            PreparedValue::Constant(value) => Ok((*value).clone()),
+            PreparedValue::Function(function) => Ok(function.evaluate(ctx)),
+        }
+    }
+
     fn evaluate_local(&self, ctx: &EvalCtx, bindings: Option<&mut crate::PreparedBindings>) -> Value {
         match &self.0 {
             PreparedValue::Constant(value) => (*value).clone(),
@@ -100,6 +114,11 @@ pub struct PreparedPropertyScan<'a> {
 }
 
 impl PreparedPropertyScan<'_> {
+    /// Like [`PreparedProperty::try_evaluate`], reusing this scan's dictionary bindings.
+    pub fn try_evaluate(&mut self, ctx: &EvalCtx) -> Result<Value, crate::RuntimeError> {
+        self.property.try_evaluate_local(ctx, Some(&mut self.bindings))
+    }
+
     /// Apply the same defaults as [`PreparedProperty::evaluate`].
     pub fn evaluate(&mut self, ctx: &EvalCtx) -> Value {
         self.property.evaluate_local(ctx, Some(&mut self.bindings))
@@ -113,8 +132,8 @@ mod tests {
         Feature, Object, Properties,
         style::{Layout, Paint},
     };
+    use alloc::sync::Arc;
     use serde_json::json;
-    use std::sync::Arc;
 
     #[test]
     fn shared_layers_prepare_once_and_keep_independent_zoom_views() {
@@ -168,12 +187,12 @@ mod tests {
         let predicate = prepared.expression(filter);
         assert!(predicate.program.is_some());
         assert!(layer.layout(Layout::IconSize).as_legacy_function().is_some());
-        let props = Object::from_iter([("class".into(), Value::str("city")), ("size".into(), Value::Number(17.))]);
+        let props = Object::from_iter([("class".into(), Value::from("city")), ("size".into(), Value::Number(17.))]);
         let feature = Feature { properties: Properties::Object(props.into()), ..Default::default() };
         let mut ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
         for zoom in [12., 8.] {
             ctx.globals.zoom = zoom;
-            assert_eq!(predicate.evaluate(&ctx).truthy(), zoom >= 10.);
+            assert_eq!(predicate.evaluate(&ctx).is_truthy(), zoom >= 10.);
             for key in [Layout::IconSize, Layout::TextSize, Layout::TextField, Layout::Visibility] {
                 let value = layer.layout(key);
                 let property = prepared.property(value);

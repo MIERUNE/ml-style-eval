@@ -1,8 +1,9 @@
 //! Lower the expression IR to bytecode with explicit branch destinations.
 //! Build from the return instructions back toward the entry, so jumps have resolved addresses.
-use std::sync::Arc;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
-use super::{Bin, CmpOp, InputFrame, NumberLookup, Op, R, Unary, compare, same};
+use super::{Bin, CmpOp, InputFrame, NodeId, NumberLookup, Op, Unary, compare, same};
 
 type Pc = u16;
 const RET: Pc = 0;
@@ -18,6 +19,8 @@ enum Insn {
     Bail,
     Const(f64, Pc),
     Load(u8, Pc),
+    // As a value both targets are the same. A predicate branches directly.
+    Truthy(u8, f64, Pc, Pc),
     CheckedLoad(u8, u8, Pc),
     NotNan(u8, Pc, Pc),
     Unary(Unary, Pc),
@@ -41,26 +44,26 @@ enum Insn {
 
 #[derive(Debug)]
 pub(super) struct Bytecode {
-    tape: Vec<Insn>,
+    tape: Tape,
     start: Pc,
     ranges: Vec<Ranges>,
     lookups: Vec<Arc<NumberLookup>>,
 }
 
-fn load_test(op: &Op) -> Option<(u8, CmpOp, f64)> {
+fn load_test(nodes: &[Op], op: &Op) -> Option<(u8, CmpOp, f64)> {
     if let Op::Binary(Bin::Compare(c), a, b) = op
-        && let (Op::Load(i, j), Op::Const(k)) = (&**a, &**b)
+        && let (Op::Load(i, j), Op::Const(k)) = (&nodes[*a], &nodes[*b])
     {
         return Some(((2 * i + j) as u8, *c, *k));
     }
     None
 }
 
-fn number_test(expr: &Op) -> Option<(usize, CmpOp, f64)> {
+fn number_test(nodes: &[Op], expr: &Op) -> Option<(usize, CmpOp, f64)> {
     if let Op::Binary(Bin::Compare(c), a, b) = expr
-        && let (Op::Guard(check, value), Op::Const(n)) = (&**a, &**b)
-        && let Some((tag, CmpOp::Eq, super::NUM)) = load_test(check)
-        && let Op::Load(slot, 1) = **value
+        && let (Op::Guard(check, value), Op::Const(n)) = (&nodes[*a], &nodes[*b])
+        && let Some((tag, CmpOp::Eq, super::NUM)) = load_test(nodes, &nodes[*check])
+        && let Op::Load(slot, 1) = nodes[*value]
         && tag as usize == 2 * slot
     {
         return Some((slot, *c, *n));
@@ -77,7 +80,7 @@ struct Ranges {
 
 impl Ranges {
     // Split one numeric input into intervals with constant filter results. Store the mask at each interval's start.
-    fn build(expr: &Op) -> Option<Self> {
+    fn build(nodes: &[Op], expr: &Op) -> Option<Self> {
         // Limit table construction work. Convert an exclusive bound into the next representable inclusive bound.
         fn insert(cuts: &mut Vec<f64>, x: f64) -> Option<()> {
             let at = cuts.partition_point(|&v| v < x);
@@ -89,20 +92,20 @@ impl Ranges {
             }
             Some(())
         }
-        fn visit(op: &Op, slot: &mut Option<usize>, cuts: &mut Vec<f64>) -> Option<()> {
+        fn visit(nodes: &[Op], op: &Op, slot: &mut Option<usize>, cuts: &mut Vec<f64>) -> Option<()> {
             match op {
                 Op::Const(_) => Some(()),
                 Op::Binary(Bin::Add, x, y) => {
-                    visit(x, slot, cuts)?;
-                    visit(y, slot, cuts)
+                    visit(nodes, &nodes[*x], slot, cuts)?;
+                    visit(nodes, &nodes[*y], slot, cuts)
                 }
                 Op::If(c, x, y) => {
-                    visit(c, slot, cuts)?;
-                    visit(x, slot, cuts)?;
-                    visit(y, slot, cuts)
+                    visit(nodes, &nodes[*c], slot, cuts)?;
+                    visit(nodes, &nodes[*x], slot, cuts)?;
+                    visit(nodes, &nodes[*y], slot, cuts)
                 }
                 _ => {
-                    let (field, cmp, n) = number_test(op)?;
+                    let (field, cmp, n) = number_test(nodes, op)?;
                     if *slot.get_or_insert(field) != field || !n.is_finite() {
                         return None;
                     }
@@ -120,20 +123,25 @@ impl Ranges {
         }
         let mut starts = Vec::new();
         let mut field = None;
-        visit(expr, &mut field, &mut starts)?;
+        visit(nodes, expr, &mut field, &mut starts)?;
         let slot = field?;
+        if starts.len() < 3 {
+            return None;
+        }
+        // Scalar emission bypasses mask optimization, so building the probe cannot recurse into Ranges.
+        let probe = Bytecode::build(nodes, expr, &[], false)?;
         let mut frame = [[0.; 2]; super::CAP];
-        // Use individual tests for short chains. Keep the table only if a missing numeric input always triggers fallback.
-        if starts.len() < 3 || expr.run(&frame).is_some() {
+        // Keep the table only if a missing numeric input triggers fallback.
+        if probe.run(&frame, &mut []).is_some() {
             return None;
         }
         starts.insert(0, f64::NEG_INFINITY);
         // Reserve an extra mask for an unordered input.
-        let masks = std::iter::once(f64::NAN)
+        let masks = core::iter::once(f64::NAN)
             .chain(starts.iter().copied())
             .map(|x| {
                 frame[slot] = [super::NUM, x];
-                Some(expr.run(&frame)? as u32)
+                Some(probe.run(&frame, &mut [])? as u32)
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self { slot, starts, masks })
@@ -141,18 +149,18 @@ impl Ranges {
 }
 
 // Encode an interned string test as a bit set with separate outcomes for unknown strings and other types.
-fn string_set(expr: &Op) -> Option<(u8, u64, bool)> {
+fn string_set(nodes: &[Op], expr: &Op) -> Option<(u8, u64, bool)> {
     let Op::If(tag, chain, default) = expr else { return None };
-    let (i, CmpOp::Eq, super::STR) = load_test(tag)? else { return None };
-    let Op::Const(miss) = **default else { return None };
+    let (i, CmpOp::Eq, super::STR) = load_test(nodes, &nodes[*tag])? else { return None };
+    let Op::Const(miss) = nodes[*default] else { return None };
     if i % 2 != 0 {
         return None;
     }
-    let mut expr = &**chain;
+    let mut expr = &nodes[*chain];
     let mut set = 0;
     while let Op::If(c, yes, no) = expr {
-        let (j, CmpOp::Eq, key) = load_test(c)? else { return None };
-        let Op::Const(hit) = **yes else { return None };
+        let (j, CmpOp::Eq, key) = load_test(nodes, &nodes[*c])? else { return None };
+        let Op::Const(hit) = nodes[*yes] else { return None };
         if j != i + 1 || key != (key as u8) as f64 || key >= 64. {
             return None;
         }
@@ -160,7 +168,7 @@ fn string_set(expr: &Op) -> Option<(u8, u64, bool)> {
             return None;
         }
         set |= 1u64 << key as u8;
-        expr = no;
+        expr = &nodes[*no];
     }
     if !matches!(expr, Op::Const(n) if (*n != 0.) == (miss != 0.)) || set == 0 {
         return None;
@@ -172,6 +180,7 @@ fn string_set(expr: &Op) -> Option<(u8, u64, bool)> {
 // are live: their saves dominate every path to this instruction. Neither
 // sibling branches nor separate outputs can see each other's temporaries.
 struct Emitter<'a> {
+    nodes: &'a [Op],
     tape: Vec<Insn>,
     ranges: Vec<Ranges>,
     lookups: Vec<Arc<NumberLookup>>,
@@ -179,17 +188,15 @@ struct Emitter<'a> {
 }
 
 impl Bytecode {
-    pub(super) fn plan(&self) -> super::ExecutionPath {
-        super::ExecutionPath::Vm { instructions: self.instruction_count() }
-    }
-
+    #[cfg(any(test, feature = "internal-testing"))]
     pub(super) fn instruction_count(&self) -> usize {
         // Exclude the two fixed return and bailout entries.
-        self.tape.len() - 2
+        self.tape.as_slice().len() - 2
     }
 
-    pub(super) fn build(root: &Op, outputs: &[R], mask: bool) -> Option<Self> {
+    pub(super) fn build(nodes: &[Op], root: &Op, outputs: &[NodeId], mask: bool) -> Option<Self> {
         let mut p = Emitter {
+            nodes,
             tape: vec![Insn::Return, Insn::Bail],
             ranges: Vec::new(),
             lookups: Vec::new(),
@@ -203,11 +210,11 @@ impl Bytecode {
             let mut next = p.value(root, 0, RET)?;
             for (i, op) in outputs.iter().enumerate().rev() {
                 let store = p.emit(Insn::Store(i.try_into().ok()?, next))?;
-                next = p.value(op, 0, store)?;
+                next = p.value(&nodes[*op], 0, store)?;
             }
             next
         };
-        Some(Self { tape: p.tape, start, ranges: p.ranges, lookups: p.lookups })
+        Some(Self { tape: Tape(p.tape.into()), start, ranges: p.ranges, lookups: p.lookups })
     }
 }
 
@@ -218,7 +225,7 @@ impl<'a> Emitter<'a> {
         }
         self.saved[..d as usize]
             .iter()
-            .position(|v| v.is_some_and(|x| std::ptr::eq(x, expr) || same(x, expr)))
+            .position(|v| v.is_some_and(|x| core::ptr::eq(x, expr) || same(self.nodes, x, expr)))
             .map(|i| i as u8)
     }
 
@@ -233,70 +240,75 @@ impl<'a> Emitter<'a> {
             Op::Const(0.) => Some(next),
             Op::Const(n) => self.emit(Insn::Accept(*n as u32, next)),
             Op::Binary(Bin::Add, a, b) => {
-                if let Some(ranges) = Ranges::build(expr) {
+                if let Some(ranges) = Ranges::build(self.nodes, expr) {
                     let table = self.ranges.len().try_into().ok()?;
                     self.ranges.push(ranges);
                     return self.emit(Insn::Ranges(table, next));
                 }
-                let rhs = self.mask(b, next)?;
-                self.mask(a, rhs)
+                let rhs = self.mask(&self.nodes[*b], next)?;
+                self.mask(&self.nodes[*a], rhs)
             }
             Op::If(c, a, b) => {
-                let y = self.mask(a, next)?;
-                let n = self.mask(b, next)?;
-                self.branch(c, 0, y, n)
+                let y = self.mask(&self.nodes[*a], next)?;
+                let n = self.mask(&self.nodes[*b], next)?;
+                self.branch(&self.nodes[*c], 0, y, n)
             }
             _ => None,
         }
     }
     fn branch(&mut self, expr: &'a Op, d: u8, yes: Pc, no: Pc) -> Option<Pc> {
-        if let Some((i, c, v)) = load_test(expr) {
+        if let Op::Truthy { slot, empty } = expr {
+            return self.emit(Insn::Truthy(*slot as u8, *empty, yes, no));
+        }
+        if let Some((i, c, v)) = load_test(self.nodes, expr) {
             return self.emit(Insn::Test(i, c, v, yes, no));
         }
         // Step and interpolate guard their input with x == x. A direct
         // load is pure and the guard must still reject NaN.
         if let Op::Binary(Bin::Compare(CmpOp::Eq), a, b) = expr
-            && R::ptr_eq(a, b)
-            && let Op::Load(i, j) = **a
+            && a == b
+            && let Op::Load(i, j) = self.nodes[*a]
         {
             return self.emit(Insn::NotNan((2 * i + j) as u8, yes, no));
         }
         if let Op::Binary(Bin::Compare(c), a, b) = expr
-            && let Op::Const(n) = **b
-            && let Some(slot) = self.lookup(a, d)
+            && let Op::Const(n) = self.nodes[*b]
+            && let Some(slot) = self.lookup(&self.nodes[*a], d)
         {
             return self.emit(Insn::SavedTest(slot, *c, n, yes, no));
         }
         // Check the numeric input type at the point where the predicate is executed.
-        if let Some((slot, c, n)) = number_test(expr) {
+        if let Some((slot, c, n)) = number_test(self.nodes, expr) {
             return self.emit(Insn::NumberTest(slot as u8, c, n, yes, no));
         }
         match expr {
             Op::Const(n) => Some(if *n != 0. { yes } else { no }),
             Op::Guard(cond, val) => {
-                let pass = self.branch(val, d, yes, no)?;
-                self.branch(cond, d, pass, MISS)
+                let pass = self.branch(&self.nodes[*val], d, yes, no)?;
+                self.branch(&self.nodes[*cond], d, pass, MISS)
             }
             Op::If(cond, a, b) => {
-                if let Some((slot, set, invert)) = string_set(expr) {
+                if let Some((slot, set, invert)) = string_set(self.nodes, expr) {
                     let (y, n) = if invert { (no, yes) } else { (yes, no) };
                     return self.emit(Insn::InSet(slot, set, y, n));
                 }
                 // Combine a tag check and an equality test with a shared false destination.
-                if let Some((i, CmpOp::Eq, t)) = load_test(cond)
-                    && let Some((j, CmpOp::Eq, v)) = load_test(a)
+                if let Some((i, CmpOp::Eq, t)) = load_test(self.nodes, &self.nodes[*cond])
+                    && let Some((j, CmpOp::Eq, v)) = load_test(self.nodes, &self.nodes[*a])
                     && i % 2 == 0
                     && j == i + 1
                     && t == t as u8 as f64
-                    && matches!(**b, Op::Const(0.0))
+                    && matches!(self.nodes[*b], Op::Const(0.0))
                 {
                     return self.emit(Insn::Equal(i, t as u8, v, yes, no));
                 }
-                let y = self.branch(a, d, yes, no)?;
-                let n = self.branch(b, d, yes, no)?;
-                self.branch(cond, d, y, n)
+                let y = self.branch(&self.nodes[*a], d, yes, no)?;
+                let n = self.branch(&self.nodes[*b], d, yes, no)?;
+                self.branch(&self.nodes[*cond], d, y, n)
             }
-            Op::Binary(Bin::Compare(CmpOp::Eq), a, b) if matches!(**b, Op::Const(0.0)) => self.branch(a, d, no, yes),
+            Op::Binary(Bin::Compare(CmpOp::Eq), a, b) if matches!(self.nodes[*b], Op::Const(0.0)) => {
+                self.branch(&self.nodes[*a], d, no, yes)
+            }
             _ => {
                 let check = self.emit(Insn::Branch(yes, no))?;
                 self.value(expr, d, check)
@@ -309,85 +321,86 @@ impl<'a> Emitter<'a> {
         }
         match expr {
             Op::Bind { value, local, body } => {
-                *self.saved.get_mut(d as usize)? = Some(local);
-                let body = self.value(body, d + 1, next)?;
+                *self.saved.get_mut(d as usize)? = Some(&self.nodes[*local]);
+                let body = self.value(&self.nodes[*body], d + 1, next)?;
                 let save = self.emit(Insn::Save(d, body))?;
-                self.value(value, d, save)
+                self.value(&self.nodes[*value], d, save)
             }
             Op::Local => None, // A bound local was already handled by lookup.
             Op::Const(n) => self.emit(Insn::Const(*n, next)),
             Op::Load(i, j) => self.emit(Insn::Load((2 * i + j) as u8, next)),
+            Op::Truthy { slot, empty } => self.emit(Insn::Truthy(*slot as u8, *empty, next, next)),
             Op::Lookup(value, table) => {
                 let index = self.lookups.len().try_into().ok()?;
                 self.lookups.push(table.clone());
                 let pc = self.emit(Insn::Lookup(index, next))?;
-                self.value(value, d, pc)
+                self.value(&self.nodes[*value], d, pc)
             }
             Op::Unary(op, x) => {
                 let pc = self.emit(Insn::Unary(*op, next))?;
-                self.value(x, d, pc)
+                self.value(&self.nodes[*x], d, pc)
             }
             Op::Lerp { from, factor, to } => {
                 // Evaluate the lower endpoint once, inside the selected interval.
                 if d as usize + 1 >= TEMPS {
                     return None;
                 }
-                self.saved[d as usize] = Some(from);
-                self.saved[d as usize + 1] = Some(factor);
+                self.saved[d as usize] = Some(&self.nodes[*from]);
+                self.saved[d as usize + 1] = Some(&self.nodes[*factor]);
                 let apply = self.emit(Insn::Lerp(d, next))?;
-                let end = self.value(to, d + 2, apply)?;
+                let end = self.value(&self.nodes[*to], d + 2, apply)?;
                 let save_factor = self.emit(Insn::Save(d + 1, end))?;
-                let scale = self.value(factor, d + 1, save_factor)?;
+                let scale = self.value(&self.nodes[*factor], d + 1, save_factor)?;
                 let save_from = self.emit(Insn::Save(d, scale))?;
-                self.value(from, d, save_from)
+                self.value(&self.nodes[*from], d, save_from)
             }
             Op::Binary(op, a, b) => {
                 // Constants need neither a scratch slot nor a separate load. Keep
                 // operand order even for the implicit initial 0 + x and 1 * x.
-                if let Op::Const(n) = **a {
+                if let Op::Const(n) = self.nodes[*a] {
                     let apply = self.emit(Insn::ConstLeft(*op, n, next))?;
-                    return self.value(b, d, apply);
+                    return self.value(&self.nodes[*b], d, apply);
                 }
-                if let Op::Const(n) = **b {
+                if let Op::Const(n) = self.nodes[*b] {
                     let apply = self.emit(Insn::ConstRight(*op, n, next))?;
-                    return self.value(a, d, apply);
+                    return self.value(&self.nodes[*a], d, apply);
                 }
                 if d as usize >= TEMPS {
                     return None;
                 }
-                self.saved[d as usize] = Some(a);
+                self.saved[d as usize] = Some(&self.nodes[*a]);
                 let apply = self.emit(Insn::Math(*op, d, next))?;
-                let rhs = self.value(b, d + 1, apply)?;
+                let rhs = self.value(&self.nodes[*b], d + 1, apply)?;
                 let save = self.emit(Insn::Save(d, rhs))?;
-                self.value(a, d, save)
+                self.value(&self.nodes[*a], d, save)
             }
             Op::If(c, a, b) => {
-                let y = self.value(a, d, next)?;
-                let n = self.value(b, d, next)?;
-                self.branch(c, d, y, n)
+                let y = self.value(&self.nodes[*a], d, next)?;
+                let n = self.value(&self.nodes[*b], d, next)?;
+                self.branch(&self.nodes[*c], d, y, n)
             }
             Op::Guard(c, v) => {
                 // Step and interpolate already evaluate their input in the
                 // NaN guard. Keep it for all stop tests and the selected arm.
-                if let Op::Binary(Bin::Compare(CmpOp::Eq), a, b) = &**c
-                    && R::ptr_eq(a, b)
-                    && !matches!(**a, Op::Load(..) | Op::Const(_))
+                if let Op::Binary(Bin::Compare(CmpOp::Eq), a, b) = &self.nodes[*c]
+                    && a == b
+                    && !matches!(self.nodes[*a], Op::Load(..) | Op::Const(_))
                     && (d as usize) < TEMPS
                 {
-                    self.saved[d as usize] = Some(a);
-                    let pass = self.value(v, d + 1, next)?;
+                    self.saved[d as usize] = Some(&self.nodes[*a]);
+                    let pass = self.value(&self.nodes[*v], d + 1, next)?;
                     let save = self.emit(Insn::SaveOrdered(d, pass))?;
-                    return self.value(a, d, save);
+                    return self.value(&self.nodes[*a], d, save);
                 }
-                if let Op::Load(slot, 1) = **v
-                    && let Some((tag, CmpOp::Eq, kind)) = load_test(c)
+                if let Op::Load(slot, 1) = self.nodes[*v]
+                    && let Some((tag, CmpOp::Eq, kind)) = load_test(self.nodes, &self.nodes[*c])
                     && tag as usize == 2 * slot
                     && kind == kind as u8 as f64
                 {
                     return self.emit(Insn::CheckedLoad(slot as u8, kind as u8, next));
                 }
-                let pass = self.value(v, d, next)?;
-                self.branch(c, d, pass, MISS)
+                let pass = self.value(&self.nodes[*v], d, next)?;
+                self.branch(&self.nodes[*c], d, pass, MISS)
             }
         }
     }
@@ -401,7 +414,7 @@ impl Bytecode {
         let mut acc = 0.;
         let mut mask = 0u32;
         loop {
-            pc = match self.tape[pc as usize] {
+            pc = match self.tape.as_slice()[pc as usize] {
                 Insn::Return => return Some(acc),
                 Insn::Bail => return None,
                 Insn::Store(i, next) => {
@@ -420,6 +433,11 @@ impl Bytecode {
                 Insn::Load(i, next) => {
                     acc = data[i as usize];
                     next
+                }
+                Insn::Truthy(slot, empty, yes, no) => {
+                    let result = super::truthy(frame[slot as usize], empty);
+                    acc = super::flag(result);
+                    if result { yes } else { no }
                 }
                 Insn::CheckedLoad(slot, kind, next) => {
                     let [tag, value] = frame[slot as usize];
@@ -534,22 +552,41 @@ impl Bytecode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::{CAP, Function, InputLayout, MODE, NUM, STR, bin, branch, cmp, data, flag, guard, lit, test};
+    use crate::compiler::{Arena, CAP, Function, InputLayout, MODE, NUM, STR, flag};
 
+    fn run(arena: &Arena, id: NodeId, frame: &InputFrame) -> Option<f64> {
+        let nodes = arena.nodes();
+        nodes[id].run(&nodes, frame)
+    }
+    fn build(arena: &Arena, root: NodeId, extra: &[NodeId], mask: bool) -> Option<Bytecode> {
+        let nodes = arena.nodes();
+        Bytecode::build(&nodes, &nodes[root], extra, mask)
+    }
+    fn ranges(arena: &Arena, root: NodeId) -> Option<Ranges> {
+        let nodes = arena.nodes();
+        Ranges::build(&nodes, &nodes[root])
+    }
     #[test]
     fn scalar_operators_preserve_guard_and_float_semantics() {
-        let input = guard(test(0, NUM), data(0));
+        let arena = Arena::default();
+        let input = arena.guard(arena.test(0, NUM), arena.data(0));
         let mut frame = [[0.; 2]; CAP];
         for op in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Gt, CmpOp::Le, CmpOp::Ge] {
-            let predicate = cmp(op, input.clone(), lit(0.));
-            let value =
-                branch(predicate, bin(Bin::Div, lit(1.), input.clone()), R::new(Op::Unary(Unary::Neg, input.clone())));
-            let code = Bytecode::build(&value, &[], false).unwrap();
-            assert!(matches!(code.tape[code.start as usize], Insn::NumberTest(..)));
+            let predicate = arena.cmp(op, input, arena.lit(0.));
+            let value = arena.branch(
+                predicate,
+                arena.bin(Bin::Div, arena.lit(1.), input),
+                arena.push(Op::Unary(Unary::Neg, input)),
+            );
+            let code = build(&arena, value, &[], false).unwrap();
+            assert!(matches!(code.tape.as_slice()[code.start as usize], Insn::NumberTest(..)));
             for tag in [NUM, 0.] {
                 for x in [-1., -0., 0., 1., f64::INFINITY, f64::NAN] {
                     frame[0] = [tag, x];
-                    assert_eq!(code.run(&frame, &mut []).map(f64::to_bits), value.run(&frame).map(f64::to_bits));
+                    assert_eq!(
+                        code.run(&frame, &mut []).map(f64::to_bits),
+                        run(&arena, value, &frame).map(f64::to_bits)
+                    );
                 }
             }
         }
@@ -557,7 +594,8 @@ mod tests {
 
     #[test]
     fn numeric_mask_preserves_boundaries_and_the_outer_guard() {
-        let x = guard(test(0, NUM), data(0));
+        let arena = Arena::default();
+        let x = arena.guard(arena.test(0, NUM), arena.data(0));
         let predicates = [
             (CmpOp::Ge, -1.),
             (CmpOp::Le, -0.),
@@ -566,13 +604,13 @@ mod tests {
             (CmpOp::Lt, 20.),
             (CmpOp::Gt, f64::MAX),
         ];
-        let mask = predicates.iter().enumerate().fold(lit(0.), |acc, (bit, &(op, n))| {
-            let check = cmp(op, x.clone(), lit(n));
-            bin(Bin::Add, acc, branch(check, lit((1u32 << bit) as f64), lit(0.)))
+        let mask = predicates.iter().enumerate().fold(arena.lit(0.), |acc, (bit, &(op, n))| {
+            let check = arena.cmp(op, x, arena.lit(n));
+            arena.bin(Bin::Add, acc, arena.branch(check, arena.lit((1u32 << bit) as f64), arena.lit(0.)))
         });
         // A missing number in a skipped branch cannot cancel the decisions of the other filters.
-        let root = bin(Bin::Add, branch(test(1, STR), mask, lit(0.)), lit(64.));
-        let code = Bytecode::build(&root, &[], true).unwrap();
+        let root = arena.bin(Bin::Add, arena.branch(arena.test(1, STR), mask, arena.lit(0.)), arena.lit(64.));
+        let code = build(&arena, root, &[], true).unwrap();
         assert_eq!(code.ranges.len(), 1);
         let mut frame = [[0.; 2]; CAP];
         for outer in [0., STR] {
@@ -581,7 +619,7 @@ mod tests {
                 for (_, n) in predicates {
                     for value in [n.next_down(), n, n.next_up(), f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
                         frame[0] = [tag, value];
-                        assert_eq!(code.run(&frame, &mut []), root.run(&frame));
+                        assert_eq!(code.run(&frame, &mut []), run(&arena, root, &frame));
                     }
                 }
             }
@@ -590,29 +628,37 @@ mod tests {
 
     #[test]
     fn mixed_slots_and_large_tables_keep_individual_tests() {
-        let term = |i, n| branch(cmp(CmpOp::Ge, guard(test(i, NUM), data(i)), lit(n)), lit(1.), lit(0.));
-        let thresholds = |count| (0..count).fold(lit(0.), |acc, i| bin(Bin::Add, acc, term(0, i as f64)));
-        assert!(Ranges::build(&bin(Bin::Add, thresholds(5), term(1, 4.))).is_none());
-        assert!(Ranges::build(&thresholds(65)).is_none());
-        assert!(Ranges::build(&branch(lit(0.), thresholds(5), lit(0.))).is_none());
+        let arena = Arena::default();
+        let term = |i, n| {
+            arena.branch(
+                arena.cmp(CmpOp::Ge, arena.guard(arena.test(i, NUM), arena.data(i)), arena.lit(n)),
+                arena.lit(1.),
+                arena.lit(0.),
+            )
+        };
+        let thresholds = |count| (0..count).fold(arena.lit(0.), |acc, i| arena.bin(Bin::Add, acc, term(0, i as f64)));
+        assert!(ranges(&arena, arena.bin(Bin::Add, thresholds(5), term(1, 4.))).is_none());
+        assert!(ranges(&arena, thresholds(65)).is_none());
+        assert!(ranges(&arena, arena.branch(arena.lit(0.), thresholds(5), arena.lit(0.))).is_none());
     }
 
     #[test]
     fn string_sets_preserve_unknown_and_non_string_fallbacks() {
+        let arena = Arena::default();
         for default in [false, true] {
             for last in [63., 64.] {
-                let chain = [0., 3., last].into_iter().fold(lit(flag(default)), |rest, id| {
-                    branch(cmp(CmpOp::Eq, data(1), lit(id)), lit(flag(!default)), rest)
+                let chain = [0., 3., last].into_iter().fold(arena.lit(flag(default)), |rest, id| {
+                    arena.branch(arena.cmp(CmpOp::Eq, arena.data(1), arena.lit(id)), arena.lit(flag(!default)), rest)
                 });
-                let condition = branch(test(1, STR), chain, lit(flag(default)));
-                let root = branch(condition, lit(8.), lit(0.));
-                let code = Bytecode::build(&root, &[], true).unwrap();
-                assert_eq!(matches!(code.tape[code.start as usize], Insn::InSet(..)), last < 64.);
+                let condition = arena.branch(arena.test(1, STR), chain, arena.lit(flag(default)));
+                let root = arena.branch(condition, arena.lit(8.), arena.lit(0.));
+                let code = build(&arena, root, &[], true).unwrap();
+                assert_eq!(matches!(code.tape.as_slice()[code.start as usize], Insn::InSet(..)), last < 64.);
                 let mut frame = [[0.; 2]; CAP];
                 for tag in [0., NUM, STR] {
                     for id in [-1., 0., 1., 3., 63., 64., 65.] {
                         frame[1] = [tag, id];
-                        assert_eq!(code.run(&frame, &mut []), root.run(&frame));
+                        assert_eq!(code.run(&frame, &mut []), run(&arena, root, &frame));
                     }
                 }
             }
@@ -621,25 +667,26 @@ mod tests {
 
     #[test]
     fn saved_expressions_are_local_to_a_live_slot() {
+        let arena = Arena::default();
         // Independent IR nodes for the same expression. Its type guard must
         // run only on the selected path, once for each new input frame.
-        let value = || bin(Bin::Sub, guard(test(0, NUM), data(0)), lit(1.));
-        let repeated = bin(Bin::Div, value(), bin(Bin::Add, lit(2.), value()));
-        let root = branch(test(1, NUM), repeated, lit(7.));
-        let code = Bytecode::build(&root, &[], false).unwrap();
-        assert_eq!(code.tape.iter().filter(|i| matches!(i, Insn::CheckedLoad(..))).count(), 1);
-        assert!(code.tape.iter().any(|i| matches!(i, Insn::Recall(..))));
+        let value = || arena.bin(Bin::Sub, arena.guard(arena.test(0, NUM), arena.data(0)), arena.lit(1.));
+        let repeated = arena.bin(Bin::Div, value(), arena.bin(Bin::Add, arena.lit(2.), value()));
+        let root = arena.branch(arena.test(1, NUM), repeated, arena.lit(7.));
+        let code = build(&arena, root, &[], false).unwrap();
+        assert_eq!(code.tape.as_slice().iter().filter(|i| matches!(i, Insn::CheckedLoad(..))).count(), 1);
+        assert!(code.tape.as_slice().iter().any(|i| matches!(i, Insn::Recall(..))));
         let mut frame = [[0.; 2]; CAP];
         for (tag, n, active) in [(NUM, 2., NUM), (0., 0., 0.), (NUM, 5., NUM), (STR, 1., NUM)] {
             frame[0] = [tag, n];
             frame[1][0] = active;
-            assert_eq!(code.run(&frame, &mut []), root.run(&frame));
+            assert_eq!(code.run(&frame, &mut []), run(&arena, root, &frame));
         }
 
         // The sibling and a separate output start with no live slots.
-        let a = bin(Bin::Sub, value(), value());
-        let b = bin(Bin::Div, value(), lit(2.));
-        let code = Bytecode::build(&branch(test(1, NUM), a, b), &[value()], false).unwrap();
+        let a = arena.bin(Bin::Sub, value(), value());
+        let b = arena.bin(Bin::Div, value(), arena.lit(2.));
+        let code = build(&arena, arena.branch(arena.test(1, NUM), a, b), &[value()], false).unwrap();
         frame[0] = [NUM, 5.];
         for (tag, expected) in [(0., 2.), (NUM, 0.)] {
             frame[1][0] = tag;
@@ -651,32 +698,34 @@ mod tests {
 
     #[test]
     fn computed_stop_input_is_checked_once_and_nan_still_bails() {
-        let x = bin(Bin::Div, guard(test(0, NUM), data(0)), data(1));
-        let result = branch(cmp(CmpOp::Lt, x.clone(), lit(1.)), lit(3.), lit(4.));
-        let root = guard(cmp(CmpOp::Eq, x.clone(), x), result);
-        let code = Bytecode::build(&root, &[], false).unwrap();
-        assert!(code.tape.iter().any(|i| matches!(i, Insn::SavedTest(..))));
-        assert_eq!(code.tape.iter().filter(|i| matches!(i, Insn::Math(Bin::Div, ..))).count(), 1);
+        let arena = Arena::default();
+        let x = arena.bin(Bin::Div, arena.guard(arena.test(0, NUM), arena.data(0)), arena.data(1));
+        let result = arena.branch(arena.cmp(CmpOp::Lt, x, arena.lit(1.)), arena.lit(3.), arena.lit(4.));
+        let root = arena.guard(arena.cmp(CmpOp::Eq, x, x), result);
+        let code = build(&arena, root, &[], false).unwrap();
+        assert!(code.tape.as_slice().iter().any(|i| matches!(i, Insn::SavedTest(..))));
+        assert_eq!(code.tape.as_slice().iter().filter(|i| matches!(i, Insn::Math(Bin::Div, ..))).count(), 1);
         let mut frame = [[0.; 2]; CAP];
         for (n, denom) in [(0., 0.), (1., 0.), (-1., 0.), (1., 1.), (1.0_f64.next_down(), 1.)] {
             frame[0] = [NUM, n];
             frame[1] = [NUM, denom];
-            assert_eq!(code.run(&frame, &mut []), root.run(&frame));
+            assert_eq!(code.run(&frame, &mut []), run(&arena, root, &frame));
         }
     }
 
     #[test]
     fn immediate_operands_preserve_order_and_float_bits() {
+        let arena = Arena::default();
         let mut frame = [[0.; 2]; CAP];
         for op in [Bin::Add, Bin::Sub, Bin::Mul, Bin::Div, Bin::Compare(CmpOp::Le)] {
             for n in [-0., 0., -3.5] {
-                for expr in [bin(op, lit(n), data(0)), bin(op, data(0), lit(n))] {
-                    let code = Bytecode::build(&expr, &[], false).unwrap();
-                    assert!(!code.tape.iter().any(|i| matches!(i, Insn::Save(..))));
+                for expr in [arena.bin(op, arena.lit(n), arena.data(0)), arena.bin(op, arena.data(0), arena.lit(n))] {
+                    let code = build(&arena, expr, &[], false).unwrap();
+                    assert!(!code.tape.as_slice().iter().any(|i| matches!(i, Insn::Save(..))));
                     for x in [-1., -0., 0., 1., f64::INFINITY] {
                         frame[0] = [NUM, x];
                         let a = code.run(&frame, &mut []).unwrap();
-                        let b = expr.run(&frame).unwrap();
+                        let b = run(&arena, expr, &frame).unwrap();
                         assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
                     }
                 }
@@ -686,19 +735,175 @@ mod tests {
 
     #[test]
     fn immediate_operands_do_not_exhaust_temporaries() {
+        let arena = Arena::default();
         MODE.set(1);
-        let expr = (0..=TEMPS).fold(lit(1.), |e, _| bin(Bin::Add, lit(1.), e));
-        let f = Function::<0>::build(expr, [], &InputLayout::default()).unwrap();
+        let expr = (0..=TEMPS).fold(arena.lit(1.), |e, _| arena.bin(Bin::Add, arena.lit(1.), e));
+        let f = Function::<0>::build(arena, expr, [], &InputLayout::default()).unwrap();
         assert_eq!(f.eval(&[[0.; 2]; CAP], &mut []), Some((TEMPS + 2) as f64));
         assert!(matches!(f.code, super::super::Code::Bytecode(_)));
     }
 
     #[test]
-    fn excess_temporaries_use_the_tree() {
-        MODE.set(1);
-        let expr = (0..=TEMPS).fold(data(0), |e, _| bin(Bin::Add, data(0), e));
-        let f = Function::<0>::build(expr, [], &InputLayout::default()).unwrap();
-        assert_eq!(f.eval(&[[NUM, 1.]; CAP], &mut []), Some((TEMPS + 2) as f64));
-        assert!(matches!(f.code, super::super::Code::Tree(..)));
+    fn excess_temporaries_reject_the_entire_program() {
+        let arena = Arena::default();
+        let expr = (0..=TEMPS).fold(arena.data(0), |e, _| arena.bin(Bin::Add, arena.data(0), e));
+        let inputs = InputLayout::default();
+        assert!(Function::<0>::build(arena, expr, [], &inputs).is_none());
+        let arena = Arena::default();
+        let expr = (0..=TEMPS).fold(arena.data(0), |e, _| arena.bin(Bin::Add, arena.data(0), e));
+        let first = arena.lit(1.);
+        assert!(Function::<1>::build(arena, first, [expr], &inputs).is_none());
+    }
+
+    #[test]
+    fn deep_line_width_falls_back_to_individual_evaluation() {
+        use crate::analysis::ExecutionPath;
+        use crate::plan::{LayerPlan, LineProgram};
+        use crate::style::{Document, Paint};
+        use serde_json::json;
+
+        let width = (0..=TEMPS).fold(json!(["get", "n"]), |rhs, _| json!(["+", ["get", "n"], rhs]));
+        let doc = Document::parse_lenient(json!({"layers": [{
+            "id": "road", "type": "line", "paint": {"line-width": width}
+        }]}));
+        let layer = &doc.layers()[0];
+        let property = layer.paint(Paint::LineWidth);
+        assert_eq!(property.as_expression().unwrap().explain().execution, ExecutionPath::Interpreted);
+        assert!(LineProgram::build(layer).is_none());
+        assert!(LineProgram::build_at_zoom(layer, 12.).is_none());
+        let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth], 12.).unwrap();
+        let feature = crate::compiler::checks::feature(json!({"n": 2}));
+        let ctx = crate::EvalCtx::at_zoom(12.).with_feature(&feature);
+        let expected = 2. * (TEMPS + 2) as f64;
+        assert_eq!(property.evaluate(&ctx).as_f64(), Some(expected));
+        let mut results = Vec::new();
+        plan.scan(12.).evaluate(&ctx, |_, row| results.push(row[0].as_f64()));
+        assert_eq!(results, [Some(expected)]);
+    }
+}
+
+// Only the immutable instructions are shared. Jump targets are local to a
+// tape and are checked against each program's own input and lookup tables.
+#[derive(Debug, Clone)]
+pub(crate) struct Tape(Arc<[Insn]>);
+
+impl Tape {
+    fn as_slice(&self) -> &[Insn] {
+        &self.0
+    }
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    variants!(Insn {
+        0 => Return,
+        1 => Store(a, b),
+        2 => ReturnMask,
+        3 => Accept(a, b),
+        4 => Bail,
+        5 => Const(a, b),
+        6 => Load(a, b),
+        7 => Truthy(a, b, c, d),
+        8 => CheckedLoad(a, b, c),
+        9 => NotNan(a, b, c),
+        10 => Unary(a, b),
+        11 => Save(a, b),
+        12 => SaveOrdered(a, b),
+        13 => Recall(a, b),
+        14 => SavedTest(a, b, c, d, e),
+        15 => Math(a, b, c),
+        16 => ConstLeft(a, b, c),
+        17 => ConstRight(a, b, c),
+        18 => Lerp(a, b),
+        19 => Branch(a, b),
+        20 => Test(a, b, c, d, e),
+        21 => NumberTest(a, b, c, d, e),
+        22 => Ranges(a, b),
+        23 => Lookup(a, b),
+        24 => Equal(a, b, c, d, e),
+        25 => InSet(a, b, c, d),
+    });
+
+    use crate::archive::{Reader, Result, Wire, Writer};
+    impl Wire for Tape {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.0.len())?;
+            for op in self.0.iter() {
+                w.put(op)?;
+            }
+            Ok(())
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self(r.get::<Vec<Insn>>()?.into()))
+        }
+    }
+    impl Wire for Bytecode {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.tape(&self.tape)?;
+            w.put(&self.start)?;
+            w.put(&self.ranges)?;
+            w.put(&self.lookups)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self { tape: r.tape()?, start: r.get()?, ranges: r.get()?, lookups: r.get()? })
+        }
+    }
+
+    record!(Ranges { slot, starts, masks });
+
+    use crate::compiler::{CAP, InputLayout};
+    impl Bytecode {
+        pub(in crate::compiler) fn check<const N: usize, const MASK: bool>(
+            &self,
+            layout: &InputLayout,
+            len: usize,
+        ) -> bool {
+            use Insn::*;
+            if self.start as usize >= self.tape.as_slice().len()
+                || !matches!(self.tape.as_slice(), [Return | ReturnMask, Bail, ..])
+            {
+                return false;
+            }
+            if self.lookups.iter().any(|t| t.cases.iter().any(|&(_, i)| i as usize >= t.outputs.len())) {
+                return false;
+            }
+            let bits = |b: u32| len == 32 || b >> len == 0;
+            if self
+                .ranges
+                .iter()
+                .any(|t| t.slot >= CAP || t.masks.len() != t.starts.len() + 1 || !t.masks.iter().copied().all(bits))
+            {
+                return false;
+            }
+            let field = |i: u8| {
+                (i as usize) < layout.fields.len() || (CAP - layout.context_inputs.len()..CAP).contains(&(i as usize))
+            };
+            self.tape.as_slice().iter().enumerate().all(|(pc, &op)| {
+                let jump = |n: Pc| (n as usize) < pc;
+                let temp = |n: u8| (n as usize) < TEMPS;
+                match op {
+                    Return => !MASK && pc == 0,
+                    Bail => pc == 1,
+                    Store(i, n) => (i as usize) < N && jump(n),
+                    ReturnMask => MASK && pc == 0,
+                    Accept(b, n) => MASK && bits(b) && jump(n),
+                    Ranges(i, n) => MASK && (i as usize) < self.ranges.len() && jump(n),
+                    Lookup(t, n) => (t as usize) < self.lookups.len() && jump(n),
+                    Unary(_, n) | Const(_, n) | ConstLeft(_, _, n) | ConstRight(_, _, n) => jump(n),
+                    Branch(a, b) => jump(a) && jump(b),
+                    Load(i, n) => field(i / 2) && jump(n),
+                    CheckedLoad(i, _, n) => field(i) && jump(n),
+                    NotNan(i, a, b) | Test(i, _, _, a, b) => field(i / 2) && jump(a) && jump(b),
+                    Equal(i, _, _, a, b) => i % 2 == 0 && field(i / 2) && jump(a) && jump(b),
+                    Truthy(i, _, a, b) | NumberTest(i, _, _, a, b) | InSet(i, _, a, b) => {
+                        field(i) && jump(a) && jump(b)
+                    }
+                    Save(i, n) | SaveOrdered(i, n) | Recall(i, n) | Math(_, i, n) => temp(i) && jump(n),
+                    SavedTest(i, _, _, a, b) => temp(i) && jump(a) && jump(b),
+                    Lerp(i, n) => (i as usize) + 1 < TEMPS && jump(n),
+                }
+            })
+        }
     }
 }

@@ -39,10 +39,10 @@ fn layer_diagnostics_report_filters_and_properties_before_fallback() {
     let compiler = StyleCompiler::new(&style);
     let diagnostics = compiler.layer_diagnostics();
     assert_eq!(diagnostics.len(), 3);
-    assert!(diagnostics.iter().all(|d| d.layer_index == 1 && d.layer_id.as_deref() == Some("road")));
-    assert_eq!(diagnostics[0].path, "filter");
-    assert_eq!(diagnostics[1].path, r#"paint["fill-color"]"#);
-    assert_eq!(diagnostics[2].path, r#"paint["line-width"][2]"#);
+    assert!(diagnostics.iter().all(|d| d.severity == Severity::Error && d.code == DiagnosticCode::Compilation));
+    assert_eq!(diagnostics[0].path, "layers[1].filter");
+    assert_eq!(diagnostics[1].path, r#"layers[1].paint["fill-color"]"#);
+    assert_eq!(diagnostics[2].path, r#"layers[1].paint["line-width"][2]"#);
     assert!(compiler.compile()[1].filter.is_none());
 }
 
@@ -87,7 +87,10 @@ fn optimize_keeps_nonconstant_inputs_errors_and_layer_groups() {
     let new = StyleCompiler::new(&after);
     assert_eq!(old.layer_diagnostics(), new.layer_diagnostics());
     for (a, b) in old.compile().iter().zip(new.compile()) {
-        assert_eq!((a.same_layout, a.same_ref), (b.same_layout, b.same_ref));
+        assert_eq!(
+            (a.layout_group_index, a.layout_zoom_group_index),
+            (b.layout_group_index, b.layout_zoom_group_index)
+        );
         for (name, _) in a.paint.declarations() {
             let a = a.paint[name].evaluate(&crate::EvalCtx::at_zoom(10.0));
             let b = b.paint[name].evaluate(&crate::EvalCtx::at_zoom(10.0));
@@ -126,15 +129,8 @@ fn diagnostics_come_from_the_compilation_they_describe() {
     let compiler = StyleCompiler::new(&style);
     let (layers, diagnostics) = compiler.compile_with_diagnostics();
     // The untyped layer is skipped, so its filter is not compiled or reported.
-    let found: Vec<_> = diagnostics.iter().map(|d| (d.layer_index, d.layer_id.as_deref(), d.path.as_str())).collect();
-    assert_eq!(
-        found,
-        [
-            (0, Some("untyped"), "type"),
-            (1, Some("road"), r#"paint["line-color"]"#),
-            (1, Some("road"), r#"paint["line-opacity"]"#)
-        ]
-    );
+    let found: Vec<_> = diagnostics.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(found, ["layers[0].type", r#"layers[1].paint["line-color"]"#, r#"layers[1].paint["line-opacity"]"#]);
     assert_eq!(compiler.layer_diagnostics(), diagnostics);
     let compiled = compiler.compile();
     assert_eq!(layers.len(), 1);
@@ -158,7 +154,7 @@ fn diagnostics_follow_a_custom_property_table() {
         "property-type": "data-driven", "expression": {"interpolated": true, "parameters": ["zoom", "feature"]}}}});
     let compiler = StyleCompiler::with_spec(&style, &spec);
     let paths: Vec<_> = compiler.layer_diagnostics().into_iter().map(|d| d.path).collect();
-    assert_eq!(paths, [r#"paint["line-blur"]"#, r#"paint["line-width"][2]"#]);
+    assert_eq!(paths, [r#"layers[0].paint["line-blur"]"#, r#"layers[0].paint["line-width"][2]"#]);
     // A layer type missing from the table is not compiled, so not reported.
     let style = json!({"version": 8, "layers": [{"type": "fill", "paint": {"fill-color": ["get"]}}]});
     assert!(StyleCompiler::with_spec(&style, &spec).layer_diagnostics().is_empty());
@@ -341,7 +337,7 @@ fn compiled_layers_outlive_borrowed_style_and_spec() {
         assert_eq!(child.id, "child");
         assert_eq!(child.source.as_deref(), Some("parent"));
         assert_eq!(child.source_layer.as_deref(), Some("roads"));
-        assert_eq!((child.minzoom, child.maxzoom), (3., 12.));
+        assert_eq!((child.min_zoom, child.max_zoom), (3., 12.));
         assert!(child.filter.is_none());
         assert_eq!(child.paint("line-width").evaluate(&crate::EvalCtx::at_zoom(0.)).as_f64(), Some(3.));
     }
@@ -370,11 +366,11 @@ fn ref_layers_take_the_layout_their_parent_declares() {
         {"id": "c", "type": "symbol", "source": "s", "layout": {"text-field": ["concat", "{x}", ""], "text-overlap": "always"}}
     ]));
     let (a, b, c) = (&ls[0], &ls[1], &ls[2]);
-    assert_eq!((&b.ty, b.source.as_deref(), b.minzoom), (&LayerType::Symbol, Some("s"), 3.0));
+    assert_eq!((&b.ty, b.source.as_deref(), b.min_zoom), (&LayerType::Symbol, Some("s"), 3.0));
     assert!(b.layout.is_set("text-overlap") && !b.layout.resolves_tokens("text-field"));
     assert!(b.paint.is_set("text-color") && !a.paint.is_set("text-color"));
-    assert_eq!((a.same_layout, b.same_layout, c.same_layout), (0, 0, 0));
-    assert_eq!((a.same_ref, b.same_ref, c.same_ref), (0, 0, 2));
+    assert_eq!((a.layout_group_index, b.layout_group_index, c.layout_group_index), (0, 0, 0));
+    assert_eq!((a.layout_zoom_group_index, b.layout_zoom_group_index, c.layout_zoom_group_index), (0, 0, 2));
 }
 
 #[test]
@@ -389,7 +385,7 @@ fn sharing_keys_compare_definitions_as_written() {
     ]));
     let ids: Vec<_> = ls.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(ids, ["a", "sourceless", "b", "c", "d"]);
-    let keys: Vec<_> = ls.iter().map(|l| (l.same_layout, l.same_ref)).collect();
+    let keys: Vec<_> = ls.iter().map(|l| (l.layout_group_index, l.layout_zoom_group_index)).collect();
     assert_eq!(keys, [(0, 0), (1, 1), (0, 2), (3, 3), (4, 4)]);
 }
 
@@ -455,6 +451,32 @@ fn sharing_preserves_literal_order_and_signed_zero() {
 }
 
 #[test]
+fn layout_groups_preserve_observable_expression_syntax() {
+    let ab = json!(["to-string", ["literal", {"a":1,"b":2}]]);
+    let ba = json!(["to-string", ["literal", {"b":2,"a":1}]]);
+    let filters = layers(json!([
+        {"type":"line","filter":[">",["/",1,0.0],0]},
+        {"type":"line","filter":[">",["/",1,-0.0],0]},
+        {"type":"line","filter":["==",ab,r#"{"a":1,"b":2}"#]},
+        {"type":"line","filter":["==",ba,r#"{"a":1,"b":2}"#]}
+    ]));
+    let feature = crate::Feature::default();
+    let ctx = EvalCtx::new(&feature);
+    for (i, layer) in filters.iter().enumerate() {
+        assert_eq!(layer.filter().unwrap().try_evaluate(&ctx).unwrap().is_truthy(), i % 2 == 0);
+        assert_eq!((layer.layout_group_index(), layer.layout_zoom_group_index()), (i, i));
+    }
+
+    let symbols = layers(json!([
+        {"type":"symbol","layout":{"icon-image":ab,"icon-size":2}},
+        {"type":"symbol","layout":{"icon-size":2,"icon-image":ab}},
+        {"type":"symbol","layout":{"icon-size":2,"icon-image":ba}}
+    ]));
+    let groups: Vec<_> = symbols.iter().map(|l| (l.layout_group_index(), l.layout_zoom_group_index())).collect();
+    assert_eq!(groups, [(0, 0), (0, 0), (2, 2)]);
+}
+
+#[test]
 fn indexed_groups_preserve_first_match_and_json_equality() {
     let mut definitions = vec![json!({"id": "child", "ref": "later"}), json!({"id": "skipped"})];
     for i in 0..100 {
@@ -487,8 +509,8 @@ fn indexed_groups_preserve_first_match_and_json_equality() {
         for (i, layer) in compiled.iter().enumerate() {
             let first =
                 |keys: &[&str]| typed.iter().position(|d| keys.iter().all(|&k| d.get(k) == typed[i].get(k))).unwrap();
-            assert_eq!(layer.same_layout, first(&["type", "source", "source-layer", "filter", "layout"]));
-            assert_eq!(layer.same_ref, first(&REF_PROPERTIES));
+            assert_eq!(layer.layout_group_index, first(&["type", "source", "source-layer", "filter", "layout"]));
+            assert_eq!(layer.layout_zoom_group_index, first(&REF_PROPERTIES));
         }
     }
 }
@@ -525,7 +547,7 @@ fn layers_of_types_not_covered_are_kept_as_written() {
     ]));
     assert_eq!(ls[0].ty, LayerType::Unsupported("custom".into()));
     assert!(ls[0].paint.get("custom-height").is_none());
-    assert_eq!((ls[1].ty.name(), ls[1].same_layout, ls[2].same_layout), ("fill", 1, 1));
+    assert_eq!((ls[1].ty.name(), ls[1].layout_group_index, ls[2].layout_group_index), ("fill", 1, 1));
     // Every supported layer kind maps to a typed variant.
     for ty in spec().as_object().unwrap().keys().filter_map(|k| k.strip_prefix("paint_")) {
         assert!(!matches!(LayerType::parse(ty), LayerType::Unsupported(_)), "{ty}");
@@ -545,7 +567,7 @@ fn default_layers_compile_like_definitions_that_set_nothing_else() {
         let written = &StyleCompiler::with_spec(&style, spec()).compile()[0];
         let default = Layer::with_defaults("l", LayerType::parse(ty), "s");
         assert_eq!((&default.id, &default.ty, &default.source), (&written.id, &written.ty, &written.source));
-        assert_eq!((default.minzoom, default.maxzoom), (written.minzoom, written.maxzoom));
+        assert_eq!((default.min_zoom, default.max_zoom), (written.min_zoom, written.max_zoom));
         assert!(default.filter.is_none() && !default.needs_geometry);
         assert_eq!(props(&default.layout), props(&written.layout));
         assert_eq!(props(&default.paint), props(&written.paint));

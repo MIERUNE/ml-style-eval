@@ -1,14 +1,18 @@
 //! Numeric coercion shared by expressions, legacy stop keys and CSS colors.
 
-/// Style expressions switch to exponent notation outside [1e-6, 1e21).
-/// Equally short decimal representations use the even last digit.
+use crate::math;
+use alloc::string::String;
+
+/// Format a number using JavaScript's decimal representation. Nonzero finite
+/// magnitudes outside `[1e-6, 1e21)` use exponent notation. Equally short
+/// decimal representations at the same distance use the even last digit.
 pub fn js_number_to_string(number: f64) -> String {
     let mut out = String::new();
     write_js_number(&mut out, number).expect("writing to a String cannot fail");
     out
 }
 
-pub(super) fn write_js_number(out: &mut impl std::fmt::Write, number: f64) -> std::fmt::Result {
+pub(super) fn write_js_number(out: &mut impl core::fmt::Write, number: f64) -> core::fmt::Result {
     if number == 0.0 {
         return out.write_str("0");
     }
@@ -58,9 +62,9 @@ pub(super) fn write_js_number(out: &mut impl std::fmt::Write, number: f64) -> st
 }
 
 /// Parse numeric style input. Empty strings give zero, invalid strings give NaN.
-/// Hexadecimal, octal and binary integers must fit in a u64.
 pub(crate) fn js_string_to_number(input: &str) -> f64 {
-    let text = input.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    // ECMAScript includes the byte order mark and excludes NEXT LINE.
+    let text = input.trim_matches(|ch: char| ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace()));
     match text {
         "" => return 0.0,
         "Infinity" | "+Infinity" => return f64::INFINITY,
@@ -75,7 +79,7 @@ pub(crate) fn js_string_to_number(input: &str) -> f64 {
         _ => None,
     };
     if let Some(radix) = radix {
-        return u64::from_str_radix(&text[2..], radix).map_or(f64::NAN, |integer| integer as f64);
+        return prefixed_integer(&text[2..], radix);
     }
     // Rust's float parser also accepts abbreviations such as "inf".
     if text.bytes().any(|ch| ch.is_ascii_alphabetic() && !matches!(ch, b'e' | b'E')) {
@@ -84,15 +88,41 @@ pub(crate) fn js_string_to_number(input: &str) -> f64 {
     text.parse().unwrap_or(f64::NAN)
 }
 
+/// Convert binary, octal or hexadecimal digits with one rounding to binary64.
+fn prefixed_integer(digits: &str, radix: u32) -> f64 {
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    let width = radix.trailing_zeros();
+    let mut high = 0u64;
+    let mut shift = 0u32;
+    for byte in digits.bytes() {
+        let Some(digit) = char::from(byte).to_digit(radix) else { return f64::NAN };
+        if high < 1 << 56 {
+            high = (high << width) | u64::from(digit);
+        } else {
+            // Keep more than 53 bits. A nonzero tail breaks an exact halfway
+            // tie upward. Continue validating digits even after overflow.
+            high |= u64::from(digit != 0);
+            shift = (shift + width).min(1024);
+        }
+    }
+    if shift == 0 {
+        return high as f64;
+    }
+    let scale = f64::from_bits(u64::from(1023 + shift) << 52);
+    high as f64 * scale
+}
+
 /// Halfway values round toward positive infinity. Adding 0.5 before
 /// taking the floor would round the float just below 0.5 up to 1.
 pub fn js_round(value: f64) -> f64 {
-    let lower = value.floor();
+    let lower = math::floor(value);
     if value - lower >= 0.5 { (lower + 1.0).copysign(value) } else { lower }
 }
 
 pub(crate) fn js_pow(b: f64, e: f64) -> f64 {
-    if e.is_nan() || (b.abs() == 1.0 && e.is_infinite()) { f64::NAN } else { b.powf(e) }
+    if e.is_nan() || (b.abs() == 1.0 && e.is_infinite()) { f64::NAN } else { math::powf(b, e) }
 }
 
 // Math.min/max propagate NaN and order -0 below +0. Rust's min/max
@@ -168,9 +198,28 @@ mod tests {
         ] {
             assert_eq!(js_string_to_number(text), expected);
         }
-        for text in ["abc", "inf", "infinity", "0x", "0b2", "1px"] {
+        for text in ["abc", "inf", "infinity", "0x", "0b2", "1px", "0x+1", "0o+7", "0b+1", "\u{85}1", "1\u{85}"] {
             assert!(js_string_to_number(text).is_nan(), "{text}");
         }
+    }
+
+    #[test]
+    fn long_prefixed_integers_round_once_and_validate_the_tail() {
+        let base = math::powi(2.0, 64);
+        for (text, expected) in [
+            ("0x10000000000000000", base),
+            ("0x10000000000000800", base),
+            ("0x10000000000000801", base.next_up()),
+            ("0x10000000000001800", base.next_up().next_up()),
+            ("0o2000000000000000000000", base),
+        ] {
+            assert_eq!(js_string_to_number(text), expected, "{text}");
+        }
+        let max = format!("0b{}{}", "1".repeat(53), "0".repeat(971));
+        assert_eq!(js_string_to_number(&max), f64::MAX);
+        let huge = format!("0b1{}", "0".repeat(1100));
+        assert_eq!(js_string_to_number(&huge), f64::INFINITY);
+        assert!(js_string_to_number(&format!("{huge}2")).is_nan());
     }
 
     #[test]

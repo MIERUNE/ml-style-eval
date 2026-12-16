@@ -64,11 +64,26 @@ fn main() {
             for (op, filter) in [("in", modern), ("legacy", Json::Array(legacy))] {
                 let expr = compile_filter(&filter, None).unwrap();
                 let count =
-                    features.iter().filter(|f| expr.evaluate(&EvalCtx::default().with_feature(f)).truthy()).count();
+                    features.iter().filter(|f| expr.evaluate(&EvalCtx::default().with_feature(f)).is_truthy()).count();
                 assert_eq!(count, n);
                 measure(&format!("{op}/{ty}/{n}"), &expr, &features, repeats);
             }
         }
+    }
+
+    let strings = ["", "2", "3.5", "-0", "12", "東京🚊", "x", "2"].map(|v| feature(json!(v)));
+    let numbers = [0, 2, 3, -1, 12, 8, 40, 2].map(|v| feature(json!(v)).with_id(Value::Number(v as f64)));
+    for (name, input, features) in [
+        ("length/string", json!(["length", ["get", "v"]]), &strings),
+        ("to-boolean/string", json!(["to-boolean", ["get", "v"]]), &strings),
+        ("to-number/string", json!(["to-number", ["get", "v"], -1]), &strings),
+        ("to-number/number", json!(["to-number", ["get", "v"], -1]), &numbers),
+        ("match/string", json!(["match", ["string", ["get", "v"]], "2", 10, "3", 20, 0]), &strings),
+        ("match/to-string", json!(["match", ["to-string", ["get", "v"]], "2", 10, "3", 20, 0]), &numbers),
+        ("id/number", json!(["==", ["id"], 2]), &numbers),
+    ] {
+        let expr = compile_expression(&input, &Json::Null, None).unwrap();
+        measure(name, &expr, features, 4096);
     }
 
     let labels = [

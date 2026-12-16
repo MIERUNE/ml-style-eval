@@ -5,8 +5,9 @@ use super::{
     programs::{Declaration, Syntax},
 };
 use crate::{Expr, Expression, Node, ParseError, hash::HashMap};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use serde_json::Value as J;
-use std::sync::Arc;
 
 /// Compile successive JSON revisions with the built-in reference. Each returned
 /// document owns its programs and remains usable after the next update.
@@ -21,7 +22,7 @@ impl IncrementalCompiler {
     /// Compile and validate the current revision, including all diagnostics for
     /// invalid declarations. Invalid programs are never cached.
     pub fn update(&mut self, style: J) -> (Document, Vec<Diagnostic>) {
-        let previous = std::mem::take(self);
+        let previous = core::mem::take(self);
         let mut next = Self { state: style["state"].clone(), ..Default::default() };
         let (compiled, diagnostics) =
             super::validation::check_with_cache(&style, false, Some(Reuse { previous: &previous, next: &mut next }));
@@ -66,7 +67,7 @@ impl Reuse<'_> {
             Declaration::Builtin(id) => vec![1, id],
             Declaration::Custom(_) => return build().map(Arc::new),
         };
-        serde_json::to_writer(&mut key, input).expect("JSON value");
+        crate::value::append_json(&mut key, input);
         let program = match self.previous.programs.get(&key) {
             Some(expr)
                 if (self.previous.state.is_null() && self.next.state.is_null())

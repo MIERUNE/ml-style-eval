@@ -388,6 +388,65 @@
       "errors": [
         "sources.map.clusterRadius: -1 is less than the minimum value 0"
       ]
+    },
+    {
+      "fields": {
+        "state": {
+          "a": 5
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "state": {
+          "a": null
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": [
+              "local"
+            ],
+            "promoteId": 42
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": [
+              "local"
+            ],
+            "promoteId": null
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": [
+              "local"
+            ],
+            "minzoom": 10,
+            "maxzoom": 2
+          }
+        }
+      },
+      "errors": []
     }
   ]
 }

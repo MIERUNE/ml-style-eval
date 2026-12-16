@@ -1,9 +1,14 @@
-use super::programs::SharedDefaults;
+use super::{Layout, Paint, compatibility, programs::SharedDefaults};
 use crate::PropValue;
-use std::{marker::PhantomData, ops::Index};
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::vec::Vec;
+use core::{marker::PhantomData, ops::Index};
 
 /// The form of a property's declaration before it was compiled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Declared {
     /// An explicit null in the source JSON. Evaluation uses the property's default.
     Null,
@@ -30,7 +35,7 @@ pub enum Declared {
 /// fn storage<K: ml_style_eval::style::Key>() { let _ = K::slots(0); }
 /// ```
 #[expect(private_bounds, reason = "Only generated keys may access property storage")]
-pub trait Key: Storage + Copy + Eq + std::fmt::Debug + 'static {
+pub trait Key: Storage + Copy + Eq + core::fmt::Debug + 'static {
     /// The exact spelling of this key in a style document.
     fn name(self) -> &'static str;
     /// Resolve the source JSON spelling to a generated key.
@@ -206,6 +211,33 @@ impl<K: Key> PropertyMap<K> {
     }
 }
 
+impl PropertyMap<Paint> {
+    /// Return the paint key to use when the requested declaration is absent.
+    /// An omitted fill outline follows the fill, including its pattern. An
+    /// explicit null counts as a declaration. This does not change [Self::get].
+    pub fn fallback_key(&self, key: Paint) -> Option<Paint> {
+        let (_, declaration) = self.by_key(key)?;
+        compatibility::paint_fallback(key, declaration).filter(|&fallback| self.has_slot(fallback))
+    }
+}
+
+impl PropertyMap<Layout> {
+    /// Resolve `icon-overlap` or `text-overlap` with the legacy boolean fallback.
+    /// A missing or null mode uses the corresponding `*-allow-overlap`.
+    /// Returns `None` for unrelated keys and non-symbol layers.
+    pub fn overlap_mode(&self, key: Layout, ctx: &crate::EvalCtx) -> Option<&'static str> {
+        let (value, declaration) = self.by_key(key)?;
+        let rule = compatibility::overlap_rule(key, declaration)?;
+        if !rule.use_legacy
+            && let Some(mode) = value.evaluate(ctx).as_str()
+            && let Some(&mode) = compatibility::OVERLAP_MODES.iter().find(|&&m| m == mode)
+        {
+            return Some(mode);
+        }
+        Some(rule.values[self.get(rule.allow)?.evaluate(ctx).is_truthy() as usize])
+    }
+}
+
 impl<'n, K: Key, N: PropertyName<'n, K>> Index<N> for PropertyMap<K> {
     type Output = PropValue;
 
@@ -221,4 +253,44 @@ impl<'n, K: Key, N: PropertyName<'n, K>> Index<N> for PropertyMap<K> {
 #[inline(never)]
 fn missing(name: &str) -> ! {
     panic!("no property {name:?} in the layer type")
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Reader, Result, Wire, Writer};
+    variants!(Declared {
+        0 => Null,
+        1 => Value,
+        2 => Expression,
+    });
+
+    impl<K: Key> PropertyMap<K> {
+        pub(crate) fn valid(&self, ty: Option<usize>) -> bool {
+            let len = ty.map_or(0, |t| K::slots(t).len());
+            self.ty == ty
+                && self.defaults.len() == len
+                && (self.index.is_empty() || self.index.len() == len)
+                && self.index.iter().all(|&x| x == DEFAULT || (x as usize) < self.written.len())
+        }
+    }
+    impl<K: Key> Wire for PropertyMap<K> {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.ty)?;
+            w.put(&self.index)?;
+            w.put(&self.written)?;
+            w.put(&self.defaults)?;
+            w.put(&self.extra)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self {
+                ty: r.get()?,
+                index: r.get()?,
+                written: r.get()?,
+                defaults: r.get()?,
+                extra: r.get()?,
+                key: PhantomData,
+            })
+        }
+    }
 }

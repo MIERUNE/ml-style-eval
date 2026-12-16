@@ -3,6 +3,7 @@ use super::{
     programs::{Syntax, builtin_spec},
 };
 use crate::{Node, Spec, Value, hash::HashMap};
+use alloc::vec::Vec;
 use serde_json::Value as J;
 
 /// Simplify constant numeric and boolean paint expressions and scalar-output paint matches.
@@ -122,7 +123,7 @@ pub fn optimize_with_options(style: &mut J, options: &OptimizationOptions) -> Op
             None
         };
         for (name, input) in paint {
-            if !input.is_array() {
+            if !input.is_array() || crate::check_expression_depth(input).is_err() {
                 continue;
             }
             let Some(spec) = builtin_spec::<Paint>(index, name) else { continue };
@@ -161,6 +162,7 @@ pub fn optimize_with_options(style: &mut J, options: &OptimizationOptions) -> Op
             }
         }
     }
+    drop(decisions);
     report.changed = edits.len();
     let layers = style["layers"].as_array_mut().unwrap();
     for (i, name, value) in edits {
@@ -183,7 +185,6 @@ fn specialize(input: &J, spec: &Spec<'_>, constraints: &crate::FilterConstraints
     if !crate::is_expression(input) || input[0] == "literal" {
         return None;
     }
-    crate::check_expression_depth(input).ok()?;
     if !contains_match(input) {
         return None;
     }
@@ -245,7 +246,8 @@ fn prune_match(args: &[J], constraints: &crate::FilterConstraints) -> Option<J> 
         return None;
     }
     let (arms, tail) = rest.as_chunks::<2>();
-    if !tail.is_empty() || arms.iter().any(|[_, out]| std::mem::discriminant(out) != std::mem::discriminant(fallback)) {
+    if !tail.is_empty() || arms.iter().any(|[_, out]| core::mem::discriminant(out) != core::mem::discriminant(fallback))
+    {
         return None;
     }
     let mut kept = vec![op.clone(), input.clone()];
@@ -334,7 +336,7 @@ fn compact_paint_match(input: &J, reorder: bool) -> Option<J> {
     }
     let mut optimized = prefix[..2].to_vec();
     if reorder {
-        let mut groups = indexmap::IndexMap::<Syntax, Vec<&J>>::new();
+        let mut groups = crate::hash::IndexMap::<Syntax, Vec<&J>>::default();
         for [label, value] in arms {
             groups.entry(Syntax(value)).or_default().push(label);
         }
@@ -348,7 +350,7 @@ fn compact_paint_match(input: &J, reorder: bool) -> Option<J> {
                 J::Array(
                     labels
                         .into_iter()
-                        .flat_map(|l| l.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(l)))
+                        .flat_map(|l| l.as_array().map(Vec::as_slice).unwrap_or(core::slice::from_ref(l)))
                         .cloned()
                         .collect(),
                 )

@@ -5,11 +5,12 @@ import {wasmEnv} from '../scripts/wasm-build.ts';
 
 const mode = process.argv[2] === '--simd' ? '+simd128' : '-simd128';
 const [flag, ...paths] = process.argv.slice(mode === '+simd128' ? 3 : 2);
-const bench = flag === '--styles' ? 'styles' : flag === '--color' ? 'color' : flag === '--zoom' ? 'zoom' : 'evaluate';
+const bench = ['--plans', '--styles', '--color', '--zoom'].includes(flag) ? flag.slice(2) : 'evaluate';
 const compare = flag === '--compare';
-const mvt = bench === 'styles' && paths[0] === '--mvt' ? paths.splice(0, 4) : undefined;
-if ((bench === 'styles') !== (paths.length > 0) || (flag !== undefined && bench === 'evaluate' && !compare)) {
-    throw new Error('Usage: node benches/wasm.ts [--simd] [--compare | --color | --zoom | --styles [--mvt ZOOM SOURCE TILE] FILE...]');
+const usesStyles = bench === 'styles' || bench === 'plans';
+const mvt = usesStyles && paths[0] === '--mvt' ? paths.splice(0, 4) : undefined;
+if (usesStyles !== (paths.length > 0) || (flag !== undefined && bench === 'evaluate' && !compare)) {
+    throw new Error('Usage: node benches/wasm.ts [--simd] [--compare | --color | --zoom | (--styles | --plans) [--mvt ZOOM SOURCE TILE] FILE...]');
 }
 const zoom = mvt ? Number(mvt[1]) : 0;
 const source = Buffer.from(mvt?.[2] ?? '');

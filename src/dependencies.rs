@@ -104,25 +104,43 @@ impl Dependencies {
         }
     }
 
-    pub(crate) fn collect(root: &Expr) -> Self {
-        fn visit(e: &Expr) -> Dependencies {
-            let mut inputs = Dependencies::direct(e);
-            // each_child visits bindings at the let, skipping references through var.
-            e.each_child(|child| inputs = inputs | visit(child));
-            inputs
-        }
-        visit(root)
-    }
-
     pub(crate) fn without_global_state(self) -> Self {
         Self(self.0 & !Self::GLOBAL_STATE.0)
     }
 }
 
-impl std::ops::BitOr for Dependencies {
+impl core::ops::BitOr for Dependencies {
     type Output = Self;
 
     fn bitor(self, rhs: Self) -> Self {
         Self(self.0 | rhs.0)
     }
 }
+
+// Both endpoint caches require the curve input to be the only zoom read.
+// Count it during dependency analysis, which visits let bindings once and
+// does not follow references back through var.
+#[derive(Default)]
+pub(super) struct InputAnalysis {
+    pub(super) dependencies: Dependencies,
+    pub(super) single_zoom_read: bool,
+}
+
+impl InputAnalysis {
+    pub(super) fn collect(root: &Expr) -> Self {
+        fn visit(e: &Expr, analysis: &mut InputAnalysis) {
+            let direct = Dependencies::direct(e);
+            if direct.contains(Dependencies::ZOOM) {
+                analysis.single_zoom_read = !analysis.dependencies.contains(Dependencies::ZOOM);
+            }
+            analysis.dependencies = analysis.dependencies | direct;
+            e.each_child(|child| visit(child, analysis));
+        }
+        let mut analysis = Self::default();
+        visit(root, &mut analysis);
+        analysis
+    }
+}
+
+#[cfg(feature = "archive")]
+wrapper!(Dependencies);

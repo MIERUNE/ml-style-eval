@@ -3,13 +3,17 @@
 
 use crate::color::{Color, ColorSpace};
 use crate::convert::{FunctionType, Stop, by_zoom, stops};
-use crate::expression::{self, Interpolation};
+use crate::expr::{self, Interpolation};
 use crate::hash::HashMap;
 use crate::spec::EnumValues;
 use crate::value::{Formatted, ResolvedImage, js_number_to_string};
 use crate::{EvalCtx, Spec, Value};
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use serde_json::Value as J;
-use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LegacyFunction {
@@ -41,7 +45,7 @@ struct Table {
 enum Categories {
     // Share zero's key across both signs. RandomState also mixes the bits
     // where integer-valued floats tend to differ.
-    Numbers(std::collections::HashMap<u64, usize>),
+    Numbers(crate::hash::Map<u64, usize>),
     Text { key_type: &'static str, indices: HashMap<String, usize> },
 }
 
@@ -261,7 +265,7 @@ impl LegacyFunction {
 
     pub(crate) fn camera_outputs(&self) -> impl Iterator<Item = &Value> {
         let Domain::Camera(table) = &self.domain else { unreachable!("only camera functions expand tokens") };
-        table.samples.rows.iter().map(|(_, value)| value).chain(std::iter::once(&self.fallback))
+        table.samples.rows.iter().map(|(_, value)| value).chain(core::iter::once(&self.fallback))
     }
 
     /// Return GL JS zoom stops and interpolation metadata for rendering.
@@ -284,14 +288,14 @@ impl LegacyFunction {
         match &self.domain {
             Domain::Camera(table) => table.evaluate(&Value::Number(zoom), self.base, self),
             Domain::Source(table) => {
-                input().map_or_else(|| self.fallback.clone(), |v| table.evaluate(v, self.base, self))
+                input().map_or_else(|| self.fallback.clone(), |v| table.evaluate(&v.to_value(), self.base, self))
             }
             Domain::Composite(tables) => {
                 let value = input();
                 tables.sample(
                     zoom,
                     Some(self.base),
-                    |table| value.map_or_else(|| self.fallback.clone(), |v| table.evaluate(v, 1.0, self)),
+                    |table| value.map_or_else(|| self.fallback.clone(), |v| table.evaluate(&v.to_value(), 1.0, self)),
                     self,
                 )
             }
@@ -301,12 +305,12 @@ impl LegacyFunction {
     fn identity(&self, value: &Value) -> Option<Value> {
         match self.output_type.as_str() {
             "color" => Color::parse(value.as_str()?).map(Value::Color),
-            "formatted" => Some(Value::Formatted(Arc::new(Formatted::from_string(value.to_js_string())))),
+            "formatted" => Some(Value::Formatted(Arc::new(Formatted::from(value.to_js_string())))),
             "resolvedImage" => {
                 let name = value.to_js_string();
                 (!name.is_empty()).then(|| Value::ResolvedImage(Arc::new(ResolvedImage { name, available: false })))
             }
-            ty @ ("padding" | "numberArray" | "colorArray") => expression::convert_property_array(ty, value),
+            ty @ ("padding" | "numberArray" | "colorArray") => expr::convert_property_array(ty, value),
             "enum" => {
                 let name = value.as_str()?;
                 self.enum_values.contains(name).then(|| value.clone())
@@ -318,11 +322,11 @@ impl LegacyFunction {
 
 /// Types without an interpolation rule retain the value of the lower stop.
 fn interpolate(spec_type: &str, a: &Value, b: &Value, t: f64, space: ColorSpace) -> Value {
-    let lerp = |x, y| expression::lerp_number(x, y, t);
+    let lerp = |x, y| expr::lerp_number(x, y, t);
     match (spec_type, a, b) {
         ("number", Value::Number(x), Value::Number(y)) => Value::Number(lerp(*x, *y)),
         ("color", Value::Color(x), Value::Color(y)) => Value::Color(Color::interpolate(x, y, t, space)),
-        ("padding", Value::Padding(x), Value::Padding(y)) => Value::Padding(expression::lerp_padding(x, y, t)),
+        ("padding", Value::Padding(x), Value::Padding(y)) => Value::Padding(expr::lerp_padding(x, y, t)),
         ("numberArray", Value::NumberArray(x), Value::NumberArray(y)) if x.len() == y.len() => {
             Value::NumberArray(x.iter().zip(y.iter()).map(|(p, q)| lerp(*p, *q)).collect())
         }
@@ -342,3 +346,50 @@ fn interpolate(spec_type: &str, a: &Value, b: &Value, t: f64, space: ColorSpace)
 #[cfg(test)]
 #[path = "function_tests.rs"]
 mod tests;
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Reader, Result, Wire, Writer};
+    record!(LegacyFunction { domain, property, kind, base, fallback, output_type, enum_values, space });
+
+    variants!(Domain {
+        0 => Camera(a),
+        1 => Source(a),
+        2 => Composite(a),
+    });
+
+    impl Wire for Table {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.samples)?;
+            w.put(&self.categories)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let table = Self { samples: r.get()?, categories: r.get()? };
+            let invalid = |&i: &usize| i >= table.samples.rows.len();
+            let bad = match &table.categories {
+                Some(Categories::Numbers(map)) => map.values().any(invalid),
+                Some(Categories::Text { indices, .. }) => indices.values().any(invalid),
+                None => false,
+            };
+            if bad {
+                return Err(crate::archive::Corrupt);
+            }
+            Ok(table)
+        }
+    }
+
+    variants!(Categories {
+        0 => Numbers(a),
+        1 => Text{key_type, indices},
+    });
+
+    impl<T: Wire> Wire for Samples<T> {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.rows)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self::new(r.get()?))
+        }
+    }
+}

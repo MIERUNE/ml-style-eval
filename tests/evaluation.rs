@@ -4,6 +4,23 @@ use serde_json::json;
 const WORLD: CanonicalTileId = CanonicalTileId { z: 0, x: 0, y: 0 };
 
 #[test]
+fn to_number_uses_the_same_string_rules_for_constants_and_attributes() {
+    let spec = json!({"type":"number"});
+    let dynamic = compile_expression(&json!(["to-number", ["get", "n"], -1]), &spec, None).unwrap();
+    for (text, expected) in
+        [("0x+1", -1.), ("0b+1", -1.), ("0o+7", -1.), ("\u{85}1", -1.), ("0x10000000000000000", 2f64.powi(64))]
+    {
+        let folded = compile_expression(&json!(["to-number", text, -1]), &spec, None).unwrap();
+        let Value::Object(props) = Value::from_json(&json!({"n": text})) else { unreachable!() };
+        let feature = Feature::new(ml_style_eval::Properties::Object(props));
+        let ctx = EvalCtx::new(&feature);
+        for expr in [&folded, &dynamic] {
+            assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(expected), "{text:?}");
+        }
+    }
+}
+
+#[test]
 fn ordinary_and_prepared_properties_use_the_same_runtime_inputs() {
     use ml_style_eval::style::{Document, Paint};
     let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{
@@ -126,7 +143,7 @@ fn within_tracks_the_canonical_zoom_and_tile_across_calls() {
             input.canonical = Some(tile);
             input
         })
-        .truthy()
+        .is_truthy()
     };
     let tile = CanonicalTileId { z: 1, x: 1, y: 1 };
     assert!(contains(WORLD, [4096., 4096.]));
@@ -157,7 +174,7 @@ fn within_wraps_short_lines_and_rejects_lines_crossing_a_hole() {
             input.canonical = Some(WORLD);
             input
         })
-        .truthy()
+        .is_truthy()
     };
     assert!(contains(40., 80.));
     assert!(!contains(-40., 40.));
@@ -182,7 +199,7 @@ fn spatial_expressions_accept_different_layer_extents_on_the_same_tile() {
     let tile = CanonicalTileId { z: 1, x: 1, y: 1 };
     let evaluate = |feature: &Feature| {
         let ctx = EvalCtx::new(feature).with_canonical(tile);
-        let inside = within.try_evaluate(&ctx).unwrap().truthy();
+        let inside = within.try_evaluate(&ctx).unwrap().is_truthy();
         let meters = distance.try_evaluate(&ctx).unwrap().as_f64().unwrap();
         assert!(meters.is_finite() && meters > 0.);
         (inside, meters.to_bits())
@@ -404,4 +421,46 @@ fn mvt_geometry_codes_distinguish_unknown_and_missing() {
         assert_eq!(expr.evaluate(&EvalCtx::new(&feature)).as_str(), Some(name));
     }
     assert_eq!(GeometryType::from_mvt(4), None);
+}
+
+#[test]
+fn numeric_defaults_respect_inclusive_property_bounds() {
+    for compile in [compile_expression, ml_style_eval::compile_property_expression] {
+        let mut spec = json!({"type":"number","minimum":0,"maximum":1,"property-type":"data-driven"});
+        let input = json!(["get", "x"]);
+        for n in [-0.1, 1.1] {
+            spec["default"] = json!(n);
+            assert_eq!(compile(&input, &spec, None).unwrap_err()[0].path, "default");
+        }
+        for n in [0., 0.5, 1.] {
+            spec["default"] = json!(n);
+            let expr = compile(&input, &spec, None).unwrap();
+            assert_eq!(expr.evaluate(&EvalCtx::default()).as_f64(), Some(n));
+        }
+        let spec = json!({"type":"array","value":"number","minimum":0,"default":[0,-1]});
+        assert_eq!(compile(&input, &spec, None).unwrap_err()[0].path, "default[1]");
+    }
+}
+
+#[test]
+fn caller_defaults_must_match_the_declared_type() {
+    let input = json!(["get", "missing"]);
+    for compile in [compile_expression, ml_style_eval::compile_property_expression] {
+        for mut spec in [
+            json!({"type":"number","default":"bad"}),
+            json!({"type":"number","default":[1,2]}),
+            json!({"type":"array","value":"number","length":2,"default":[1,"bad"]}),
+            json!({"type":"enum","values":["road","rail"],"default":"water"}),
+            json!({"type":"color","default":"not-a-color"}),
+            json!({"type":"color","default":["+",1,2]}),
+            json!({"type":"color","default":{}}),
+        ] {
+            spec["property-type"] = json!("data-driven");
+            let errors = compile(&input, &spec, None).expect_err("invalid default");
+            assert_eq!(errors[0].path, "default", "{spec}");
+        }
+        let spec = json!({"type":"number","default":3,"property-type":"data-driven"});
+        let expr = compile(&input, &spec, None).unwrap();
+        assert_eq!(expr.evaluate(&EvalCtx::default()).as_f64(), Some(3.));
+    }
 }

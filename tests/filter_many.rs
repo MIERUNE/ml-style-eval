@@ -24,7 +24,7 @@ fn features(values: Vec<Value>, n: usize) -> Vec<Feature> {
         .into_iter()
         .enumerate()
         .map(|(i, (start, end))| {
-            let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
+            let mut input = Feature::new(Properties::tags(table.clone(), start..end));
             input.geometry_type = Some(if i % 3 == 0 { GeometryType::Point } else { GeometryType::LineString });
             input.id = Some(Value::Number(i as f64));
             input
@@ -48,6 +48,19 @@ fn check(plan: &FilterPlan, expressions: &[Arc<Expression>], batch: &[Feature], 
 }
 
 #[test]
+fn truthy_filters_share_a_dictionary_with_other_string_tests() {
+    let filters = filters([
+        json!(["==", ["get", "kind"], "road"]),
+        json!(["to-boolean", ["get", "kind"]]),
+        json!(["!", ["to-boolean", ["get", "kind"]]]),
+    ]);
+    let plan = FilterPlan::compile(&filters, 0.);
+    let values = vec![Value::from("road"), Value::from(""), Value::from("other"), Value::Number(0.), Value::Null];
+    let batch = features(values, 200);
+    assert!(check(&plan, &filters, &batch, 0.) > 0);
+}
+
+#[test]
 fn rows_are_local_to_the_call_and_dictionary() {
     let filters = filters([
         json!(["==", ["get", "kind"], "a"]),
@@ -55,9 +68,9 @@ fn rows_are_local_to_the_call_and_dictionary() {
         json!(["step", ["zoom"], ["has", "kind"], 10, ["==", ["get", "kind"], "b"]]),
     ]);
     let plan = FilterPlan::compile(&filters, 9.);
-    let mut batch = features(vec![Value::str("a"), Value::str("b")], 100);
+    let mut batch = features(vec![Value::from("a"), Value::from("b")], 100);
     batch.push(Feature::default());
-    batch.extend(features(vec![Value::str("b"), Value::str("a")], 100));
+    batch.extend(features(vec![Value::from("b"), Value::from("a")], 100));
     for zoom in [9., 12., 9.] {
         assert_eq!(check(&plan, &filters, &batch, zoom), 192);
     }
@@ -93,7 +106,7 @@ fn batch_size_does_not_limit_the_number_of_results() {
 fn missing_and_null_are_distinct_for_has() {
     let filters = filters([json!(["has", "kind"])]);
     let table = Arc::new(TagTable::new(vec!["kind".into()], vec![Value::Null], vec![0, 0]));
-    let batch: Vec<_> = (0..80).map(|i| Feature::new(Properties::Tags(table.clone(), 0, 2 * (i % 2)))).collect();
+    let batch: Vec<_> = (0..80).map(|i| Feature::new(Properties::tags(table.clone(), 0..2 * (i % 2)))).collect();
     let plan = FilterPlan::compile(&filters, 0.);
     assert_eq!(check(&plan, &filters, &batch, 0.), 78);
     assert_eq!(plan.evaluate_many(&EvalCtx::default(), &[], &mut []), 0);
@@ -121,7 +134,7 @@ fn packed_tag_keys_preserve_missing_and_last_valid_at_the_word_boundary() {
         let batch: Vec<_> = (0..80)
             .map(|i| {
                 let (start, end) = [(0, 0), (0, 2), (0, 8), (8, 10), (0, 4), (10, 14), (14, 16)][i % 7];
-                Feature::new(Properties::Tags(table.clone(), start, end))
+                Feature::new(Properties::tags(table.clone(), start..end))
             })
             .collect();
         assert_eq!(
@@ -230,4 +243,73 @@ fn image_lookups_before_a_rejection_are_observable_by_later_filters() {
     plan.evaluate(&ctx, &mut row);
     assert_eq!(row, [false, false]);
     assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn chunked_scan_rebinds_dictionaries_and_never_copies_across_calls() {
+    let filters = filters([
+        json!(["==", ["get", "kind"], "a"]),
+        json!(["step", ["zoom"], false, 10, ["==", ["get", "kind"], "b"]]),
+    ]);
+    let plan = FilterPlan::compile(&filters, 10.);
+    let a = features(vec![Value::from("a"), Value::from("b")], 96);
+    let b = features(vec![Value::from("b"), Value::from("a")], 96);
+    let mut scan = plan.scan();
+    for (batch, zoom) in [(&a, 10.), (&b, 10.), (&b, 9.), (&a, 11.)] {
+        let mut ctx = EvalCtx::at_zoom(zoom);
+        for chunk in batch.chunks(40) {
+            let mut rows = vec![false; chunk.len() * plan.filter_count()];
+            let copied = scan.evaluate_many(&ctx, chunk, &mut rows);
+            assert!(copied <= chunk.len() - 2);
+            for (feature, row) in chunk.iter().zip(rows.chunks_exact(plan.filter_count())) {
+                ctx.set_feature(feature);
+                for (expr, &actual) in filters.iter().zip(row) {
+                    assert_eq!(actual, expr.evaluate(&ctx).is_truthy());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_dispatch_rebinds_for_reordered_keys_values_and_zoom_changes() {
+    let filters = filters(["a", "b", "c", "d"].map(|kind| {
+        json!(["all", ["==", ["get", "kind"], kind], ["has", "active"], ["step", ["zoom"], false, 10, true]])
+    }));
+    let plan = FilterPlan::compile(&filters, 11.);
+    assert_eq!(plan.dispatch_key(), Some("kind"));
+    let mut scan = plan.scan();
+    for reversed in [false, true, false] {
+        let mut keys = vec!["kind".into(), "active".into()];
+        let mut values = vec![Value::from("b"), Value::from("a"), Value::from("unmatched")];
+        if reversed {
+            keys.reverse();
+            values.reverse();
+        }
+        let k = u32::from(reversed);
+        let table = Arc::new(TagTable::new(keys, values, vec![k, 0, 1 - k, 1, k, 1, 1 - k, 1, k, 2, 1 - k, 1]));
+        let weak = Arc::downgrade(&table);
+        let batch: Vec<_> = (0..80)
+            .map(|i| {
+                let start = (i % 3) * 4;
+                Feature::new(Properties::tags(table.clone(), start..start + 4))
+            })
+            .collect();
+        drop(table);
+        for zoom in [11., 9., 10.] {
+            for chunk in batch.chunks(40) {
+                let mut rows = vec![true; chunk.len() * filters.len()];
+                let mut ctx = EvalCtx::at_zoom(zoom);
+                assert_eq!(scan.evaluate_many(&ctx, chunk, &mut rows), chunk.len() - 3);
+                for (row, feature) in rows.chunks_exact(filters.len()).zip(chunk) {
+                    ctx.set_feature(feature);
+                    for (hit, filter) in row.iter().zip(&filters) {
+                        assert_eq!(*hit, filter.evaluate(&ctx).is_truthy());
+                    }
+                }
+            }
+        }
+        drop(batch);
+        assert!(weak.upgrade().is_none());
+    }
 }

@@ -1,7 +1,7 @@
 use ml_style_eval::GeometryType;
 use ml_style_eval::{
-    EvalCtx, Feature, LineProgram, Properties, Value,
-    plan::FilterPlan,
+    EvalCtx, Feature, Properties, Value,
+    plan::{FilterPlan, LineProgram},
     style::{Document, Paint::*},
 };
 use serde_json::json;
@@ -41,8 +41,8 @@ fn prepared_properties_and_filters_agree_with_fixed_zoom_batches() {
         for (feature, row) in features.iter().zip(rows.chunks_exact(filters.len())) {
             ctx.set_feature(feature);
             for ((filter, predicate), &actual) in filters.iter().zip(&predicates).zip(row) {
-                let expected = filter.evaluate(&ctx).truthy();
-                assert_eq!(predicate.evaluate(&ctx).truthy(), expected);
+                let expected = filter.evaluate(&ctx).is_truthy();
+                assert_eq!(predicate.evaluate(&ctx).is_truthy(), expected);
                 assert_eq!(actual, expected);
             }
             let individual = |key| layer.paint(key).evaluate(&EvalCtx::at_zoom(zoom).with_feature(feature));

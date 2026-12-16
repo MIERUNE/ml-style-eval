@@ -1,14 +1,19 @@
 //! Operator signatures and implementations used by the expression tree.
 
-use super::expression::*;
+use super::expr::*;
 use super::types::Type;
 use super::value::*;
 use crate::Dependencies;
+use crate::math;
 use crate::value::number::{js_max, js_min, js_pow};
-use std::sync::Arc;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 /// The style expression rounds ties away from zero and preserves signed zero.
-pub(crate) fn style_round(value: f64) -> f64 {
+fn style_round(value: f64) -> f64 {
     js_round(value.abs()).copysign(value)
 }
 
@@ -34,8 +39,8 @@ impl Sig {
     }
 }
 
-impl std::fmt::Display for Sig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Sig {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Sig::Fixed(p) => write!(f, "({})", p.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")),
             Sig::Varargs(t) => write!(f, "({t}...)"),
@@ -85,7 +90,7 @@ pub(crate) enum Evaluator {
 impl Evaluator {
     pub(crate) fn prepare(name: &str, args: &[Expr], f: CompoundFn, key: impl FnOnce() -> String) -> Self {
         let indexed = match (name, args) {
-            ("get" | "has" | "filter-has", [arg]) if let Node::Literal(Value::String(key)) = &arg.node => {
+            ("get" | "has" | "filter-has", [Expr { node: Node::Literal(Value::String(key)), .. }]) => {
                 return if name == "get" { Self::GetProperty(key.clone()) } else { Self::HasProperty(key.clone()) };
             }
             ("filter-in-small" | "filter-in-large", [_, list]) => LiteralIndex::build(list).map(Self::PropertyIn),
@@ -97,7 +102,7 @@ impl Evaluator {
     }
 
     #[inline]
-    pub(crate) fn evaluate(&self, ctx: &EvalCtx, args: &[Expr]) -> EvalResult {
+    pub(crate) fn evaluate(&self, ctx: &TreeContext, args: &[Expr]) -> EvalResult {
         let hit = match self {
             Self::Call(f, key) => return f(ctx, args, key),
             Self::GetProperty(key) => return Ok(feature_property(ctx, key)),
@@ -105,7 +110,11 @@ impl Evaluator {
             Self::PropertyIn(index) => ctx
                 .feature
                 .and_then(|f| f.properties.get(&filter_key(&args[0])))
-                .and_then(|value| index.position(value))
+                .and_then(|value| match value {
+                    PropertyRef::String(s) => index.string_position(&s),
+                    PropertyRef::Number(n) => index.position(&Value::Number(n)),
+                    _ => None,
+                })
                 .is_some(),
             Self::IdIn(index) => ctx.feature.and_then(|f| f.id.as_ref()).and_then(|id| index.position(id)).is_some(),
             Self::TypeIn(index) => {
@@ -116,7 +125,7 @@ impl Evaluator {
     }
 }
 
-pub(crate) fn concat(ctx: &EvalCtx, args: &[Expr], key: &str) -> Result<String, RuntimeError> {
+pub(crate) fn concat(ctx: &TreeContext, args: &[Expr], key: &str) -> Result<String, RuntimeError> {
     let mut out = String::new();
     for arg in args {
         // Stream a nested to-string into the same buffer. Its own byte limit
@@ -125,15 +134,19 @@ pub(crate) fn concat(ctx: &EvalCtx, args: &[Expr], key: &str) -> Result<String, 
             Node::Coercion { args, key } if arg.ty == Type::String && args.len() == 1 => (&args[0], Some(key)),
             _ => (arg, None),
         };
+        let evaluated;
         let value = match &arg.node {
-            Node::Literal(v) => v,
+            Node::Literal(v) => PropertyRef::from(v),
             Node::Compound { evaluator: Evaluator::GetProperty(k), .. } => {
-                ctx.feature.and_then(|f| f.properties.get(k)).unwrap_or(&Value::Null)
+                ctx.feature.and_then(|f| f.properties.get(k)).unwrap_or(PropertyRef::Null)
             }
-            _ => &arg.evaluate(ctx)?,
+            _ => {
+                evaluated = arg.eval(ctx)?;
+                PropertyRef::from(&evaluated)
+            }
         };
         if let Some(path) = conversion
-            && !matches!(value, Value::String(_))
+            && !matches!(value, PropertyRef::String(_))
         {
             let limit = out.len() + MAX_BUILT_STRING;
             value.try_append_text(&mut out, limit).ok_or_else(|| built_too_long("to-string", path))?;
@@ -156,29 +169,23 @@ fn filter_literal(operand: &Expr) -> &Value {
 }
 
 /// Avoid allocating a temporary key for a literal string argument.
-fn filter_key(e: &Expr) -> std::borrow::Cow<'_, str> {
+fn filter_key(e: &Expr) -> alloc::borrow::Cow<'_, str> {
     match &e.node {
-        Node::Literal(Value::String(k)) => std::borrow::Cow::Borrowed(k),
-        _ => std::borrow::Cow::Owned(filter_literal(e).to_js_string()),
+        Node::Literal(Value::String(k)) => alloc::borrow::Cow::Borrowed(k),
+        _ => alloc::borrow::Cow::Owned(filter_literal(e).to_js_string()),
     }
-}
-
-macro_rules! math1 {
-    ($f:expr) => {
-        |ctx: &EvalCtx, a: &[Expr], _: &str| -> EvalResult { Ok(Value::Number($f(a[0].eval_number(ctx)?))) }
-    };
 }
 
 fn object_property(obj: &Object, key: &str) -> Value {
     obj.get(key).cloned().unwrap_or(Value::Null)
 }
 
-fn rgba(ctx: &EvalCtx, a: &[Expr], key: &str) -> EvalResult {
-    let r = a[0].evaluate(ctx)?;
-    let g = a[1].evaluate(ctx)?;
-    let b = a[2].evaluate(ctx)?;
+fn rgba(ctx: &TreeContext, a: &[Expr], key: &str) -> EvalResult {
+    let r = a[0].eval(ctx)?;
+    let g = a[1].eval(ctx)?;
+    let b = a[2].eval(ctx)?;
     let alpha = match a.get(3) {
-        Some(e) => e.evaluate(ctx)?,
+        Some(e) => e.eval(ctx)?,
         None => Value::Number(1.0),
     };
     let values = [r, g, b, alpha];
@@ -193,27 +200,27 @@ fn compare_filter_values(a: &Value, b: &Value, op: CmpOp) -> bool {
     }
 }
 
-fn legacy_filter_property(ctx: &EvalCtx, k: &Expr) -> Value {
+fn legacy_filter_property(ctx: &TreeContext, k: &Expr) -> Value {
     feature_property(ctx, &filter_key(k))
 }
 
-fn feature_property(ctx: &EvalCtx, key: &str) -> Value {
-    ctx.feature.and_then(|f| f.properties.get(key)).cloned().unwrap_or(Value::Null)
+fn feature_property(ctx: &TreeContext, key: &str) -> Value {
+    ctx.feature.and_then(|f| f.properties.get(key)).map(crate::PropertyRef::to_value).unwrap_or(Value::Null)
 }
 
-fn has_feature_property(ctx: &EvalCtx, key: &str) -> bool {
+fn has_feature_property(ctx: &TreeContext, key: &str) -> bool {
     ctx.feature.is_some_and(|f| f.properties.contains_key(key))
 }
 
-fn feature_id(ctx: &EvalCtx) -> Value {
+fn feature_id(ctx: &TreeContext) -> Value {
     ctx.feature.and_then(|f| f.id.clone()).unwrap_or(Value::Null)
 }
 
-fn geometry_type(ctx: &EvalCtx) -> Value {
-    ctx.feature.and_then(|f| f.geometry_type).map_or(Value::Null, |ty| Value::str(ty.as_str()))
+fn geometry_type(ctx: &TreeContext) -> Value {
+    ctx.feature.and_then(|f| f.geometry_type).map_or(Value::Null, |ty| Value::from(ty.as_str()))
 }
 
-fn feature_properties(ctx: &EvalCtx) -> Arc<Object> {
+fn feature_properties(ctx: &TreeContext) -> Arc<Object> {
     ctx.feature.map(|f| f.properties.to_object()).unwrap_or_default()
 }
 
@@ -231,7 +238,7 @@ macro_rules! definitions {
     ($name:expr, $($($pattern:literal)|+ => $definition:expr),+ $(,)?) => {
         match $name {
             $($($pattern => {
-                static DEF: std::sync::LazyLock<Definition> = std::sync::LazyLock::new(|| $definition);
+                static DEF: crate::sync::LazyLock<Definition> = crate::sync::LazyLock::new(|| $definition);
                 Some(($pattern, &*DEF))
             },)+)+
             _ => None,
@@ -239,26 +246,84 @@ macro_rules! definitions {
     };
 }
 
+// Keep the parser, tree evaluator and bytecode compiler on the same list of
+// unary functions. Minus has a separate definition because it is overloaded.
+macro_rules! unary_math {
+    ($($name:literal => $op:ident: $f:expr),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Unary {
+            Neg,
+            $($op,)+
+        }
+
+        impl Unary {
+            pub(crate) fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    "-" => Some(Self::Neg),
+                    $($name => Some(Self::$op),)+
+                    _ => None,
+                }
+            }
+
+            #[inline]
+            pub(crate) fn apply(self, x: f64) -> f64 {
+                match self {
+                    Self::Neg => -x,
+                    $(Self::$op => ($f)(x),)+
+                }
+            }
+
+            fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
+                definitions! {
+                    name,
+                    $($name => one(Evaluation::Pure, NUMBER, vec![NUMBER], |ctx, args, _| {
+                        Ok(Value::Number(Unary::$op.apply(args[0].eval_number(ctx)?)))
+                    }),)+
+                }
+            }
+        }
+    };
+}
+
+fn overload(evaluation: Evaluation, signature: Sig, call: CompoundFn) -> Overload {
+    Overload { signature, evaluation, call }
+}
+
+fn one(evaluation: Evaluation, ty: Type, sig: Vec<Type>, f: CompoundFn) -> Definition {
+    Definition { ty, overloads: vec![overload(evaluation, Sig::Fixed(sig), f)] }
+}
+
+unary_math! {
+    "abs" => Abs: f64::abs,
+    "sqrt" => Sqrt: math::sqrt,
+    "floor" => Floor: math::floor,
+    "ceil" => Ceil: math::ceil,
+    "round" => Round: style_round,
+    "ln" => Ln: math::ln,
+    "log2" => Log2: |x: f64| math::ln(x) / core::f64::consts::LN_2,
+    "log10" => Log10: |x: f64| math::ln(x) / core::f64::consts::LN_10,
+    "sin" => Sin: math::sin,
+    "cos" => Cos: math::cos,
+    "tan" => Tan: math::tan,
+    "asin" => Asin: math::asin,
+    "acos" => Acos: math::acos,
+    "atan" => Atan: math::atan,
+}
+
 pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
     use Dependencies as D;
     use Evaluation::{Deferred, Pure, Reads};
 
-    fn overload(evaluation: Evaluation, signature: Sig, call: CompoundFn) -> Overload {
-        Overload { signature, evaluation, call }
-    }
-    fn one(evaluation: Evaluation, ty: Type, sig: Vec<Type>, f: CompoundFn) -> Definition {
-        Definition { ty, overloads: vec![overload(evaluation, Sig::Fixed(sig), f)] }
-    }
     fn va(evaluation: Evaluation, ty: Type, t: Type, f: CompoundFn) -> Definition {
         Definition { ty, overloads: vec![overload(evaluation, Sig::Varargs(t), f)] }
     }
     definitions! {
         name,
         "error" => one(Deferred, ERROR, vec![STRING], |ctx, a, key| Err(runtime_error(a[0].eval_text(ctx)?, key))),
-        "typeof" => one(Pure, STRING, vec![VALUE], |ctx, a, _| Ok(Value::str(&a[0].evaluate(ctx)?.type_of().to_string()))),
+        "typeof" => one(Pure, STRING, vec![VALUE], |ctx, a, _| Ok(Value::from(a[0].eval(ctx)?.type_of().to_string()))),
         "to-rgba" => one(Pure, Type::array(NUMBER, Some(4)), vec![COLOR], |ctx, a, _| {
-            let Value::Color(c) = a[0].evaluate(ctx)? else { return Ok(Value::Null) };
-            let [r, g, b, al] = c.rgb();
+            let Value::Color(c) = a[0].eval(ctx)? else { return Ok(Value::Null) };
+            let [r, g, b, al] = c.rgba();
             Ok(Value::Array(Arc::new([
                 Value::Number(r * 255.0),
                 Value::Number(g * 255.0),
@@ -277,7 +342,7 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
                 }),
                 overload(Pure, Sig::Fixed(vec![STRING, OBJECT]), |ctx, a, _| {
                     let k = a[0].eval_text(ctx)?;
-                    Ok(Value::Bool(matches!(a[1].evaluate(ctx)?, Value::Object(o) if o.contains_key(&k))))
+                    Ok(Value::Bool(matches!(a[1].eval(ctx)?, Value::Object(o) if o.contains_key(&k))))
                 }),
             ],
         },
@@ -290,7 +355,7 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
                 }),
                 overload(Pure, Sig::Fixed(vec![STRING, OBJECT]), |ctx, a, _| {
                     let k = a[0].eval_text(ctx)?;
-                    Ok(match a[1].evaluate(ctx)? {
+                    Ok(match a[1].eval(ctx)? {
                         Value::Object(o) => object_property(&o, &k),
                         _ => Value::Null,
                     })
@@ -340,20 +405,10 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
         },
         "/" => one(Pure, NUMBER, vec![NUMBER, NUMBER], |ctx, a, _| Ok(Value::Number(a[0].eval_number(ctx)? / a[1].eval_number(ctx)?))),
         "%" => one(Pure, NUMBER, vec![NUMBER, NUMBER], |ctx, a, _| Ok(Value::Number(a[0].eval_number(ctx)? % a[1].eval_number(ctx)?))),
-        "ln2" => one(Pure, NUMBER, vec![], |_, _, _| Ok(Value::Number(std::f64::consts::LN_2))),
-        "pi" => one(Pure, NUMBER, vec![], |_, _, _| Ok(Value::Number(std::f64::consts::PI))),
-        "e" => one(Pure, NUMBER, vec![], |_, _, _| Ok(Value::Number(std::f64::consts::E))),
+        "ln2" => one(Pure, NUMBER, vec![], |_, _, _| Ok(Value::Number(core::f64::consts::LN_2))),
+        "pi" => one(Pure, NUMBER, vec![], |_, _, _| Ok(Value::Number(core::f64::consts::PI))),
+        "e" => one(Pure, NUMBER, vec![], |_, _, _| Ok(Value::Number(core::f64::consts::E))),
         "^" => one(Pure, NUMBER, vec![NUMBER, NUMBER], |ctx, a, _| Ok(Value::Number(js_pow(a[0].eval_number(ctx)?, a[1].eval_number(ctx)?)))),
-        "sqrt" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::sqrt)),
-        "log10" => one(Pure, NUMBER, vec![NUMBER], math1!(|x: f64| x.ln() / std::f64::consts::LN_10)),
-        "ln" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::ln)),
-        "log2" => one(Pure, NUMBER, vec![NUMBER], math1!(|x: f64| x.ln() / std::f64::consts::LN_2)),
-        "sin" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::sin)),
-        "cos" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::cos)),
-        "tan" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::tan)),
-        "asin" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::asin)),
-        "acos" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::acos)),
-        "atan" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::atan)),
         "min" => va(Pure, NUMBER, NUMBER, |ctx, a, _| {
             let mut r = f64::INFINITY;
             for e in a {
@@ -370,10 +425,6 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
             }
             Ok(Value::Number(r))
         }),
-        "abs" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::abs)),
-        "round" => one(Pure, NUMBER, vec![NUMBER], math1!(style_round)),
-        "floor" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::floor)),
-        "ceil" => one(Pure, NUMBER, vec![NUMBER], math1!(f64::ceil)),
         "filter-==" => one(Reads(D::FEATURE_PROPERTIES), BOOLEAN, vec![STRING, VALUE], |ctx, a, _| {
             Ok(Value::Bool(legacy_filter_property(ctx, &a[0]).strict_eq(filter_literal(&a[1]))))
         }),
@@ -425,11 +476,11 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
             ty: BOOLEAN,
             overloads: vec![
                 overload(Pure, Sig::Fixed(vec![BOOLEAN, BOOLEAN]), |ctx, a, _| {
-                    Ok(Value::Bool(a[0].evaluate(ctx)?.truthy() && a[1].evaluate(ctx)?.truthy()))
+                    Ok(Value::Bool(a[0].eval(ctx)?.is_truthy() && a[1].eval(ctx)?.is_truthy()))
                 }),
                 overload(Pure, Sig::Varargs(BOOLEAN), |ctx, a, _| {
                     for e in a {
-                        if !e.evaluate(ctx)?.truthy() {
+                        if !e.eval(ctx)?.is_truthy() {
                             return Ok(Value::Bool(false));
                         }
                     }
@@ -441,11 +492,11 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
             ty: BOOLEAN,
             overloads: vec![
                 overload(Pure, Sig::Fixed(vec![BOOLEAN, BOOLEAN]), |ctx, a, _| {
-                    Ok(Value::Bool(a[0].evaluate(ctx)?.truthy() || a[1].evaluate(ctx)?.truthy()))
+                    Ok(Value::Bool(a[0].eval(ctx)?.is_truthy() || a[1].eval(ctx)?.is_truthy()))
                 }),
                 overload(Pure, Sig::Varargs(BOOLEAN), |ctx, a, _| {
                     for e in a {
-                        if e.evaluate(ctx)?.truthy() {
+                        if e.eval(ctx)?.is_truthy() {
                             return Ok(Value::Bool(true));
                         }
                     }
@@ -453,14 +504,14 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
                 }),
             ],
         },
-        "!" => one(Pure, BOOLEAN, vec![BOOLEAN], |ctx, a, _| Ok(Value::Bool(!a[0].evaluate(ctx)?.truthy()))),
+        "!" => one(Pure, BOOLEAN, vec![BOOLEAN], |ctx, a, _| Ok(Value::Bool(!a[0].eval(ctx)?.is_truthy()))),
         // True, as the style spec answers without an `isSupportedScript` global. MapLibre GL JS
         // passes one that also asks whether it can shape the script and whether its RTL text
         // plugin is loaded.
         "is-supported-script" => one(Reads(D::SUPPORTED_SCRIPT), BOOLEAN, vec![STRING], |_, _, _| Ok(Value::Bool(true))),
-        "upcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::str(&a[0].eval_text(ctx)?.to_uppercase()))),
-        "downcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::str(&a[0].eval_text(ctx)?.to_lowercase()))),
-        "concat" => va(Pure, STRING, VALUE, |ctx, args, key| Ok(Value::str(&concat(ctx, args, key)?))),
+        "upcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::from(a[0].eval_text(ctx)?.to_uppercase()))),
+        "downcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::from(a[0].eval_text(ctx)?.to_lowercase()))),
+        "concat" => va(Pure, STRING, VALUE, |ctx, args, key| Ok(Value::from(concat(ctx, args, key)?))),
         "split" => one(Pure, Type::array(STRING, None), vec![STRING, STRING], |ctx, a, key| {
             let (text, delim) = (a[0].eval_text(ctx)?, a[1].eval_text(ctx)?);
             // Short inputs cannot exceed the part limit. For longer ones
@@ -476,22 +527,27 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
                 }
             }
             let parts: Vec<Value> = if delim.is_empty() {
-                text.chars().map(|c| Value::str(&c.to_string())).collect()
+                text.chars().map(|c| Value::from(c.to_string())).collect()
             } else {
-                text.split(delim.as_ref()).map(Value::str).collect()
+                text.split(delim.as_ref()).map(Value::from).collect()
             };
             Ok(Value::Array(parts.into()))
         }),
         "join" => one(Pure, STRING, vec![Type::array(STRING, None), STRING], |ctx, a, key| {
-            let arr = a[0].evaluate(ctx)?;
+            let arr = a[0].eval(ctx)?;
             let delim = a[1].eval_text(ctx)?;
-            let Value::Array(values) = arr else { return Ok(Value::str("")) };
+            let Value::Array(values) = arr else { return Ok(Value::from("")) };
             let text = Value::try_join_text(&values, &delim, MAX_BUILT_STRING).ok_or_else(|| built_too_long("join", key))?;
-            Ok(Value::str(&text))
+            Ok(Value::from(text))
         }),
-        "resolved-locale" => one(Pure, STRING, vec![COLLATOR], |ctx, a, _| match a[0].evaluate(ctx)? {
-            Value::Collator(c) => Ok(Value::str(&c.resolved_locale())),
+        "resolved-locale" => one(Pure, STRING, vec![COLLATOR], |ctx, a, _| match a[0].eval(ctx)? {
+            Value::Collator(c) => Ok(Value::from(c.resolved_locale())),
             _ => Ok(Value::Null),
         }),
-    }
+    }.or_else(|| Unary::definition(name))
 }
+
+#[cfg(feature = "archive")]
+variants!(Unary {
+    0 => Neg, 1 => Abs, 2 => Sqrt, 3 => Floor, 4 => Ceil, 5 => Round, 6 => Ln, 7 => Log2, 8 => Log10, 9 => Sin, 10 => Cos, 11 => Tan, 12 => Asin, 13 => Acos, 14 => Atan,
+});

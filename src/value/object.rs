@@ -1,6 +1,7 @@
 use super::Value;
 use crate::hash::IndexMap;
-use std::{fmt, sync::Arc};
+use alloc::sync::Arc;
+use core::fmt;
 
 /// An insertion-ordered set of named values for feature properties and state.
 ///
@@ -86,7 +87,7 @@ impl FromIterator<(Arc<str>, Value)> for Object {
     }
 }
 
-impl std::ops::Index<&str> for Object {
+impl core::ops::Index<&str> for Object {
     type Output = Value;
 
     /// # Panics
@@ -95,3 +96,6 @@ impl std::ops::Index<&str> for Object {
         &self.0[key]
     }
 }
+
+#[cfg(feature = "archive")]
+wrapper!(Object);

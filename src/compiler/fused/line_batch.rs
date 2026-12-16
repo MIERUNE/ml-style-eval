@@ -1,10 +1,12 @@
 //! Reuse successful six-output evaluations during a single tile scan.
 use super::{LineProgram, LineResults, LineValues};
 use crate::{EvalCtx, Properties, TagTable, compiler::tile_inputs, hash::HashMap};
-use std::sync::{Arc, Weak};
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 
 // Keep the key short and the scratch space bounded on high-cardinality tiles.
-type Key = [u32; 6];
+const KEY_FIELDS: usize = 6;
+type Key = [u32; KEY_FIELDS];
 const MISSING: u32 = u32::MAX;
 const MAX_RESULTS: usize = 64;
 
@@ -57,11 +59,9 @@ impl<'a> LineBatch<'a> {
     }
 
     fn key(&mut self, props: &Properties) -> Option<Key> {
-        let Properties::Tags(table, start, end) = props else { return None };
+        let Properties::Tags(crate::TagRange { table, start, end }) = props else { return None };
         let schema = &self.program.inputs;
-        // Line programs cannot read unbound globals. Zoom is fixed for the
-        // batch, but two features with identical tags can have different types.
-        if !schema.properties || schema.geometry_slot.is_some() || schema.fields.len() > 6 {
+        if !schema.supports_tag_key(KEY_FIELDS) {
             return None;
         }
         if self.table.as_ptr() != Arc::as_ptr(table) {
@@ -72,7 +72,7 @@ impl<'a> LineBatch<'a> {
             self.results.clear();
             tile_inputs::property_slots(schema, table, &mut self.slots);
         }
-        let mut key = [MISSING; 6];
+        let mut key = [MISSING; KEY_FIELDS];
         for &[k, v] in table.pairs(*start, *end)? {
             let Some(&slot) = self.slots.get(k as usize) else { continue };
             let Some(dst) = key.get_mut(slot as usize) else { continue };

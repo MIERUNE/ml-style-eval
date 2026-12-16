@@ -2,8 +2,10 @@
 //! syntax. Determine the syntax for the whole tree before lowering any node.
 
 use crate::{Expression, GlobalState, Object, ParseError, create_filter_with_state};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::{cmp::Ordering, mem::discriminant};
 use serde_json::Value as Json;
-use std::{cmp::Ordering, mem::discriminant, sync::Arc};
 
 /// Compile a layer's `filter` using the MapLibre Style Spec's `isExpressionFilter` rules.
 /// The entire filter is interpreted as either legacy property comparisons

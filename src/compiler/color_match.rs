@@ -1,8 +1,10 @@
 //! A zoom curve whose nonconstant stops select colors with the same branches.
 //! The VM selects an arm once. At a fixed zoom it selects a precomputed color.
-use super::{Boolean, Cases, Choice, Expr, Lowering, Node, R, Value, branch, lit, literal, same};
-use crate::{color::Color, expression::InterpolateNode};
-use std::sync::Arc;
+use super::{Boolean, Cases, Choice, Expr, Lowering, Node, NodeId, Value, literal};
+use crate::{color::Color, expr::InterpolateNode};
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 fn color(expr: &Expr) -> Option<Color> {
     let Value::Color(c) = literal(expr)? else { return None };
@@ -121,19 +123,19 @@ fn compatible(full: &Cases, subset: &Cases, arms: usize) -> bool {
 }
 
 impl Lowering<'_> {
-    pub(super) fn color_ramp(&mut self, n: &Arc<InterpolateNode>) -> Option<(R, Ramp)> {
+    pub(super) fn color_ramp(&mut self, n: &Arc<InterpolateNode>) -> Option<(NodeId, Ramp)> {
         if n.labels.len() > 1 && n.color_ramp().is_some() {
             return Some((self.lower(&n.input, super::Number)?, Ramp::Position(n.clone())));
         }
         let mut paths = Vec::new();
-        let ir = self.select_colors(n, &mut |_, path| {
+        let ir = self.select_colors(n, &mut |lower, path| {
             paths.push(path);
-            Some(lit((paths.len() - 1) as f64))
+            Some(lower.arena.lit((paths.len() - 1) as f64))
         })?;
         Some((ir, Ramp::Matched(n.clone(), paths.into_boxed_slice())))
     }
 
-    pub(super) fn color_match(&mut self, n: &InterpolateNode, zoom: f64) -> Option<R> {
+    pub(super) fn color_match(&mut self, n: &InterpolateNode, zoom: f64) -> Option<NodeId> {
         let interval = Interval::new(n, zoom)?;
         self.select_colors(n, &mut |lower, path| lower.constant(Choice, &Value::Color(interval.sample(n, path)?)))
     }
@@ -141,8 +143,8 @@ impl Lowering<'_> {
     fn select_colors(
         &mut self,
         n: &InterpolateNode,
-        result: &mut impl FnMut(&mut Self, Path) -> Option<R>,
-    ) -> Option<R> {
+        result: &mut impl FnMut(&mut Self, Path) -> Option<NodeId>,
+    ) -> Option<NodeId> {
         if n.input.compound_name() != Some("zoom") || !(2..=32).contains(&n.labels.len()) {
             return None;
         }
@@ -155,8 +157,8 @@ impl Lowering<'_> {
         stops: &[&Expr],
         path: Path,
         depth: usize,
-        result: &mut impl FnMut(&mut Self, Path) -> Option<R>,
-    ) -> Option<R> {
+        result: &mut impl FnMut(&mut Self, Path) -> Option<NodeId>,
+    ) -> Option<NodeId> {
         // A missing arm can reuse an entire nested fallback. Charge each
         // expansion to the same budget as ordinary expression lowering.
         self.inputs.count_node()?;
@@ -171,14 +173,14 @@ impl Lowering<'_> {
             return None;
         }
         enum Selector<'a> {
-            Match((R, R), &'a Cases),
-            Case(Vec<R>),
+            Match((NodeId, NodeId), &'a Cases),
+            Case(Vec<NodeId>),
         }
         let (selector, count) = match &full.node {
             Node::Match { input, cases, outputs, .. } if cases.len() <= 64 => {
                 let selector = self.match_input(input, cases)?;
                 for stop in dynamic {
-                    if std::ptr::eq(stop, full) {
+                    if core::ptr::eq(stop, full) {
                         continue;
                     }
                     let Node::Match { input, cases: labels, outputs: arms, .. } = &stop.node else { return None };
@@ -187,7 +189,7 @@ impl Lowering<'_> {
                     }
                     // Compare coalesce defaults against the full dispatch table.
                     let (tag, value) = self.match_input(input, cases)?;
-                    if !same(&selector.0, &tag) || !same(&selector.1, &value) {
+                    if !self.arena.same(selector.0, tag) || !self.arena.same(selector.1, value) {
                         return None;
                     }
                 }
@@ -198,7 +200,7 @@ impl Lowering<'_> {
                 // Keep first-match semantics. Even a reordered test can change
                 // which color is chosen or whether a guard fails.
                 for stop in dynamic {
-                    if std::ptr::eq(stop, full) {
+                    if core::ptr::eq(stop, full) {
                         continue;
                     }
                     let Node::Case { branches, .. } = &stop.node else { return None };
@@ -207,7 +209,7 @@ impl Lowering<'_> {
                     }
                     for (expected, (test, _)) in tests.iter().zip(branches) {
                         let actual = self.lower(test, Boolean)?;
-                        if !same(expected, &actual) {
+                        if !self.arena.same(*expected, actual) {
                             return None;
                         }
                     }
@@ -228,9 +230,11 @@ impl Lowering<'_> {
         let fallback = branches.pop()?;
         Some(match selector {
             Selector::Match(input, cases) => self.select_match(input, cases, &branches, fallback),
-            Selector::Case(tests) => {
-                tests.into_iter().zip(branches).rev().fold(fallback, |rest, (test, value)| branch(test, value, rest))
-            }
+            Selector::Case(tests) => tests
+                .into_iter()
+                .zip(branches)
+                .rev()
+                .fold(fallback, |rest, (test, value)| self.arena.branch(test, value, rest)),
         })
     }
 }
@@ -238,7 +242,7 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalCtx, LineProgram, compile_expression, compiler::checks::feature, style::Document};
+    use crate::{EvalCtx, compile_expression, compiler::checks::feature, plan::LineProgram, style::Document};
     use serde_json::json;
 
     fn bits(v: &Value) -> [u64; 4] {
@@ -423,3 +427,12 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "archive")]
+wrapper!(Path);
+
+#[cfg(feature = "archive")]
+variants!(Ramp {
+    0 => Position(a),
+    1 => Matched(a, b),
+});

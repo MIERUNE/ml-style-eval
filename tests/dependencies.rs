@@ -25,7 +25,7 @@ fn folding_uses_the_selected_overload_and_keeps_errors_lazy() {
     for op in ["get", "has"] {
         let literal = json!([op, "key", ["literal", {"key": 3}]]);
         let folded = compile_expression(&literal, &J::Null, None).unwrap();
-        assert!(matches!(folded.explain().execution, ExecutionPath::Literal));
+        assert!(matches!(folded.explain().execution, ExecutionPath::Constant));
         assert!(folded.dependencies().is_empty());
         assert_eq!(inputs(json!([op, "key"])), D::FEATURE_PROPERTIES);
         assert_eq!(inputs(json!([op, "key", ["global-state", "obj"]])), D::GLOBAL_STATE);
@@ -158,12 +158,12 @@ fn angle_checks_follow_the_layer_even_for_shared_filters() {
         });
         let (layers, errors) = StyleCompiler::new(&json!({"version":8,"layers":layers})).compile_with_diagnostics();
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].layer_id.as_deref(), Some("line"));
-        assert_eq!(errors[0].path, "filter");
+        let line = order.iter().position(|ty| *ty == "line").unwrap();
+        assert_eq!(errors[0].path, format!("layers[{line}].filter"));
         let filter = layers.iter().find(|l| l.id() == "symbol").unwrap().filter().unwrap();
         assert_eq!(filter.dependencies(), D::PITCH | D::BEARING);
         let mut ctx = EvalCtx::default();
-        assert!(!filter.evaluate(&ctx).truthy());
+        assert!(!filter.evaluate(&ctx).is_truthy());
         for (pitch, bearing, expected) in [(45., -10., true), (45., 10., false), (15., -10., false)] {
             ctx.globals.pitch = pitch;
             ctx.globals.bearing = bearing;

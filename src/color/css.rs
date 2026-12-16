@@ -143,7 +143,7 @@ fn angle(text: &str) -> Option<f64> {
     if text == "none" {
         return Some(0.0);
     }
-    for (suffix, degrees) in [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / std::f64::consts::PI), ("turn", 360.0)] {
+    for (suffix, degrees) in [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / core::f64::consts::PI), ("turn", 360.0)] {
         if let Some(number) = text.strip_suffix(suffix) {
             return Some(css_number(number)? % (360.0 / degrees) * degrees);
         }

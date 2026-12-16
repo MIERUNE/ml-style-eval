@@ -1,6 +1,7 @@
 use crate::{
-    EvalCtx, Feature, LineProgram, PartialLinePlan, Properties, Value,
+    EvalCtx, Feature, Properties, Value,
     analysis::PropertyKeys,
+    plan::{LineProgram, PartialLinePlan},
     style::{Document, Paint, StyleCompiler},
 };
 use serde_json::{Value as Json, json};
@@ -49,9 +50,9 @@ fn every_subset_of_line_properties_is_safe_for_planning() {
         assert_eq!(LineProgram::build_partial(layer).is_some(), all);
         assert_eq!(PartialLinePlan::build(layer).is_some(), all);
         assert_eq!(layer.prepare_properties(keys).is_some(), all);
-        assert_eq!(LayerPlan::from_layers(&layers, keys, 4.).is_some(), all);
+        assert_eq!(LayerPlan::from_layers(&layers, keys, 4.).is_ok(), all);
         let filtered = compiler.compile_filtered();
-        assert_eq!(LayerPlan::new(&filtered, keys, 4.).is_some(), all);
+        assert_eq!(LayerPlan::new(&filtered, keys, 4.).is_ok(), all);
         let ctx = EvalCtx::at_zoom(4.);
         let selected = filtered[0].select(&ctx).unwrap();
         for (i, key) in keys.iter().enumerate() {

@@ -54,7 +54,10 @@ fn check(labels: &[u8], string_keys: bool, negative: bool, n: u16) -> Result<(),
         .collect::<Vec<_>>();
     for (a, b) in before.layers().iter().zip(after.layers()) {
         prop_assert!(!a.has_uncompiled_inputs() && !b.has_uncompiled_inputs());
-        prop_assert_eq!((a.id(), a.same_layout(), a.same_ref()), (b.id(), b.same_layout(), b.same_ref()));
+        prop_assert_eq!(
+            (a.id(), a.layout_group_index(), a.layout_zoom_group_index()),
+            (b.id(), b.layout_group_index(), b.layout_zoom_group_index())
+        );
         prop_assert_eq!(
             a.layout_properties().declarations().collect::<Vec<_>>(),
             b.layout_properties().declarations().collect::<Vec<_>>()

@@ -1,9 +1,13 @@
 //! Rewrite legacy declarations using public expression operators.
 use super::{Diagnostic, DiagnosticCode, LayerRefs, Severity, inherited, token_ranges, validation::property_spec};
+use crate::math;
 use crate::{
     Spec,
     convert::{self, FunctionType},
 };
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec::Vec;
 use serde_json::{Value as J, json};
 
 /// Counts refer to declarations. A nested filter counts once.
@@ -128,7 +132,7 @@ fn modern_function(input: &J, spec: &Spec<'_>, tokens: bool) -> Result<J, &'stat
             return Err("Categorical stops require a property.");
         }
         let mut previous = None;
-        let mut labels = std::collections::HashSet::new();
+        let mut labels = crate::hash::Set::new();
         for row in rows {
             if row.as_array().is_none_or(|r| r.len() != 2) {
                 return Err("Expected a pair at each stop.");
@@ -138,10 +142,10 @@ fn modern_function(input: &J, spec: &Spec<'_>, tokens: bool) -> Result<J, &'stat
                 return Err("Composite stops may change zoom interpolation. Check both curves manually.");
             }
             if kind == Categorical {
-                if std::mem::discriminant(label) != std::mem::discriminant(&rows[0][0])
+                if core::mem::discriminant(label) != core::mem::discriminant(&rows[0][0])
                     || !(label.is_boolean()
                         || label.is_string()
-                        || label.as_f64().is_some_and(|n| n.fract() == 0. && n.abs() < 9007199254740992.))
+                        || label.as_f64().is_some_and(|n| math::fract(n) == 0. && n.abs() < 9007199254740992.))
                 {
                     return Err("Expected categorical labels of one supported type.");
                 }
@@ -175,7 +179,8 @@ fn modern_function(input: &J, spec: &Spec<'_>, tokens: bool) -> Result<J, &'stat
         return Err("Invalid function output or default. Check the property type.");
     }
     let declaration = json!({"type":spec.ty,"tokens":tokens,"expression":{"interpolated":spec.interpolated}});
-    Ok(convert::convert_function(&params, &declaration))
+    convert::lower_function(&params, &declaration, convert::DuplicateStops::RejectConflicts)
+        .map_err(|_| "Invalid legacy function. Check its stops and parameters.")
 }
 
 fn modern_filter(input: &J) -> Option<J> {

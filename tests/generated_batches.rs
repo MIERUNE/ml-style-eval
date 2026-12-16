@@ -1,8 +1,9 @@
 #![cfg(feature = "internal-testing")]
 use ml_style_eval::GeometryType;
 use ml_style_eval::{
-    EvalCtx, Feature, FilterBatch, FilterSet, LineProgram, Properties, TagTable, Value, compile_filter,
-    plan::FilterPlan, style::Document,
+    EvalCtx, Feature, Properties, TagTable, Value, compile_filter,
+    plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
+    style::Document,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -60,15 +61,16 @@ fn check_batches(
     let tagged = |table: &Arc<TagTable>, i: usize, geometry_type| {
         let start = i as u32 * 2;
         let end = if values[i] == 15 { start } else { start + 2 };
-        Feature::new(Properties::Tags(table.clone(), start, end)).with_geometry_type(geometry_type)
+        Feature::new(Properties::tags(table.clone(), start..end)).with_geometry_type(geometry_type)
     };
     let mut features = Vec::new();
     if grouped {
         // Long runs with repeated indices exercise row reuse. The same index
         // means something different after a dictionary change.
-        let mut rotated = table.values().to_vec();
+        let mut rotated: Vec<_> = dictionary.iter().map(Value::from_json).collect();
         rotated.rotate_left(1);
-        let other = Arc::new(TagTable::new(table.keys().to_vec(), rotated, table.tags().to_vec()));
+        let other =
+            Arc::new(TagTable::new(vec!["v".into()], rotated, values.iter().flat_map(|&v| [0, v as u32]).collect()));
         for dictionary in [&table, &other, &table] {
             for i in 0..32 {
                 let geom = if i % 4 < 2 { GeometryType::LineString } else { GeometryType::Point };
@@ -204,7 +206,7 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
                     [(i / 2) % 4],
             };
             features.push({
-                let mut input = Feature::new(Properties::Tags(table.clone(), start, end));
+                let mut input = Feature::new(Properties::tags(table.clone(), start..end));
                 input.geometry_type = geometry_type;
                 input
             });
@@ -249,7 +251,7 @@ proptest! {
             vec![Value::Number(3.), Value::Number(0.5)],
             vec![0, 0, 1, 1],
         );
-        let feature = Feature::new(Properties::Tags(Arc::new(table), 0, 4));
+        let feature = Feature::new(Properties::tags(Arc::new(table), 0..4));
         for (value, half_zoom) in samples {
             let mut state = ml_style_eval::Object::new();
             if let Some(v) = value {

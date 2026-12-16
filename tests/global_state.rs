@@ -1,7 +1,7 @@
 use ml_style_eval::{
-    EvalCtx, Feature, GlobalState, LineProgram, Properties, Value,
+    EvalCtx, Feature, GlobalState, Properties, Value,
     analysis::Dependencies,
-    plan::FilterPlan,
+    plan::{FilterPlan, LineProgram},
     style::{Paint, StyleCompiler},
 };
 use serde_json::json;
@@ -109,7 +109,7 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
     let features: Vec<_> = (0..96)
         .map(|i| {
             let start = (i % 3) * 2;
-            Feature::new(Properties::Tags(table.clone(), start, (start + 2).min(4)))
+            Feature::new(Properties::tags(table.clone(), start..(start + 2).min(4)))
         })
         .collect();
     let mut rows = vec![[false; 2]; features.len()];
@@ -136,26 +136,29 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
 }
 
 #[test]
-fn declaration_errors_match_document_diagnostics_without_losing_valid_defaults() {
-    use ml_style_eval::style::{Document, validate};
+fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
+    use ml_style_eval::style::{Document, Severity, lint, validate};
     let state = json!({"a":5, "b\"c":null, "empty":{}, "ok":{"default":7}});
     let style = json!({"version":8, "sources":{}, "layers":[], "state":state});
     let errors = GlobalState::from_declarations(&state).unwrap_err();
-    let diagnostics = validate(&style);
+    assert!(validate(&style).is_empty());
+    let diagnostics = lint(&style);
     assert_eq!(errors.len(), 2);
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0].path, r#"state["a"]"#);
     assert_eq!(diagnostics[1].path, r#"state["b\"c"]"#);
     for (error, issue) in errors.iter().zip(&diagnostics) {
         assert_eq!(issue.path, format!("state{}", error.path));
-        assert_eq!(issue.message, error.message);
+        assert_eq!(issue.severity, Severity::Warning);
     }
-    assert_eq!(Document::parse(style.clone()).unwrap_err().as_ref(), diagnostics);
+    let strict = Document::parse(style.clone()).unwrap();
     let (doc, issues) = Document::parse_with_diagnostics(style.clone());
-    assert_eq!(issues, diagnostics);
-    for loaded in [doc, Document::parse_lenient(style)] {
+    assert!(issues.is_empty());
+    for loaded in [strict, doc, Document::parse_lenient(style)] {
         assert_eq!(loaded.global_state().values().get("ok").unwrap().as_f64(), Some(7.));
-        assert!(matches!(loaded.global_state().values().get("empty"), Some(Value::Null)));
+        for key in ["a", "b\"c", "empty"] {
+            assert!(matches!(loaded.global_state().values().get(key), Some(Value::Null)));
+        }
     }
 }
 

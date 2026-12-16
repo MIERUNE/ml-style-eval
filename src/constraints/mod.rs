@@ -1,14 +1,18 @@
 //! Necessary conditions for a filter to return true. Unknown subtrees impose no
 //! conditions, including under negation. Never complement an approximation.
 
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec::Vec;
 mod property;
 use crate::{
     Expr, Expression, Node, Object, Type, Value,
-    expression::{Cases, CmpOp},
+    expr::{Cases, CmpOp},
     style::Layer,
 };
+use alloc::collections::BTreeMap;
+use core::ops::Range;
 use property::Bounds;
-use std::{collections::BTreeMap, ops::Range};
 
 // Bound the cost of long disjunctions and large literal lists. Widen only
 // the affected dimension when its representation grows too large.
@@ -190,7 +194,7 @@ impl Expression {
     /// assert_eq!(c.property_values("class").unwrap()[0].as_str(), Some("road"));
     /// ```
     pub fn filter_constraints(&self, zooms: Range<f64>) -> FilterConstraints {
-        if self.expr.ty != Type::Boolean || self.default.truthy() {
+        if self.expr.ty != Type::Boolean || self.default.is_truthy() {
             return FilterConstraints::unrestricted(&zooms);
         }
         let mut ctx = Analyzer { state: self.global_state.as_deref(), remaining: MAX_VISITS };
@@ -204,7 +208,7 @@ impl Layer {
     /// call [`Expression::filter_constraints`] on the filter with its own range.
     /// Visibility and uncompiled inputs never provide extra restrictions.
     pub fn filter_constraints(&self, zooms: Range<f64>) -> FilterConstraints {
-        let domain = self.minzoom.max(zooms.start)..self.maxzoom.min(zooms.end);
+        let domain = self.min_zoom.max(zooms.start)..self.max_zoom.min(zooms.end);
         self.constraints_at_filter_zooms(domain)
     }
 
@@ -412,7 +416,7 @@ fn analyze(e: &Expr, domain: &Range<f64>, negated: bool, ctx: &mut Analyzer<'_>)
                 }
                 Cases::Strings(strings) => {
                     for (s, i) in strings {
-                        labels[*i as usize].push(Value::str(s));
+                        labels[*i as usize].push(Value::from(&**s));
                     }
                 }
             }

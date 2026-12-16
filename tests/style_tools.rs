@@ -116,12 +116,12 @@ fn nonadjacent_match_labels_require_opt_in_and_preserve_fallback() {
 }
 
 #[test]
-fn explain_reports_real_bytecode_and_reads() {
+fn explain_reports_compiled_plan_and_reads() {
     let expr = compile_expression(&json!(["+", ["get", "n"], 1]), &json!({"type":"number"}), None).unwrap();
     let plan = expr.explain();
     assert_eq!(plan.result_type, "number");
     assert!(plan.properties.contains("n"));
-    assert!(matches!(plan.execution, ExecutionPath::Vm { instructions: 1.., .. }), "{plan:?}");
+    assert_eq!(plan.execution, ExecutionPath::Compiled, "{plan:?}");
 }
 
 #[test]
@@ -227,4 +227,54 @@ fn overzoom_keeps_tile_filter_inputs_in_visible_layers() {
     assert!(doc.requirements_with_filter_zooms(17.0..17.0, 14.0..16.0).is_empty());
     let both = doc.requirements_with_filter_zooms(16.0..18.0, 14.0..16.0);
     assert_eq!(both.values().next().unwrap().layers, ["over", "higher"]);
+}
+
+#[cfg(feature = "internal-testing")]
+#[test]
+fn public_execution_paths_group_internal_backends() {
+    use ml_style_eval::internal_testing::{Backend, VM_ENABLED, backend};
+
+    let compile = |input: J, ty: &str| compile_expression(&input, &json!({"type":ty}), None).unwrap();
+    let literal = compile(json!(2), "number");
+    let label = compile(json!(["concat", ["get", "prefix"], "!", ["get", "name"]]), "formatted");
+    let ast = compile(json!(["length", ["string", ["get", "x"]]]), "number");
+    let arithmetic = json!(["+", ["get", "n"], 1]);
+    let vm = compile(arithmetic.clone(), "number");
+    let enabled = VM_ENABLED.replace(false);
+    let ir = compile(arithmetic, "number");
+    VM_ENABLED.set(enabled);
+
+    assert_eq!(backend(&literal), Backend::Literal);
+    assert_eq!(backend(&ast), Backend::Ast);
+    assert_eq!(backend(&label), Backend::Label);
+    assert_eq!(backend(&ir), Backend::Ir);
+    assert!(matches!(backend(&vm), Backend::Vm { instructions } if instructions > 0));
+    assert_eq!(literal.explain().execution, ExecutionPath::Constant);
+    assert_eq!(ast.explain().execution, ExecutionPath::Interpreted);
+    for expr in [label, ir, vm] {
+        assert_eq!(expr.explain().execution, ExecutionPath::Compiled);
+    }
+}
+
+#[test]
+fn requirements_preserve_promoted_ids_by_source_layer() {
+    let doc = Document::parse(json!({"version":8,"sources":{
+        "v":{"type":"vector","url":"v.json","promoteId":{"roads":"rid","water":"wid"}},
+        "g":{"type":"geojson","data":"g.json","promoteId":"fid"}
+    },"layers":[
+        {"id":"r","type":"line","source":"v","source-layer":"roads","filter":["==",["id"],42],
+         "paint":{"line-width":["get","width"]}},
+        {"id":"p","type":"fill","source":"v","source-layer":"parks"},
+        {"id":"c","type":"circle","source":"g"}
+    ]}))
+    .unwrap();
+    let groups = doc.requirements(0.0..15.);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(
+        groups[&("v".into(), Some("roads".into()))].properties,
+        PropertyKeys::Known(["rid".into(), "width".into()].into())
+    );
+    assert_eq!(groups[&("v".into(), Some("parks".into()))].properties, PropertyKeys::Known(Default::default()));
+    assert_eq!(groups[&("g".into(), None)].properties, PropertyKeys::Known(["fid".into()].into()));
+    assert_eq!(doc.property_keys("v", Some("roads"), 0.0..15.), PropertyKeys::Known(["width".into()].into()));
 }

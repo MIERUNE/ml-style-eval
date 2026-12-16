@@ -1,20 +1,25 @@
 //! Build the expression tree and apply annotations from the expected Style Spec type.
 
+use crate::math;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::vec::Vec;
 mod bindings;
 mod branches;
 mod curves;
 mod formatting;
 
 use super::compound::{self, Sig};
-use super::expression::*;
+use super::expr::*;
 use super::geometry;
 use super::types::{Type, check_subtype};
 use super::value::Value;
+use alloc::sync::Arc;
 use bindings::Scope;
+use core::cell::RefCell;
+use core::fmt::Write;
 use serde_json::Value as J;
-use std::cell::RefCell;
-use std::fmt::Write;
-use std::sync::Arc;
 
 /// A compilation error in an expression or global state declaration.
 #[derive(Debug, Clone, PartialEq)]
@@ -307,7 +312,7 @@ impl ParseCtx<'_> {
         for e in &parsed {
             match &el {
                 None => el = Some(e.ty.clone()),
-                Some(t) if t.identical(&e.ty) => {}
+                Some(t) if t.is_identical_to(&e.ty) => {}
                 Some(_) => {
                     el = Some(Type::Value);
                     break;
@@ -337,7 +342,7 @@ impl ParseCtx<'_> {
                     [_] => (None, rest),
                     [J::Null, values @ ..] => (None, values),
                     [length, values @ ..] => {
-                        let Some(n) = length.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0) else {
+                        let Some(n) = length.as_f64().filter(|n| *n >= 0.0 && math::fract(*n) == 0.0) else {
                             return self
                                 .fail(r#"The length argument to "array" must be a positive integer literal"#, &[2]);
                         };
@@ -594,7 +599,7 @@ impl ParseCtx<'_> {
                 let operands = self.parse_operands(operands, &first.signature, checkpoint)?;
                 return Some(build(operands, first));
             }
-            for overload in std::iter::once(first).chain(choices) {
+            for overload in core::iter::once(first).chain(choices) {
                 if let Some(operands) = self.parse_operands(operands, &overload.signature, checkpoint) {
                     return Some(build(operands, overload));
                 }

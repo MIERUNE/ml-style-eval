@@ -22,6 +22,25 @@ fn run(args: &[&str], input: &Value, code: i32) -> Value {
 }
 
 #[test]
+fn explain_reports_static_plans_without_backend_details() {
+    let input = json!({"version":8,"sources":{"s":{"type":"geojson","data":"x"}},"layers":[
+        {"id":"a","type":"line","source":"s","filter":["==",["+",1,1],2],
+         "paint":{"line-opacity":0.5,"line-width":{"stops":[[0,1],[10,3]]}}},
+        {"id":"b","type":"line","source":"s","filter":["has","x"]},
+        {"id":"c","type":"line","source":"s","filter":["==",["length",["string",["get","x"]]],3]}
+    ]});
+    let layers = run(&["explain", "-"], &input, 0);
+    assert_eq!(layers[0]["paint"]["line-opacity"]["execution"], "constant");
+    assert_eq!(layers[0]["paint"]["line-width"]["execution"], "interpreted");
+    for (i, plan) in ["constant", "compiled", "interpreted"].into_iter().enumerate() {
+        let filter = &layers[i]["filter"];
+        assert_eq!(filter["execution"], plan);
+        assert!(filter.get("backend").is_none());
+        assert!(filter.get("instructions").is_none());
+    }
+}
+
+#[test]
 fn validation_reports_errors_and_warnings_separately() {
     assert_eq!(run(&["validate", "-"], &json!({}), 1)[0]["code"], "Version");
     let input = json!({"version":8,"sources":{"x":{"type":"geojson","data":"x"}},"layers":[]});
@@ -76,11 +95,12 @@ fn migration_writes_only_style_json_to_stdout() {
 
 #[test]
 fn requirements_separate_tile_and_display_zoom() {
-    let input = json!({"version":8,"sources":{"v":{"type":"vector","url":"v.json"}},"layers":[
+    let input = json!({"version":8,"sources":{"v":{"type":"vector","url":"v.json","promoteId":"fid"}},"layers":[
         {"id":"road","type":"line","source":"v","source-layer":"roads","minzoom":16,"filter":["<",["zoom"],15]}
     ]});
     assert_eq!(run(&["requirements", "-", "--zoom", "16"], &input, 0), json!([]));
     let out = run(&["requirements", "-", "--filter-zoom", "14", "--zoom", "16"], &input, 0);
+    assert_eq!(out[0]["properties"], json!(["fid"]));
     assert_eq!(out[0]["layers"], json!(["road"]));
     assert_eq!(out[0]["zoom_ranges"], json!([[14., 14.0f64.next_up()]]));
     run(&["requirements", "-", "--filter-zoom", "NaN"], &input, 2);

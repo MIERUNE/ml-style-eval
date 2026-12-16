@@ -23,8 +23,18 @@ publish = false
 name = "consumer"
 path = "tests.rs"
 
+[features]
+default = ["std"]
+std = ["ml-style-eval/std"]
+archive = ["ml-style-eval/archive"]
+
 [dependencies]
-ml-style-eval = { path = "../package/${name}-${version}" }
+libm = "0.2"
+ml-style-eval = { default-features = false, path = "../package/${name}-${version}" }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 `);
-execFileSync('cargo', ['test', '--offline'], {cwd: dir, stdio: 'inherit'});
+// Only the generated consumer belongs to this check. Local examples may target an older package.
+execFileSync('cargo', ['test', '--offline', '--test', 'consumer'], {cwd: dir, stdio: 'inherit'});
+// serde_json still links std in this consumer, even when ml-style-eval does not.
+execFileSync('cargo', ['test', '--offline', '--test', 'consumer', '--no-default-features', '--features', 'archive'],
+    {cwd: dir, stdio: 'inherit'});

@@ -26,7 +26,7 @@ fn measure(input: &Value, ty: GeometryType, geometry: Vec<Vec<[f64; 2]>>) {
     ctx.canonical = Some(CanonicalTileId { z: 0, x: 0, y: 0 });
 
     let expected = expr.try_evaluate(&ctx).unwrap();
-    assert!(expected.truthy(), "{input} returned {expected:?}");
+    assert!(expected.is_truthy(), "{input} returned {expected:?}");
     let mut times = Vec::new();
     let rounds = if ci::SAMPLING { 3 } else { 9 };
     for _ in 0..rounds {

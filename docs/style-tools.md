@@ -39,6 +39,16 @@ Check `report.skipped` for `MigrationSkipped` warnings. Composite functions, rep
 
 ## Validation and linting
 
+`validate` and `Document::parse` accept the following inputs. Use `lint` to report them as warnings.
+
+| Input | Effect when loading a style |
+|---|---|
+| A number, boolean or `null` for `promoteId` | The source has no ID override. Values inside a layer-to-property map must still be strings. |
+| Source `minzoom` above `maxzoom` | Both bounds are preserved. Layer zoom range checks still apply. |
+| A non-object entry inside `state` | Its default is `null`. Other entries keep their defaults. |
+
+The top-level `state` must be an object. Direct calls to `GlobalState::from_declarations` also require each entry to be an object.
+
 ```rust
 use ml_style_eval::style::{lint, DiagnosticCode, Severity};
 use serde_json::json;
@@ -57,19 +67,19 @@ assert_eq!(diagnostics[0].severity, Severity::Warning);
 assert_eq!(diagnostics[0].path, "layers[0].filter");
 ```
 
-`style::validate` checks a subset of the v8 document structure, source declarations, duplicate layer IDs, direct references, source compatibility, layer zoom limits and layer compilation. It checks numeric literals against the bundled ranges and warns about legacy functions and conflicting or missing property declarations. The [bundled reference](../reference/v8.json) supplies the property tables and constraints for all layer types, including `fill-extrusion`. The validator checks camera fields, sprite IDs and URLs, glyph templates, font face declarations, Unicode ranges, transition timing, source options and the shape of the state object. It also checks `light`, `sky`, `terrain` and `projection` declarations and verifies that terrain references a raster DEM source. Dynamic expressions can make a requirement undecidable. The validator does not check all resource fields, remote TileJSON, GeoJSON contents, actual tile schemas or all possible expression results.
+`style::validate` checks a subset of the v8 document structure, source declarations, duplicate layer IDs, direct references, source compatibility, layer zoom limits and layer compilation. It checks directly assigned numeric values against the bundled ranges and warns about legacy functions and conflicting or missing property declarations. The [bundled reference](../reference/v8.json) supplies the property tables and constraints for all layer types, including `fill-extrusion`. The validator checks camera fields, sprite IDs and URLs, glyph templates, font face declarations, Unicode ranges, transition timing, source options and the shape of the state object. It also checks `light`, `sky`, `terrain` and `projection` declarations and verifies that terrain references a raster DEM source. Dynamic expressions can make a requirement undecidable. The validator does not check all resource fields, remote TileJSON, GeoJSON contents, actual tile schemas or all possible expression results.
 
-`style::lint` adds unused sources, filters folded to true and filters provably impossible at every zoom. A layer can filter at a tile zoom below its display range. Warnings describe the input as supplied. Applications can change filters, source usage and global state later.
+`style::lint` adds unused sources, filters folded to true and filters provably impossible at every zoom. It also warns when a layer expression folds to an unknown enum value, an out-of-range number or a non-finite number. This includes expressions written with `literal`. A layer can filter at a tile zoom below its display range. Warnings describe the input as supplied. Applications can change filters, source usage and global state later.
 
 ## Evaluation plans and tile inputs
 
-`Expression::explain()` reports the result type, conservative dependencies, attribute keys, zoom stops and execution plan. VM plans include the bytecode instruction count. A runtime guard can still send an individual evaluation to the expression tree. The plan describes the ordinary expression before zoom specialization or batching.
+`Expression::explain()` reports the result type, conservative dependencies, attribute keys, zoom stops and static execution plan. The CLI reports the plan in `execution` as `"constant"` for a literal or folded result, `"compiled"` for a specialized program, or `"interpreted"` for tree evaluation. The plan precedes zoom specialization and batching. A compiled expression can still fall back to the interpreter for individual inputs.
 
 `Document::requirements(12.0..15.0)` groups layers by source ID and optional source-layer name. The upper bound is exclusive. The CLI accepts one exact zoom or, without `--zoom`, considers all zooms. A null range endpoint denotes an unbounded end. The group includes any feature that could pass at least one layer's filter. Finite value sets widen across alternatives. Missing constraints indicate an unrestricted or unknown input. Dynamic property names or incomplete compilation can produce `PropertyKeys::All`, printed as `"*"`. The geometry flag covers spatial evaluation. Renderers may also need geometry for drawing.
 
 Use `doc.requirements_with_filter_zooms(16.0..19.0, 14.0..14.0_f64.next_up())` when a z14 tile is filtered at z14 and reused from display zoom 16 up to but excluding 19. Include every display zoom where the tile can be used. The two ranges are independent. The CLI equivalent for a single display zoom is `--zoom 16 --filter-zoom 14`. The returned `zoom_ranges` refer to filter zooms. The caller chooses the filter zoom because renderers can use different overzoom policies.
 
-Validate before extracting requirements. Retain source processing inputs such as `promoteId`, clustering attributes and application reads separately. Use `Document::filtered_property_keys` with explicit ranges when filter zoom differs from display zoom. Continue evaluating each layer's filter on candidate features.
+Validate before extracting requirements. Both requirements queries include the applicable vector or GeoJSON `promoteId` key, even if no layer reads the key directly. Keep attributes needed by GeoJSON filters, clustering and application code separately. Use `Document::filtered_property_keys` with explicit ranges when filter zoom differs from display zoom. Continue evaluating each layer's filter on candidate features.
 
 ## Optional paint rewrites
 

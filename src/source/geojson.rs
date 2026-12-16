@@ -1,11 +1,15 @@
 //! GeoJSON source options and expressions evaluated by the data provider.
 
 use crate::{Dependencies, Expression, Object, ParseError, create, value::js_round};
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use serde_json::{Map, Value as Json, json};
-use std::sync::Arc;
 
 /// GeoJSON data and its processing options.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct GeoJsonSource {
     /// A URL or an inline GeoJSON document.
     pub data: Json,
@@ -16,7 +20,7 @@ pub struct GeoJsonSource {
 impl GeoJsonSource {
     pub(super) fn parse(mut fields: Map<String, Json>) -> Self {
         let data = fields.remove("data").unwrap_or_default();
-        let options = GeoJsonOptions::parse(&Json::Object(fields));
+        let options = GeoJsonOptions::from_json(&Json::Object(fields));
         Self { data, options }
     }
 }
@@ -26,14 +30,15 @@ impl GeoJsonSource {
 #[non_exhaustive]
 pub struct GeoJsonOptions {
     /// Highest zoom used to generate tiles.
-    pub maxzoom: f64,
+    pub max_zoom: f64,
     /// Tile buffer in pixels.
     pub buffer: f64,
     /// Simplification tolerance in pixels.
     pub tolerance: f64,
     /// Assign identifiers from feature order.
     pub generate_id: bool,
-    /// Property to use as the feature identifier.
+    /// Name of the property used as the feature ID during GeoJSON evaluation.
+    /// Only the string form of `promoteId` is used for GeoJSON.
     pub promote_id: Option<String>,
     /// Compute distances along lines for line gradients.
     pub line_metrics: bool,
@@ -45,9 +50,10 @@ pub struct GeoJsonOptions {
 
 impl GeoJsonOptions {
     /// Parse source options independently of the potentially large `data` field.
+    /// Invalid filters are omitted. Use [crate::style::validate] for diagnostics.
     /// Standalone expressions read global state from the evaluation context.
     /// A compiled document binds its declared defaults instead.
-    pub fn parse(source: &Json) -> Self {
+    pub fn from_json(source: &Json) -> Self {
         Self::compile(source, None, &mut |_, _| {})
     }
 
@@ -61,8 +67,8 @@ impl GeoJsonOptions {
                 None
             }
         });
-        let maxzoom = source["maxzoom"].as_f64().unwrap_or(18.0);
-        let mut cluster = (source["cluster"] == true).then(|| ClusterOptions::parse(source, maxzoom));
+        let max_zoom = source["maxzoom"].as_f64().unwrap_or(18.0);
+        let mut cluster = (source["cluster"] == true).then(|| ClusterOptions::parse(source, max_zoom));
         if let Some(cluster) = &mut cluster
             && let Some(properties) = source.get("clusterProperties")
         {
@@ -87,7 +93,7 @@ impl GeoJsonOptions {
             }
         }
         Self {
-            maxzoom,
+            max_zoom,
             buffer: source["buffer"].as_f64().unwrap_or(128.0),
             tolerance: source["tolerance"].as_f64().unwrap_or(0.375),
             generate_id: source["generateId"] == true,
@@ -200,7 +206,7 @@ mod tests {
     #[test]
     fn cluster_zoom_uses_the_source_default_or_rounds_the_override() {
         for (specified, expected) in [(0., 8), (3.5, 4), (-1., 0), (32., 30)] {
-            let options = GeoJsonOptions::parse(&json!({
+            let options = GeoJsonOptions::from_json(&json!({
                 "cluster":true, "maxzoom":9, "clusterMaxZoom":specified, "clusterMinPoints":1
             }));
             let cluster = options.cluster.unwrap();
@@ -210,7 +216,7 @@ mod tests {
 
     #[test]
     fn invalid_cluster_entries_do_not_discard_valid_neighbors() {
-        let options = GeoJsonOptions::parse(&json!({
+        let options = GeoJsonOptions::from_json(&json!({
             "cluster": true,
             "clusterProperties": {
                 "sum": ["+", ["get", "count"]],
@@ -224,3 +230,12 @@ mod tests {
         assert_eq!(names, ["sum", "peak"]);
     }
 }
+
+#[cfg(feature = "archive")]
+record!(GeoJsonSource { data, options });
+
+#[cfg(feature = "archive")]
+record!(GeoJsonOptions { max_zoom, buffer, tolerance, generate_id, promote_id, line_metrics, cluster, filter });
+
+#[cfg(feature = "archive")]
+record!(ClusterOptions { max_zoom, min_points, radius, properties });

@@ -13,9 +13,9 @@ fn analyze(input: J) -> FilterConstraints {
 fn required_property_and_mvt_lookup() {
     let a = analyze(json!(["all", [">=", ["zoom"], 12], ["==", ["get", "class"], "motorway"]]));
     assert!(!a.property_allows("class", None));
-    assert!(!a.property_allows("class", Some(&Value::str("track"))));
-    let table = TagTable::new(vec!["class".into()], vec![Value::str("motorway")], vec![0, 0]);
-    let properties = Properties::Tags(Arc::new(table), 0, 2);
+    assert!(!a.property_allows("class", Some(&Value::from("track"))));
+    let table = TagTable::new(vec!["class".into()], vec![Value::from("motorway")], vec![0, 0]);
+    let properties = Properties::tags(Arc::new(table), 0..2);
     assert!(!a.may_match(12.0_f64.next_down(), &properties));
     assert!(a.may_match(12., &properties));
     assert!(!a.may_match(12., &Properties::default()));
@@ -46,7 +46,7 @@ fn intersect_numeric_bounds_membership_and_exclusions() {
     assert!(a.property_allows("x", Some(&Value::Number(2.))));
     assert!(!a.property_allows("x", Some(&Value::Number(3.))));
     assert!(!a.property_allows("x", Some(&Value::Number(5.))));
-    assert!(!a.property_allows("x", Some(&Value::str("2"))));
+    assert!(!a.property_allows("x", Some(&Value::from("2"))));
     let legacy = analyze(json!(["all", ["in", "x", 1, 2, 3, "2"], ["!in", "x", 3], [">", "x", 1]]));
     let values = legacy.property_values("x").unwrap();
     assert_eq!(values.len(), 1);
@@ -93,12 +93,12 @@ fn steps_cases_matches_let_and_bound_state() {
         compile_filter(&e, Some(&ml_style_eval::GlobalState::from_values(&json!({"min":8})).unwrap())).unwrap();
     assert!(filter.filter_constraints(0.0..8.0).is_impossible());
     let a = filter.filter_constraints(8.0..10.0);
-    assert!(a.property_allows("kind", Some(&Value::str("b"))));
-    assert!(!a.property_allows("kind", Some(&Value::str("d"))));
+    assert!(a.property_allows("kind", Some(&Value::from("b"))));
+    assert!(!a.property_allows("kind", Some(&Value::from("d"))));
     assert_eq!(analyze(e).zoom_ranges().first(), Some(&(0.0..24.0)));
     let numeric = analyze(json!(["match", ["get", "x"], [1, 2], false, true]));
     assert!(!numeric.property_allows("x", Some(&Value::Number(1.))));
-    assert!(numeric.property_allows("x", Some(&Value::str("1"))));
+    assert!(numeric.property_allows("x", Some(&Value::from("1"))));
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn preserve_fallbacks_and_unknown_inputs() {
         None,
     )
     .unwrap();
-    assert!(custom.evaluate(&EvalCtx::default()).truthy());
+    assert!(custom.evaluate(&EvalCtx::default()).is_truthy());
     assert!(!custom.filter_constraints(0.0..24.).is_impossible());
 }
 
@@ -171,7 +171,7 @@ fn successful_evaluations_are_never_pruned() {
                         None,
                         Some(Value::Null),
                         Some(Value::Bool(true)),
-                        Some(Value::str("1")),
+                        Some(Value::from("1")),
                         Some(Value::Number(1.)),
                         Some(Value::Number(2.)),
                         Some(Value::Number(f64::NAN)),
@@ -180,7 +180,7 @@ fn successful_evaluations_are_never_pruned() {
                         let feature = Feature::new(Properties::Object(Arc::new(entries)));
                         for zoom in [0., 8f64.next_down(), 8., 8f64.next_up(), 12.] {
                             let ctx = EvalCtx::at_zoom(zoom).with_feature(&feature);
-                            if filter.evaluate(&ctx).truthy() {
+                            if filter.evaluate(&ctx).is_truthy() {
                                 assert!(c.may_match(zoom, &feature.properties), "{input} on {x:?} at {zoom}");
                             }
                         }
@@ -193,7 +193,7 @@ fn successful_evaluations_are_never_pruned() {
 
 #[test]
 fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
-    use ml_style_eval::{FilterBatch, plan::FilterPlan};
+    use ml_style_eval::plan::{FilterBatch, FilterPlan};
     let predicate = Arc::new(
         compile_expression(
             &json!(["all", [">", ["number", ["get", "n"]], 0], ["==", ["get", "k"], 1]]),
@@ -205,7 +205,7 @@ fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
     let feature = Feature::default();
     let ctx = EvalCtx::new(&feature);
     assert!(predicate.try_evaluate(&ctx).is_err());
-    assert!(predicate.evaluate(&ctx).truthy());
+    assert!(predicate.evaluate(&ctx).is_truthy());
     assert!(!FilterBatch::supports(&predicate));
     assert!(FilterBatch::compile(&[&predicate, &predicate]).is_empty());
     assert!(predicate.filter_equality().is_none());

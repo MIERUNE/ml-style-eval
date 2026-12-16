@@ -1,5 +1,14 @@
 //! Metadata shared by the generated declarations and caller-provided reference tables.
+use alloc::string::String;
+use alloc::vec::Vec;
 use serde_json::Value as J;
+
+pub(crate) fn violated_limit(rule: &J, n: f64) -> Option<(&'static str, f64)> {
+    if let Some(min) = rule["minimum"].as_f64().filter(|min| n < *min) {
+        return Some(("minimum", min));
+    }
+    rule["maximum"].as_f64().filter(|max| n > *max).map(|max| ("maximum", max))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Values<'a> {
@@ -21,7 +30,7 @@ impl EnumValues {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "archive"))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
         let (static_values, owned_values) = match self {
             Self::Static(values) => (*values, &[][..]),
@@ -78,6 +87,20 @@ impl<'a> Spec<'a> {
                 EnumValues::Owned(array.iter().filter_map(|v| v.as_str().map(String::from)).collect())
             }
             Values::Json(_) => EnumValues::Static(&[]),
+        }
+    }
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Reader, Result, Wire, Writer};
+    impl Wire for EnumValues {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.iter().map(String::from).collect::<Vec<_>>())
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self::Owned(r.get()?))
         }
     }
 }

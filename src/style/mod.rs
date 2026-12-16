@@ -1,8 +1,13 @@
 //! Read layer, source and resource declarations from MapLibre style JSON.
 //! The resulting layers contain the filter and property programs used for evaluation.
 
+#[cfg(feature = "archive")]
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec::Vec;
 mod analysis;
 pub(crate) mod batch;
+mod compatibility;
 mod compiler;
 mod filtered;
 mod incremental;
@@ -10,6 +15,7 @@ mod migrate;
 mod optimize;
 mod prepared;
 mod programs;
+pub(crate) use programs::Syntax;
 pub(crate) mod properties;
 pub(crate) mod root;
 #[cfg(test)]
@@ -20,7 +26,7 @@ mod validation;
 pub use crate::keys::{LayerType, Layout, Light, Paint, Projection, Sky, Terrain, values};
 pub use analysis::{SourceRequirements, StyleRequirements};
 pub use batch::Property;
-pub use compiler::{LayerDiagnostic, StyleCompiler};
+pub use compiler::StyleCompiler;
 pub use filtered::{FilteredLayer, MatchedPaint};
 pub use incremental::IncrementalCompiler;
 pub use migrate::{MigrationReport, migrate};
@@ -33,13 +39,13 @@ pub(crate) use tokens::token_ranges;
 pub use validation::{Diagnostic, DiagnosticCode, Severity, lint, validate};
 
 use crate::{Expression, Object, PropValue, Value, hash::HashMap, source::Source};
+use alloc::sync::Arc;
 use serde_json::Value as J;
-use std::sync::Arc;
 
 // Look up the original definition once per ref. Do not follow ref chains.
 // Duplicate IDs use the last definition, including forward references.
 #[derive(Default)]
-struct LayerRefs<'a>(HashMap<&'a str, &'a J>);
+struct LayerRefs<'a>(alloc::collections::BTreeMap<&'a str, &'a J>);
 
 impl<'a> LayerRefs<'a> {
     fn new(layers: &'a [J]) -> Self {
@@ -59,7 +65,7 @@ impl<'a> LayerRefs<'a> {
 
 // Only a missing parent field falls back to the child. Explicit null overrides it.
 fn inherited<'a>(layer: &'a J, parent: Option<&'a J>, key: &str) -> Option<&'a J> {
-    parent.and_then(|p| p.get(key)).or_else(|| layer.get(key))
+    parent.filter(|_| compatibility::inherits(key)).and_then(|p| p.get(key)).or_else(|| layer.get(key))
 }
 
 /// Layers in compilation order. Sharing indices refer to this order.
@@ -73,7 +79,7 @@ fn inherited<'a>(layer: &'a J, parent: Option<&'a J>, key: &str) -> Option<&'a J
 #[derive(Debug)]
 pub struct CompiledLayers<T = Layer>(Vec<T>);
 
-impl<T> std::ops::Deref for CompiledLayers<T> {
+impl<T> core::ops::Deref for CompiledLayers<T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
         &self.0
@@ -82,7 +88,7 @@ impl<T> std::ops::Deref for CompiledLayers<T> {
 
 impl<'a, T> IntoIterator for &'a CompiledLayers<T> {
     type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
+    type IntoIter = core::slice::Iter<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -90,7 +96,7 @@ impl<'a, T> IntoIterator for &'a CompiledLayers<T> {
 
 impl<T> IntoIterator for CompiledLayers<T> {
     type Item = T;
-    type IntoIter = std::vec::IntoIter<T>;
+    type IntoIter = alloc::vec::IntoIter<T>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }
@@ -267,8 +273,11 @@ impl Document {
         Self::assemble(style, compiled)
     }
 
-    /// Run [`validate`] and reuse the compiled layers and root properties.
+    /// Validate and compile a complete style using the same checks as [`validate`].
     /// On error, return all diagnostics, including warnings. Warnings alone are accepted.
+    ///
+    /// Use [`StyleCompiler::compile`] to compile only the layers without validating the full document.
+    #[doc(alias = "compile_style")]
     pub fn parse(style: J) -> Result<Document, crate::Errors<Diagnostic>> {
         let (compiled, diagnostics) = validation::check(&style, false);
         if diagnostics.iter().any(|d| d.severity == Severity::Error) {
@@ -294,7 +303,7 @@ impl Document {
                             data: src.get_mut("data").map(J::take).unwrap_or_default(),
                             options,
                         }),
-                        None => Source::parse(src),
+                        None => Source::from_json(src),
                     };
                     (id, source)
                 })
@@ -318,6 +327,7 @@ impl Document {
 
 /// Base URL and identifier for a sprite atlas. A bare URL declares the default atlas.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Sprite {
     /// Atlas identifier used to qualify image names.
     pub id: String,
@@ -354,8 +364,8 @@ pub struct Layer {
     pub(crate) source: Option<String>,
     pub(crate) source_layer: Option<String>,
     /// Inclusive lower zoom and exclusive upper zoom. Missing limits are unbounded.
-    pub(crate) minzoom: f64,
-    pub(crate) maxzoom: f64,
+    pub(crate) min_zoom: f64,
+    pub(crate) max_zoom: f64,
     /// `None` when missing or invalid; [`crate::compile_filter`] tells why it is invalid.
     pub(crate) filter: Option<Arc<Expression>>,
     pub(crate) layout: PropertyMap<Layout>,
@@ -367,10 +377,10 @@ pub struct Layer {
     pub(crate) has_uncompiled_inputs: bool,
     /// First layer with an equivalent layout declaration and feature selection.
     /// The comparison uses the original type, source, source layer, filter and layout.
-    pub(crate) same_layout: usize,
+    pub(crate) layout_group_index: usize,
     /// First equivalent layout with the same zoom limits. This adds the zoom range
     /// comparison used for MapLibre layout grouping.
-    pub(crate) same_ref: usize,
+    pub(crate) layout_zoom_group_index: usize,
 }
 
 impl Layer {
@@ -395,13 +405,13 @@ impl Layer {
     }
 
     /// Inclusive lower zoom bound.
-    pub fn minzoom(&self) -> f64 {
-        self.minzoom
+    pub fn min_zoom(&self) -> f64 {
+        self.min_zoom
     }
 
     /// Exclusive upper zoom bound.
-    pub fn maxzoom(&self) -> f64 {
-        self.maxzoom
+    pub fn max_zoom(&self) -> f64 {
+        self.max_zoom
     }
 
     /// `None` when missing or invalid; [`crate::compile_filter`] tells why it is invalid.
@@ -431,13 +441,13 @@ impl Layer {
     }
 
     /// Index of the first matching layout in the original compiled layer order.
-    pub fn same_layout(&self) -> usize {
-        self.same_layout
+    pub fn layout_group_index(&self) -> usize {
+        self.layout_group_index
     }
 
     /// Index of the first matching layout and zoom range in the original compiled layer order.
-    pub fn same_ref(&self) -> usize {
-        self.same_ref
+    pub fn layout_zoom_group_index(&self) -> usize {
+        self.layout_zoom_group_index
     }
 
     /// Look up a paint property, including its default.
@@ -463,7 +473,7 @@ impl Layer {
     /// [`StyleCompiler::with_dynamic_global_state`].
     pub fn is_hidden(&self, ctx: &crate::EvalCtx) -> bool {
         let zoom = ctx.globals.zoom;
-        if zoom < self.minzoom || zoom >= self.maxzoom {
+        if zoom < self.min_zoom || zoom >= self.max_zoom {
             return true;
         }
         let Some(visibility) = self.layout.get(Layout::Visibility) else { return false };
@@ -474,4 +484,63 @@ impl Layer {
 pub(crate) trait Builtin: Key {
     const KIND: &'static str;
     const IDS: &'static [&'static [u8]];
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Reader, Result, Wire, Writer};
+    record!(Document { light, sky, terrain, projection, sources, sprites, glyphs, layers, global_state });
+
+    record!(Sprite { id, url });
+
+    record!(Layer {
+        id,
+        ty,
+        source,
+        source_layer,
+        min_zoom,
+        max_zoom,
+        filter,
+        layout,
+        paint,
+        needs_geometry,
+        has_uncompiled_inputs,
+        layout_group_index,
+        layout_zoom_group_index
+    });
+
+    impl Document {
+        pub(crate) fn valid(&self) -> bool {
+            self.layers.iter().enumerate().all(|(i, l)| {
+                let ty = l.ty.index();
+                l.layout_group_index <= i && l.layout_zoom_group_index <= i && l.layout.valid(ty) && l.paint.valid(ty)
+            })
+        }
+    }
+    impl Wire for CompiledLayers {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.0.len())?;
+            for l in &self.0 {
+                w.put(l)?
+            }
+            Ok(())
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let n = r.count::<Layer>()?;
+            let mut v = Vec::new();
+            for _ in 0..n {
+                v.push(r.get()?)
+            }
+            Ok(Self(v))
+        }
+    }
+    impl Wire for LayerType {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.name().to_owned())
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self::parse(&r.get::<String>()?))
+        }
+    }
 }

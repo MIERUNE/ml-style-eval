@@ -6,6 +6,13 @@ Run the commands below from the repository root.
 
 - [ADR 0001. Keep the bytecode VM and remove the Cranelift JIT](adr/0001-bytecode-vm.md)
 
+## Evaluating changes to batch APIs
+
+Before extending the batch APIs, try the existing plans and scans on a real
+workload. Check that the results match the application's current implementation
+and measure the full cost of processing a batch, including input conversion,
+memory allocation and output handling.
+
 ## Public API compatibility
 
 Tag stable releases as `vX.Y.Z`. CI compares the default public API with the highest
@@ -15,6 +22,23 @@ To reproduce the comparison locally, run `cargo semver-checks --default-features
 with the relevant release tag.
 
 ## Compatibility cases
+
+Keep the upstream `v8.json` unchanged. Use [compatibility.json](../reference/compatibility.json)
+for behavior missing from its machine-readable fields. Record the upstream version and source for
+each rule. The [schema](../reference/compatibility.schema.json) describes the file for editors.
+The generator checks layer and property names, types, enum values and conflicting fallbacks against v8.
+
+- A direct `ref` inherits both groups of fields from its parent. Missing parent fields leave child
+  declarations intact. Explicit nulls override them. The compiler compares raw layout fields for
+  `layout_group_index` and adds the zoom fields for `layout_zoom_group_index`.
+- `refProperties.allowedOnRef` lists inherited fields that validation also accepts on the child. For example, a child may declare `minzoom`, but the parent's `minzoom` takes precedence when present.
+- A paint fallback with `when: "absent"` applies only to an omitted property. The renderer treats
+  an explicit null outline as declared. For symbol overlap, `when: "unset"` includes null, and
+  `booleanValues` lists the legacy results for false and true.
+
+Run `node scripts/gen-compatibility.ts > src/style/compatibility.rs` after changes. Keep independent
+examples in `tests/compatibility.rs` or the optimizer fixture. Deriving expected results from the
+same declaration would hide mistakes in the rules.
 
 Record optimizer behavior that the upstream reference tables cannot express in [`tests/compatibility/optimizer.json`](../tests/compatibility/optimizer.json). Give each case a stable name, the reason it matters, an input style, and the expected output. Include a source or reproducible observation in the reason when it depends on another implementation. `cargo test --test compatibility` checks the output, repeated optimization and layer sharing. The same fixture can cover later rewrites that rely on the recorded behavior. Use `expected_sharing` for cases that depend on a particular MapLibre layout grouping. List layer IDs in each group in document order, and list groups by their first layer.
 
@@ -41,7 +65,9 @@ Run `node scripts/test-wasm.ts` with Node 26 and the Rust `wasm32-unknown-unknow
 
 The `internal-testing` feature exposes evaluator controls, inspection methods and counters for tests and comparative benchmarks. The hidden `ml_style_eval::internal_testing` module also exposes counters with `internal-verify-vm` alone. Only `internal-verify-vm` enables automatic cross-checks. Leave it off when measuring performance.
 
-Both testing features and the APIs they expose are outside the crate’s SemVer guarantees. Style diagnostics (`LayerDiagnostic`, `StyleCompiler::compile_with_diagnostics` and `StyleCompiler::layer_diagnostics`) are available without either feature.
+With `internal-testing`, `internal_testing::backend(&expression)` reports the compile-time backend. Only `Backend::Vm` includes an instruction count.
+
+Both testing features and the APIs they expose are outside the crate’s SemVer guarantees. Style diagnostics (`Diagnostic`, `StyleCompiler::compile_with_diagnostics` and `StyleCompiler::layer_diagnostics`) are available without either feature.
 
 Native tests use `proptest` to compare the tree evaluator, intermediate representation and VM on generated numeric and boolean expressions with both object and tag-backed properties. A separate check requires the compiled evaluators to return the expected arithmetic result for each feature in a shared tag table and verifies that the VM produced bytecode. Parser tests check for panics on generated JSON and verify the exact error path after duplicating a stop in a valid nested curve.
 
@@ -76,6 +102,7 @@ node scripts/collect-tests.ts "$SPEC/test/integration/expression/tests" > tests/
 cp "$SPEC/src/reference/v8.json" reference/v8.json
 node scripts/gen-property-keys.ts reference/v8.json > src/keys.rs
 node scripts/validation-rules.ts reference/v8.json > src/style/rules.json
+node scripts/gen-compatibility.ts > src/style/compatibility.rs
 cargo test --locked
 ```
 

@@ -3,7 +3,7 @@ use ml_style_eval::style::{
     DiagnosticCode::*,
     Document,
     Severity::{self, Error, Warning},
-    validate,
+    lint, validate,
 };
 use serde_json::{Value, json};
 
@@ -73,6 +73,30 @@ fn reports_required_fields_without_mutation() {
 }
 
 #[test]
+fn source_lints_preserve_zoom_bounds_and_ignore_invalid_id_overrides() {
+    for id in [json!(42), Value::Null] {
+        let style = json!({"version":8,"sources":{"v":{
+            "type":"vector","tiles":["local"],"promoteId":id,"minzoom":10,"maxzoom":2
+        }},"layers":[]});
+        assert!(validate(&style).is_empty());
+        let issues = lint(&style);
+        expect(&issues, Warning, Structure, r#"sources["v"].promoteId"#);
+        expect(&issues, Warning, ZoomRange, r#"sources["v"].maxzoom"#);
+        assert!(issues.iter().all(|d| d.severity == Warning));
+        let doc = Document::parse(style).unwrap();
+        let source = doc.sources()[0].1.tiled().unwrap();
+        assert!(source.promote_id.is_none());
+        let tile = source.tile_json(None);
+        assert_eq!((tile.min_zoom, tile.max_zoom), (10., 2.));
+    }
+    let bad = json!({"version":8,"sources":{"v":{
+        "type":"vector","tiles":["local"],"promoteId":{"roads":42}
+    }},"layers":[]});
+    expect(&validate(&bad), Error, Structure, r#"sources["v"].promoteId["roads"]"#);
+    assert!(Document::parse(bad).is_err());
+}
+
+#[test]
 fn validates_source_declarations_and_compatibility() {
     let s = json!({"version":8,"sources":{
        "bad.name":{"type":"vector","tiles":[3],"minzoom":10,"maxzoom":9},
@@ -89,7 +113,7 @@ fn validates_source_declarations_and_compatibility() {
     ]});
     let d = validate(&s);
     expect(&d, Error, Structure, r#"sources["bad.name"].tiles"#);
-    expect(&d, Error, ZoomRange, r#"sources["bad.name"].maxzoom"#);
+    expect(&lint(&s), Warning, ZoomRange, r#"sources["bad.name"].maxzoom"#);
     expect(&d, Error, Structure, r#"sources["places"].data"#);
     expect(&d, Error, UnknownSource, "layers[0].source");
     expect(&d, Error, SourceType, "layers[1].source");
@@ -101,15 +125,15 @@ fn validates_source_declarations_and_compatibility() {
 
 #[test]
 fn checks_type_enum_array_elements_and_expression_paths() {
-    let mut s = line(json!({"line-width":"wide","line-translate":[1,false],"line-opacity":["literal",2],
-    "line-dasharray":["literal",[2,-1]],"line-blur":["+",1,"x"],"nonexistent":0}));
+    let mut s = line(json!({"line-width":"wide","line-translate":[1,false],"line-opacity":2,
+    "line-dasharray":[2,-1],"line-blur":["+",1,"x"],"nonexistent":0}));
     s["layers"][0]["layout"] = json!({"line-cap":"fake"});
     let d = validate(&s);
     expect(&d, Error, PropertyType, r#"layers[0].paint["line-width"]"#);
     expect(&d, Error, PropertyType, r#"layers[0].layout["line-cap"]"#);
     expect(&d, Error, PropertyType, r#"layers[0].paint["line-translate"][1]"#);
-    expect(&d, Error, PropertyRange, r#"layers[0].paint["line-opacity"][1]"#);
-    expect(&d, Error, PropertyRange, r#"layers[0].paint["line-dasharray"][1][1]"#);
+    expect(&d, Error, PropertyRange, r#"layers[0].paint["line-opacity"]"#);
+    expect(&d, Error, PropertyRange, r#"layers[0].paint["line-dasharray"][1]"#);
     expect(&d, Error, Compilation, r#"layers[0].paint["line-blur"][2]"#);
     expect(&d, Error, Compilation, r#"layers[0].paint["nonexistent"]"#);
 }
@@ -119,6 +143,14 @@ fn valid_forward_ref_and_invalid_ref_fields() {
     let mut s = line(json!({}));
     s["layers"].as_array_mut().unwrap().insert(0, json!({"id":"outline","ref":"road","paint":{"line-width":2}}));
     assert_eq!(validate(&s), []);
+    s["layers"][0]["minzoom"] = json!(3);
+    s["layers"][0]["maxzoom"] = json!(12);
+    assert_eq!(validate(&s), []);
+    for field in ["type", "source", "source-layer", "filter", "layout"] {
+        let mut invalid = s.clone();
+        invalid["layers"][0][field] = json!(null);
+        expect(&validate(&invalid), Error, InvalidReference, &format!("layers[0].{field}"));
+    }
     s["layers"][0]["layout"] = json!({});
     s["layers"].as_array_mut().unwrap().push(json!({"id":"next","ref":"outline"}));
     let d = validate(&s);
@@ -302,7 +334,7 @@ fn document_binds_state_in_geojson_filters_and_cluster_expressions() {
             incremental.update(style.clone()).0,
         ] {
             let Source::GeoJson(src) = &doc.sources()[0].1 else { unreachable!() };
-            assert_eq!(src.options.filter.as_ref().unwrap().evaluate(&ctx).truthy(), scale == 3);
+            assert_eq!(src.options.filter.as_ref().unwrap().evaluate(&ctx).is_truthy(), scale == 3);
             let (_, map, reduce) = &src.options.cluster.as_ref().unwrap().properties[0];
             for expr in [map, reduce] {
                 assert_eq!(expr.evaluate(&ctx).as_f64(), Some(scale as f64));
@@ -386,4 +418,73 @@ fn composite_symbol_blending_is_linear_even_with_an_exponential_base() {
             ml_style_eval::compile_property_expression(&function, &spec["layout_symbol"][name], None).unwrap();
         assert_eq!(converted.evaluate(&ctx).as_f64(), Some(5.5));
     }
+}
+
+#[test]
+fn skipped_definitions_do_not_shift_validation_paths_or_sharing_indices() {
+    let style = json!({"version":8,"sources":{},"layers":[
+        {"id":"missing"},
+        {"id":"background","type":"background"},
+        {"id":"broken","type":42},
+        {"id":"copy","ref":"background"},
+        {"id":"invalid","type":"line","source":"unknown","minzoom":10,"maxzoom":2}
+    ]});
+    let (doc, issues) = Document::parse_with_diagnostics(style.clone());
+    assert_eq!(validate(&style), issues);
+    expect(&issues, Error, Compilation, "layers[0].type");
+    expect(&issues, Error, Compilation, "layers[2].type");
+    expect(&issues, Error, UnknownSource, "layers[4].source");
+    expect(&issues, Error, ZoomRange, "layers[4].maxzoom");
+    assert_eq!(doc.layers().len(), 3);
+    assert_eq!(doc.layers()[1].layout_group_index(), 0);
+    assert_eq!(doc.layers()[1].layout_zoom_group_index(), 0);
+    assert_eq!(doc.layers()[2].layout_group_index(), 2);
+}
+
+#[test]
+fn nested_diagnostics_keep_property_and_stop_indices_in_order() {
+    let style = line(json!({
+        "line-width":{"type":"categorical","property":"class","default":"bad","stops":[
+            [{"zoom":1,"value":"a"},3],[{"zoom":1,"value":"a"},"bad"]
+        ]},
+        "line-width-transition":{"duration":-1}
+    }));
+    let issues = validate(&style);
+    let paths: Vec<_> = issues.iter().filter(|d| d.severity == Error).map(|d| d.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            r#"layers[0].paint["line-width"].default"#,
+            r#"layers[0].paint["line-width"].stops[1][1]"#,
+            r#"layers[0].paint["line-width"].stops[1][0].value"#,
+            r#"layers[0].paint["line-width-transition"].duration"#,
+        ]
+    );
+}
+
+#[test]
+fn folded_layer_values_are_lint_warnings_only() {
+    use ml_style_eval::style::lint;
+    let mut style = line(json!({
+        "line-width":["literal",-1],
+        "line-opacity":["+",1,1],
+        "line-gap-width":["/",1,0],
+        "line-dasharray":["literal",[2,-1]],
+        "line-offset":["get","offset"]
+    }));
+    style["layers"][0]["layout"] = json!({"line-cap":["concat","bo","gus"], "line-join":["literal","bogus"]});
+    assert!(validate(&style).is_empty(), "{:?}", validate(&style));
+    Document::parse(style.clone()).unwrap();
+    let d = lint(&style);
+    for path in [
+        r#"layers[0].paint["line-width"][1]"#,
+        r#"layers[0].paint["line-opacity"]"#,
+        r#"layers[0].paint["line-gap-width"]"#,
+        r#"layers[0].paint["line-dasharray"][1][1]"#,
+    ] {
+        expect(&d, Warning, PropertyRange, path);
+    }
+    expect(&d, Warning, PropertyType, r#"layers[0].layout["line-cap"]"#);
+    expect(&d, Warning, PropertyType, r#"layers[0].layout["line-join"][1]"#);
+    assert_eq!(d.len(), 6);
 }

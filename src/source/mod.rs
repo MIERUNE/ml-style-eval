@@ -1,11 +1,12 @@
 //! Read style source declarations. The caller supplies any remote TileJSON
 //! document and handles network access and data decoding.
 
+use alloc::string::String;
 mod geojson;
 mod tiled;
 
 pub use geojson::{ClusterOptions, GeoJsonOptions, GeoJsonSource};
-pub use tiled::{TileJson, TiledSource};
+pub use tiled::{DemEncoding, PromoteId, TileEncoding, TileJson, TiledSource, VectorEncoding};
 
 use serde_json::{Map, Value as Json};
 
@@ -28,14 +29,18 @@ pub enum Source {
 }
 
 impl Source {
+    /// Read a source without validation. Unknown types become [Self::Unsupported].
     /// Take ownership so inline GeoJSON, URLs and tile lists can move into the source.
-    pub fn parse(input: Json) -> Self {
+    pub fn from_json(input: Json) -> Self {
         let Json::Object(mut fields) = input else { return Self::Unsupported(String::new()) };
         let Some(Json::String(kind)) = fields.remove("type") else { return Self::Unsupported(String::new()) };
         match kind.as_str() {
-            "vector" => Self::Vector(TiledSource::parse(fields)),
-            "raster" => Self::Raster(TiledSource::parse(fields)),
-            "raster-dem" => Self::RasterDem(TiledSource::parse(fields)),
+            "vector" => {
+                let promote_id = fields.remove("promoteId");
+                Self::Vector(TiledSource::parse(fields, promote_id))
+            }
+            "raster" => Self::Raster(TiledSource::parse(fields, None)),
+            "raster-dem" => Self::RasterDem(TiledSource::parse(fields, None)),
             "geojson" => Self::GeoJson(GeoJsonSource::parse(fields)),
             "image" => Self::Image(ImageSource::parse(fields)),
             _ => Self::Unsupported(kind),
@@ -60,6 +65,7 @@ fn take_url(fields: &mut Map<String, Json>) -> Option<String> {
 
 /// An image placed at four geographic corners.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ImageSource {
     /// Location of the image resource.
     pub url: String,
@@ -71,8 +77,8 @@ impl ImageSource {
     fn parse(mut fields: Map<String, Json>) -> Self {
         let url = take_url(&mut fields).unwrap_or_default();
         let corners = fields.get("coordinates").unwrap_or(&Json::Null);
-        let coordinates = std::array::from_fn(|corner| {
-            std::array::from_fn(|axis| corners[corner][axis].as_f64().unwrap_or_default())
+        let coordinates = core::array::from_fn(|corner| {
+            core::array::from_fn(|axis| corners[corner][axis].as_f64().unwrap_or_default())
         });
         Self { url, coordinates }
     }
@@ -84,7 +90,7 @@ mod tests {
     use serde_json::{Value as J, json};
 
     fn tiled(src: J) -> TiledSource {
-        match Source::parse(src) {
+        match Source::from_json(src) {
             Source::Vector(t) | Source::Raster(t) | Source::RasterDem(t) => t,
             s => panic!("{s:?}"),
         }
@@ -92,7 +98,7 @@ mod tests {
 
     #[test]
     fn sources_are_read_by_type() {
-        let source = |ty: &str| Source::parse(json!({"type": ty, "url": "/x"}));
+        let source = |ty: &str| Source::from_json(json!({"type": ty, "url": "/x"}));
         assert!(matches!(source("vector"), Source::Vector(_)));
         assert!(matches!(source("raster"), Source::Raster(_)));
         assert!(matches!(source("raster-dem"), Source::RasterDem(_)));
@@ -103,15 +109,73 @@ mod tests {
     }
 
     #[test]
+    fn vector_encoding_preserves_explicit_defaults_and_style_precedence() {
+        let source = tiled(json!({"type":"vector","url":"tiles.json"}));
+        for doc in [None, Some(json!({"encoding":"unknown"})), Some(json!({"encoding":false}))] {
+            let meta = source.tile_json(doc.as_ref());
+            assert_eq!(meta.encoding, None);
+            assert_eq!(meta.vector_encoding(), VectorEncoding::Mvt);
+        }
+        for encoding in [VectorEncoding::Mvt, VectorEncoding::Mlt] {
+            let meta = source.tile_json(Some(&json!({"encoding":encoding.as_str()})));
+            assert_eq!(meta.encoding, Some(TileEncoding::Vector(encoding)));
+            assert_eq!(meta.vector_encoding(), encoding);
+            assert_eq!(meta.dem_encoding(), DemEncoding::Mapbox);
+        }
+        let doc = json!({"encoding":"mlt"});
+        for (value, expected) in
+            [(json!("mvt"), Some(VectorEncoding::Mvt)), (Json::Null, Some(VectorEncoding::Mlt)), (json!("bad"), None)]
+        {
+            let source = tiled(json!({"type":"vector","url":"tiles.json","encoding":value}));
+            assert_eq!(source.tile_json(Some(&doc)).encoding, expected.map(TileEncoding::Vector));
+        }
+    }
+
+    #[test]
     fn tilejson_tile_size_and_encoding() {
         // Style fields override the TileJSON raster size and DEM encoding.
         let tj = json!({"tiles": ["t/{z}/{x}/{y}.webp"], "tileSize": 512, "encoding": "terrarium"});
         let from_tilejson = tiled(json!({"type": "raster-dem", "url": "x"})).tile_json(Some(&tj));
-        assert_eq!((from_tilejson.tile_size, from_tilejson.dem_encoding()), (512.0, "terrarium"));
+        assert_eq!((from_tilejson.tile_size, from_tilejson.dem_encoding()), (512.0, DemEncoding::Terrarium));
         let overridden = tiled(json!({"type": "raster-dem", "url": "x", "tileSize": 256, "encoding": "mapbox"}))
             .tile_json(Some(&tj));
-        assert_eq!((overridden.tile_size, overridden.dem_encoding()), (256.0, "mapbox"));
-        assert_eq!(tiled(json!({"type": "raster-dem", "tiles": []})).tile_json(None).dem_encoding(), "mapbox");
+        assert_eq!((overridden.tile_size, overridden.encoding), (256.0, Some(TileEncoding::Dem(DemEncoding::Mapbox))));
+        let dem = tiled(json!({"type": "raster-dem", "tiles": []}));
+        for doc in [None, Some(json!({"encoding":"unknown"})), Some(json!({"encoding":false}))] {
+            let meta = dem.tile_json(doc.as_ref());
+            assert_eq!(meta.encoding, None);
+            assert_eq!(meta.dem_encoding(), DemEncoding::Mapbox);
+        }
+        for encoding in [DemEncoding::Mapbox, DemEncoding::Terrarium, DemEncoding::Custom] {
+            let meta = dem.tile_json(Some(&json!({"encoding":encoding.as_str()})));
+            assert_eq!(meta.encoding, Some(TileEncoding::Dem(encoding)));
+            assert_eq!(meta.dem_encoding(), encoding);
+            assert_eq!(meta.vector_encoding(), VectorEncoding::Mvt);
+        }
+    }
+
+    #[test]
+    fn vector_id_properties_survive_document_assembly() {
+        let doc = crate::style::Document::parse(json!({
+            "version":8, "layers":[], "sources":{
+                "shared":{"type":"vector","url":"tiles.json","promoteId":"fid"},
+                "mapped":{"type":"vector","tiles":["tile"],"promoteId":{"roads":"rid","water":"wid"}}
+            }
+        }))
+        .unwrap();
+        let sources = doc.into_parts().sources;
+        let ids = |name: &str| {
+            sources.iter().find(|(id, _)| id == name).unwrap().1.tiled().unwrap().promote_id.as_ref().unwrap()
+        };
+        assert_eq!(ids("shared").property_for_layer("anything"), Some("fid"));
+        assert_eq!(ids("mapped").property_for_layer("roads"), Some("rid"));
+        assert_eq!(ids("mapped").property_for_layer("water"), Some("wid"));
+        assert_eq!(ids("mapped").property_for_layer("missing"), None);
+        assert!(tiled(json!({"type":"raster","promoteId":"fid"})).promote_id.is_none());
+        assert!(tiled(json!({"type":"vector","promoteId":{"roads":42}})).promote_id.is_none());
+        let options = GeoJsonOptions::from_json(&json!({"promoteId":{"roads":"rid"}}));
+        assert_eq!(options.promote_id, None);
+        assert_eq!(GeoJsonOptions::from_json(&json!({"promoteId":"fid"})).promote_id.as_deref(), Some("fid"));
     }
 
     #[test]
@@ -130,7 +194,7 @@ mod tests {
 
     #[test]
     fn geojson_data_is_moved_out_with_the_options() {
-        let src = Source::parse(json!({
+        let src = Source::from_json(json!({
             "type": "geojson", "data": "/a.geojson", "maxzoom": 10, "cluster": true, "clusterRadius": 0,
             "clusterProperties": {"sum": ["+", ["get", "n"]]}, "filter": ["==", ["get", "k"], 1]
         }));
@@ -140,15 +204,26 @@ mod tests {
         assert_eq!((cluster.max_zoom, cluster.min_points, cluster.radius), (9, 2, 50.0));
         assert_eq!(cluster.properties.len(), 1);
         assert!(g.options.filter.is_some());
-        let empty = GeoJsonOptions::parse(&json!({"filter": []}));
+        let empty = GeoJsonOptions::from_json(&json!({"filter": []}));
         assert!(empty.filter.is_none() && empty.cluster.is_none());
     }
 
     #[test]
     fn image_coordinates_default_independently() {
-        let source = Source::parse(json!({"type":"image", "coordinates":[[1,2], [3], [null,4]]}));
+        let source = Source::from_json(json!({"type":"image", "coordinates":[[1,2], [3], [null,4]]}));
         let Source::Image(image) = source else { panic!() };
         assert_eq!(image.coordinates, [[1., 2.], [3., 0.], [0., 4.], [0., 0.]]);
+    }
+
+    #[test]
+    fn tile_zoom_bounds_preserve_source_and_document_precision() {
+        let source = tiled(json!({"type":"vector", "minzoom":1.5, "url":"tiles.json"}));
+        let metadata = json!({"minzoom":2.25, "maxzoom":300.75});
+        let merged = source.tile_json(Some(&metadata));
+        assert_eq!((merged.min_zoom, merged.max_zoom), (1.5, 300.75));
+        let raster = tiled(json!({"type":"raster","maxzoom":12.5}));
+        let merged = raster.tile_json(Some(&metadata));
+        assert_eq!((merged.min_zoom, merged.max_zoom), (2.25, 12.5));
     }
 
     #[test]
@@ -160,7 +235,20 @@ mod tests {
         let document = json!({"tiles":["template"], "minzoom":5, "maxzoom":16, "bounds":[1,2,3,4]});
         let merged = style.tile_json(Some(&document));
         assert_eq!(merged.tiles, ["template"]);
-        assert_eq!((merged.minzoom, merged.maxzoom), (5, 22));
+        assert_eq!((merged.min_zoom, merged.max_zoom), (5., 22.));
         assert_eq!(merged.bounds, None);
     }
 }
+
+#[cfg(feature = "archive")]
+variants!(Source {
+    0 => Vector(a),
+    1 => Raster(a),
+    2 => RasterDem(a),
+    3 => GeoJson(a),
+    4 => Image(a),
+    5 => Unsupported(a),
+});
+
+#[cfg(feature = "archive")]
+record!(ImageSource { url, coordinates });

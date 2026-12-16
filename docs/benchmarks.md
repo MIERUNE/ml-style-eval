@@ -115,14 +115,16 @@ Use the default build for performance measurements. The comparison runs (`intern
 ```sh
 cargo bench --bench plans -- "$style"
 cargo bench --bench plans -- --mvt 14 openmaptiles "$tile" "$style"
+node benches/wasm.ts --plans --mvt 14 openmaptiles "$tile" "$style"
 ```
 
-The native benchmark changes one line width per revision and compares validated
+The benchmark changes one line width per revision and compares validated
 full compilation with incremental updates. It excludes JSON cloning and reports
 the median of eleven revisions, plus the reuse count on the final edit.
 
-With an uncompressed tile, it also checks accepted layer IDs and JSON values
-against individual evaluation, then sums per-group median scan times over nine
+With an uncompressed tile, it compares individual evaluation, single-feature
+layer scans and bulk scans. It checks the feature index, layer index and JSON
+values of each output row, then sums per-group median scan times over nine
 rounds. It groups visible line, fill, circle and symbol layers by source-layer
 and kind. It skips layers that need coordinates because the decoder reads only
 tags, IDs and geometry types. Scans reuse prepared programs. The timings exclude

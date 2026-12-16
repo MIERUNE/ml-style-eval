@@ -190,7 +190,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ===============================================================================
 
-The cubic Bézier interpolation in src/expr.rs is adapted from
+The cubic Bézier interpolation in src/expr/interpolation.rs is adapted from
 @mapbox/unitbezier (https://github.com/mapbox/unitbezier).
 
 BSD-2-Clause

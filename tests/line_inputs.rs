@@ -1,5 +1,6 @@
 use ml_style_eval::{
-    EvalCtx, Feature, LineProgram, Properties, Value,
+    EvalCtx, Feature, Properties, Value,
+    plan::LineProgram,
     style::{Paint, StyleCompiler},
 };
 use serde_json::json;
@@ -39,7 +40,7 @@ fn line_batches_do_not_reuse_values_at_another_zoom() {
     let width = layer.paint(Paint::LineWidth);
     assert!(matches!(width.curve().stops, Cow::Borrowed([0., 10.])));
     let table = Arc::new(TagTable::new(vec!["w".into()], vec![Value::Number(2.)], vec![0, 0]));
-    let feature = Feature::new(Properties::Tags(table, 0, 2));
+    let feature = Feature::new(Properties::tags(table, 0..2));
     let program = LineProgram::build(layer).unwrap();
     let mut batch = program.batch(3.);
     let empty = EvalCtx::at_zoom(3.);

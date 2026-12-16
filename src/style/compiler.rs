@@ -1,10 +1,15 @@
+use super::validation::{Diagnostic, DiagnosticCode, Severity};
 use super::{
-    CompiledLayers, Layer, LayerRefs, LayerType, Layout, Paint, inherited,
-    programs::{Declaration, ExpressionState, Programs, compile_properties},
+    CompiledLayers, Layer, LayerRefs, LayerType, Layout, Paint,
+    compatibility::LayerInput,
+    programs::{Declaration, ExpressionState, Programs, Syntax, compile_properties},
 };
 use crate::{GlobalState, ParseError, PropValue, Value, filter::compile_filter_with_state, hash::HashMap};
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use serde_json::Value as J;
-use std::sync::Arc;
 
 impl Layer {
     /// Create a layer for the given source with all properties supplied by the built-in defaults.
@@ -24,22 +29,9 @@ impl Layer {
     }
 }
 
-/// A problem that made the compiler skip a layer, or compile part of it to a fallback: the
-/// default of a property, or no filter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct LayerDiagnostic {
-    /// Index in the original `layers` array.
-    pub layer_index: usize,
-    /// ID of the layer, if present.
-    pub layer_id: Option<String>,
-    /// Location within the layer, including the expression argument when available.
-    pub path: String,
-    /// The property or expression compiler's message.
-    pub message: String,
-}
-
 /// Compile style layers using the document's initial state and inherited declarations.
+///
+/// For full-document validation and compilation, use [`Document::parse`](super::Document::parse).
 ///
 /// The compiler borrows the style. Compiled layers own their data and can outlive it.
 ///
@@ -118,7 +110,7 @@ impl<'a> StyleCompiler<'a> {
     }
 
     /// Return compiled layers in their original order, omitting entries without a layer type.
-    /// [`Layer::same_layout`] and [`Layer::same_ref`] refer to this original order.
+    /// [`Layer::layout_group_index`] and [`Layer::layout_zoom_group_index`] index the returned collection after omissions.
     /// Consume the collection in order to preserve these indices.
     pub fn compile(&self) -> CompiledLayers {
         CompiledLayers(self.compile_reporting(&mut |_, _, _| {}))
@@ -127,10 +119,10 @@ impl<'a> StyleCompiler<'a> {
     /// Keep the original programs and prepare additional paint expressions for
     /// features passing each layer's filter. Recompile after editing the style.
     /// Custom property references use the original programs throughout.
-    /// Sharing indices refer to the original order, as in [`Self::compile`].
+    /// Sharing indices refer to the returned collection, as in [`Self::compile`].
     pub fn compile_filtered(&self) -> CompiledLayers<super::FilteredLayer> {
         let mut plans = super::filtered::Specializations::default();
-        let layers = self.compile_layers(None, &mut |_, _, _| {}, |i, layer, paint| {
+        let layers = self.compile_layers(None, &mut |_, _, _| {}, |_, i, layer, paint| {
             if self.spec.is_none() {
                 plans.collect(i, layer, paint);
             }
@@ -144,43 +136,50 @@ impl<'a> StyleCompiler<'a> {
     /// the layer type's property table. Properties of layer types missing from the table are
     /// not compiled, so not reported either.
     ///
+    /// Each error has code [`DiagnosticCode::Compilation`] and a document-relative path
+    /// such as `layers[2].filter`, matching [`validate`](super::validate).
     /// Locations refer to the layer receiving the value, including values inherited through
     /// `ref`. This reports what compilation meets and does not validate the full style
     /// document.
-    pub fn compile_with_diagnostics(&self) -> (CompiledLayers, Vec<LayerDiagnostic>) {
-        self.compile_cached(None)
+    pub fn compile_with_diagnostics(&self) -> (CompiledLayers, Vec<Diagnostic>) {
+        self.compile_cached(None, |_| {})
     }
 
     pub(super) fn compile_cached(
         &self,
         reuse: Option<super::incremental::Reuse<'a>>,
-    ) -> (CompiledLayers, Vec<LayerDiagnostic>) {
+        mut record_source: impl FnMut(usize),
+    ) -> (CompiledLayers, Vec<Diagnostic>) {
         let mut diagnostics = Vec::new();
         let layers = self.compile_layers(
             reuse,
             &mut |layer_index, path, message| {
-                let layer_id = self.layers[layer_index]["id"].as_str().map(str::to_owned);
-                diagnostics.push(LayerDiagnostic { layer_index, layer_id, path, message });
+                diagnostics.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: DiagnosticCode::Compilation,
+                    path: format!("layers[{layer_index}].{path}"),
+                    message,
+                });
             },
-            |_, _, _| {},
+            |source, _, _, _| record_source(source),
         );
         (CompiledLayers(layers), diagnostics)
     }
 
     /// The problems [`compile_with_diagnostics`](Self::compile_with_diagnostics) reports.
-    pub fn layer_diagnostics(&self) -> Vec<LayerDiagnostic> {
+    pub fn layer_diagnostics(&self) -> Vec<Diagnostic> {
         self.compile_with_diagnostics().1
     }
 
     fn compile_reporting(&self, report: &mut dyn FnMut(usize, String, String)) -> Vec<Layer> {
-        self.compile_layers(None, report, |_, _, _| {})
+        self.compile_layers(None, report, |_, _, _, _| {})
     }
 
     fn compile_layers(
         &self,
         reuse: Option<super::incremental::Reuse<'a>>,
         report: &mut dyn FnMut(usize, String, String),
-        mut finish: impl FnMut(usize, &Layer, &J),
+        mut finish: impl FnMut(usize, usize, &Layer, &J),
     ) -> Vec<Layer> {
         let mut layers = Vec::with_capacity(self.layers.len());
         let mut layouts = HashMap::default();
@@ -189,7 +188,7 @@ impl<'a> StyleCompiler<'a> {
         programs.reuse = reuse;
         for (index, definition) in self.layers.iter().enumerate() {
             let input = LayerInput::new(definition, self.parents.parent(definition));
-            let Some(name) = input.ty.as_str() else {
+            let Some(name) = input.ty.and_then(J::as_str) else {
                 report(index, "type".into(), "Expected a string layer type. The layer is skipped.".into());
                 continue;
             };
@@ -199,10 +198,23 @@ impl<'a> StyleCompiler<'a> {
             let mut layer = compile_layer_as(self.spec, state, input, ty, &mut programs, &mut report);
             // Preserve missing vs explicit null and compare the original JSON, including
             // nested expressions. A ref group refines a layout group by its zoom bounds.
-            layer.same_layout = *layouts.entry(input.layout_key()).or_insert(layers.len());
-            let key = (layer.same_layout, input.minzoom, input.maxzoom);
-            layer.same_ref = *refs.entry(key).or_insert(layers.len());
-            finish(layers.len(), &layer, input.paint);
+            let layout = input.layout_key();
+            let zoom = input.zoom_key();
+            // Never hash or compare an over-depth declaration, even after it
+            // fell back to a default. A layout wraps each expression in a map.
+            let bounded = |value: &J| match value.as_object() {
+                Some(fields) => fields.values().all(|v| crate::check_expression_depth(v).is_ok()),
+                None => crate::check_expression_depth(value).is_ok(),
+            };
+            if layout.iter().chain(&zoom).flatten().copied().all(bounded) {
+                layer.layout_group_index = *layouts.entry(LayoutKey(layout)).or_insert(layers.len());
+                let key = (layer.layout_group_index, zoom);
+                layer.layout_zoom_group_index = *refs.entry(key).or_insert(layers.len());
+            } else {
+                layer.layout_group_index = layers.len();
+                layer.layout_zoom_group_index = layers.len();
+            }
+            finish(index, layers.len(), &layer, input.paint);
             layers.push(layer);
         }
         layers
@@ -212,48 +224,24 @@ impl<'a> StyleCompiler<'a> {
 /// Receives the location within the layer and the message of each problem compiling it.
 pub(super) type Report<'r> = &'r mut dyn FnMut(String, String);
 
-// Borrow the same raw fields for compilation and grouping. An omitted property
-// and an explicit null must remain distinct in both grouping keys.
-#[derive(Clone, Copy)]
-struct LayerInput<'a> {
-    ty: &'a J,
-    source: Option<&'a J>,
-    source_layer: Option<&'a J>,
-    filter: Option<&'a J>,
-    layout: Option<&'a J>,
-    minzoom: Option<&'a J>,
-    maxzoom: Option<&'a J>,
-    id: &'a J,
-    paint: &'a J,
-}
+#[derive(Eq)]
+struct LayoutKey<'a, const N: usize>([Option<&'a J>; N]);
 
-impl<'a> LayerInput<'a> {
-    fn new(layer: &'a J, parent: Option<&'a J>) -> Self {
-        let get = |key| inherited(layer, parent, key);
-        Self {
-            ty: get("type").unwrap_or(&J::Null),
-            source: get("source"),
-            source_layer: get("source-layer"),
-            filter: get("filter"),
-            layout: get("layout"),
-            minzoom: get("minzoom"),
-            maxzoom: get("maxzoom"),
-            id: &layer["id"],
-            paint: &layer["paint"],
-        }
-    }
-
-    fn layout_key(&self) -> LayoutKey<'a> {
-        LayoutKey([Some(self.ty), self.source, self.source_layer, self.filter, self.layout])
+impl<const N: usize> PartialEq for LayoutKey<'_, N> {
+    fn eq(&self, other: &Self) -> bool {
+        // The layout declaration order is immaterial. Inside each property and
+        // the filter, expressions can observe object order and the sign of zero.
+        self.0.iter().zip(&other.0).all(|(&a, &b)| match (a, b) {
+            (Some(J::Object(a)), Some(J::Object(b))) => {
+                a.len() == b.len() && a.iter().all(|(key, value)| b.get(key).map(Syntax) == Some(Syntax(value)))
+            }
+            _ => a.map(Syntax) == b.map(Syntax),
+        })
     }
 }
 
-// Hash the JSON values without the sorting that serde_json does for objects.
-#[derive(PartialEq, Eq)]
-struct LayoutKey<'a>([Option<&'a J>; 5]);
-
-impl std::hash::Hash for LayoutKey<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+impl<const N: usize> core::hash::Hash for LayoutKey<'_, N> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         for value in self.0 {
             match value {
                 Some(value) => crate::hash::hash_json(value, state),
@@ -313,15 +301,15 @@ fn compile_layer_as<'a>(
         ty,
         source: layer.source.and_then(J::as_str).map(String::from),
         source_layer: layer.source_layer.and_then(J::as_str).map(String::from),
-        minzoom: layer.minzoom.and_then(J::as_f64).unwrap_or(f64::NEG_INFINITY),
-        maxzoom: layer.maxzoom.and_then(J::as_f64).unwrap_or(f64::INFINITY),
+        min_zoom: layer.minzoom.and_then(J::as_f64).unwrap_or(f64::NEG_INFINITY),
+        max_zoom: layer.maxzoom.and_then(J::as_f64).unwrap_or(f64::INFINITY),
         filter,
         layout,
         paint,
         needs_geometry,
         has_uncompiled_inputs,
-        same_layout: 0,
-        same_ref: 0,
+        layout_group_index: 0,
+        layout_zoom_group_index: 0,
     }
 }
 

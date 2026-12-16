@@ -1,8 +1,102 @@
 use ml_style_eval::{
-    EvalCtx, Value, compile_expression,
+    EvalCtx, Feature, GeometryType, GlobalState, Value, compile_expression, compile_filter,
+    plan::FilterBatch,
     style::{DiagnosticCode, Document, Severity, validate},
 };
 use serde_json::{Value as Json, json};
+
+#[test]
+fn string_conversions_preserve_text_and_js_truthiness() {
+    use ml_style_eval::value::Formatted;
+
+    for text in ["", "0", "道路"] {
+        let borrowed = Value::from(text);
+        let owned: Value = text.to_owned().into();
+        assert_eq!(borrowed.as_str(), Some(text));
+        assert!(borrowed.strict_eq(&owned));
+        assert_eq!(owned.is_truthy(), !text.is_empty());
+        let label = Formatted::from(text.to_owned());
+        assert_eq!(label.sections.len(), 1);
+        assert_eq!(label.sections[0].text, text);
+    }
+}
+
+#[test]
+fn prepared_scan_uses_the_callers_zoom_and_preserves_errors() {
+    use ml_style_eval::analysis::ExpressionInfo;
+
+    let expr = compile_expression(
+        &json!(["step", ["zoom"], 2, 10, ["number", ["get", "width"]]]),
+        &json!({"type":"number","default":1}),
+        None,
+    )
+    .unwrap();
+    let info: ExpressionInfo = expr.explain();
+    assert_eq!(info.result_type, "number");
+    let prepared = expr.prepare_zoom(12.);
+    let mut scan = prepared.scan();
+    let missing = Feature::default();
+    for zoom in [12., 9., 12.] {
+        let ctx = EvalCtx::at_zoom(zoom).with_feature(&missing);
+        let result = expr.try_evaluate(&ctx).map(|v| v.as_f64());
+        assert_eq!(result.is_err(), zoom >= 10.);
+        assert_eq!(scan.try_evaluate(&ctx).map(|v| v.as_f64()), result);
+        assert_eq!(scan.evaluate(&ctx).as_f64(), Some(if zoom >= 10. { 1. } else { 2. }));
+    }
+}
+
+#[test]
+fn legacy_conversion_checks_numeric_labels_before_building_the_expression() {
+    use ml_style_eval::{ParseErrors, convert_function};
+    let spec = json!({"type":"number","expression":{"interpolated":true}});
+    let input: Json = serde_json::from_str(r#"{"stops":[[0,2],[-0.0,2],[1,4],[1e0,4]]}"#).unwrap();
+    let converted: Result<Json, ParseErrors> = convert_function(&input, &spec);
+    assert_eq!(converted.unwrap(), json!(["interpolate", ["linear"], ["zoom"], 0, 2, 1, 4]));
+
+    let conflict: Json = serde_json::from_str(r#"{"stops":[[1,2],[1.0,3]]}"#).unwrap();
+    assert_eq!(convert_function(&conflict, &spec).unwrap_err()[0].path, "stops[1][0]");
+    let overflow: Json = serde_json::from_str(r#"{"stops":[[1e400,2]]}"#).unwrap();
+    assert!(convert_function(&overflow, &spec).is_err());
+}
+
+#[test]
+fn document_state_can_be_bound_or_supplied_at_evaluation_time() {
+    let doc = Document::parse(json!({
+        "version":8, "sources":{}, "layers":[], "state":{"visible":{"default":true}}
+    }))
+    .unwrap();
+    let input = json!(["==", ["global-state", "visible"], true]);
+    let bound = compile_filter(&input, Some(doc.global_state())).unwrap();
+    let dynamic = compile_filter(&input, None).unwrap();
+    let defaults = EvalCtx::default().with_global_state(doc.global_state().clone());
+    let hidden = EvalCtx::default().with_global_state(GlobalState::from_values(&json!({"visible":false})).unwrap());
+    assert!(dynamic.try_evaluate(&defaults).unwrap().is_truthy());
+    assert!(!dynamic.try_evaluate(&hidden).unwrap().is_truthy());
+    assert!(bound.try_evaluate(&hidden).unwrap().is_truthy());
+}
+
+#[test]
+fn typed_geometry_filters_agree_across_individual_and_batch_evaluation() {
+    let unknown = compile_filter(&json!(["==", ["geometry-type"], "Unknown"]), None).unwrap();
+    let line = compile_filter(&json!(["==", "$type", "LineString"]), None).unwrap();
+    let filters = [&unknown, &line];
+    let batches = FilterBatch::compile(&filters);
+    assert_eq!(batches.len(), 1);
+    let (range, batch) = &batches[0];
+    assert_eq!(range, &(0..2));
+    assert_eq!(batch.slots().count(), filters.len());
+    let missing = Feature::default();
+    assert!(!unknown.try_evaluate(&EvalCtx::new(&missing)).unwrap().is_truthy());
+    for code in 0..=3 {
+        let ty = GeometryType::from_mvt(code).unwrap();
+        let feature = Feature::default().with_geometry_type(ty);
+        let result = batch.evaluate(0., ty, &feature.properties);
+        for ((slot, filter), expected) in batch.slots().zip(filters).zip([code == 0, code == 2]) {
+            assert_eq!(filter.try_evaluate(&EvalCtx::new(&feature)).unwrap().is_truthy(), expected);
+            assert_eq!(result.get(slot), Some(expected));
+        }
+    }
+}
 
 #[test]
 fn out_of_range_document_numbers_have_paths() {
@@ -134,5 +228,50 @@ fn source_zooms_and_coordinates_require_finite_numbers() {
         let (doc, issues) = Document::parse_with_diagnostics(style);
         assert_eq!(issues, diagnostics);
         assert_eq!(doc.sources().len(), 1);
+    }
+}
+
+#[test]
+fn numeric_defaults_must_fit_a_finite_double() {
+    let spec: Json =
+        serde_json::from_str(r#"{"type":"number","default":1e400,"property-type":"data-driven"}"#).unwrap();
+    for compile in [compile_expression, ml_style_eval::compile_property_expression] {
+        let errors = compile(&json!(["get", "n"]), &spec, None).err().unwrap();
+        assert_eq!(errors[0].path, "default");
+        assert!(errors[0].message.contains("finite"));
+    }
+}
+
+#[cfg(not(feature = "std"))]
+#[test]
+fn mixed_dependencies_keep_libm_for_folded_and_dynamic_math() {
+    let x = 0.247_f64;
+    for input in [json!(x), json!(["zoom"])] {
+        let expr = compile_expression(&json!(["sin", input]), &json!({"type":"number"}), None).unwrap();
+        let actual = expr.try_evaluate(&EvalCtx::at_zoom(x)).unwrap().as_f64().unwrap();
+        assert_eq!(actual.to_bits(), libm::sin(x).to_bits());
+    }
+}
+
+#[cfg(feature = "archive")]
+#[test]
+fn archived_geojson_preserves_depth_and_reserved_property_names() {
+    use ml_style_eval::{archive::Archive, source::Source};
+
+    let mut nested = json!(123);
+    for _ in 0..126 {
+        nested = Json::Array(vec![nested]);
+    }
+    let mut reserved = Json::Object(Default::default());
+    reserved["$serde_json::private::Number"] = json!("123");
+    for properties in [json!({"nested": nested}), reserved] {
+        let mut style = json!({"version":8,"sources":{"s":{"type":"geojson",
+            "data":{"type":"Feature","geometry":null}}},"layers":[]});
+        style["sources"]["s"]["data"]["properties"] = properties.clone();
+        let doc = Document::parse(style).unwrap();
+        let bytes = doc.to_archive().unwrap().to_bytes().unwrap();
+        let restored = Document::from_archive(Archive::from_bytes(&bytes).unwrap()).unwrap();
+        let Source::GeoJson(source) = &restored.sources()[0].1 else { panic!("expected GeoJSON") };
+        assert_eq!(source.data["properties"], properties);
     }
 }

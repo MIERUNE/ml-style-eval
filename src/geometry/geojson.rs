@@ -3,8 +3,10 @@
 
 use super::{P as Position, SimpleGeometry};
 use crate::GeometryType;
+use crate::math;
+use alloc::vec::Vec;
+use core::slice;
 use serde_json::Value as Json;
-use std::slice;
 
 type Polygon = Vec<Vec<Position>>;
 
@@ -148,7 +150,7 @@ impl crate::Feature {
     /// assert_eq!(distance.evaluate(&ctx).as_f64(), Some(0.0));
     /// ```
     pub fn with_geojson_geometry(self, geometry: &Json, tile: crate::CanonicalTileId) -> Option<Self> {
-        let world = 2f64.powi(i32::from(tile.z)) * super::EXTENT;
+        let world = math::powi(2.0, i32::from(tile.z)) * super::EXTENT;
         let origin = [f64::from(tile.x) * super::EXTENT, f64::from(tile.y) * super::EXTENT];
         let project = |input: &Json| {
             let p = position(input)?;

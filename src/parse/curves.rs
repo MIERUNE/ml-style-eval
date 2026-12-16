@@ -2,10 +2,12 @@
 
 use super::{J, ParseCtx};
 use crate::color::ColorSpace;
-use crate::expression::{ColorStops, Expr, InterpolateNode, Interpolation, Node};
+use crate::expr::{ColorStops, Expr, InterpolateNode, Interpolation, Node};
 use crate::types::Type;
 use crate::value::Value;
-use std::sync::Arc;
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 impl ParseCtx<'_> {
     fn parse_interpolation_method(&self, method: Option<&J>) -> Option<Interpolation> {

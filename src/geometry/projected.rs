@@ -1,6 +1,7 @@
 //! Bounds for consecutive edges of a projected `within` polygon. Each
 //! projected vertex is stored once, even at the boundary of two blocks.
 use super::{BBox, P, bounds, point_in_edges, segments_cross_strictly, tile_coordinates, update_bbox};
+use alloc::vec::Vec;
 
 const EDGES: usize = 16;
 
@@ -76,7 +77,7 @@ impl Polygon {
 mod tests {
     use super::*;
     use crate::geometry::{EMPTY_BBOX, EXTENT, point_within_polygon};
-    use std::f64::consts::TAU;
+    use core::f64::consts::TAU;
 
     #[test]
     fn blocks_match_full_scans_for_points_and_segments() {

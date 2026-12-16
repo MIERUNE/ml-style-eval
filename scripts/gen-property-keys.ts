@@ -52,6 +52,8 @@ const out: string[] = [
     '',
     'use crate::spec::{DefaultValue, Spec, Values};',
     'use crate::style::Key;',
+    'use alloc::string::String;',
+    'use alloc::string::ToString;',
     '',
     '/// Kind of layer declared by the style.',
     '#[non_exhaustive]',
@@ -301,6 +303,6 @@ if (definitions.size > 255) throw Error('Too many definitions for u8 indices');
 out.push('', '#[rustfmt::skip]', `pub(crate) static SPECS: [Spec<'static>; ${definitions.size}] = [`);
 out.push(...definitions.keys());
 out.push('];', '', '#[rustfmt::skip]',
-    `pub(crate) static DEFAULTS: std::sync::LazyLock<[serde_json::Value; ${defaults.size}]> = std::sync::LazyLock::new(|| [`,
+    `pub(crate) static DEFAULTS: crate::sync::LazyLock<[serde_json::Value; ${defaults.size}]> = crate::sync::LazyLock::new(|| [`,
     ...[...defaults.keys()].map(d => `    serde_json::json!(${d}),`), ']);');
 process.stdout.write(`${out.join('\n')}\n`);

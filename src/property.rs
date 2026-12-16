@@ -2,7 +2,9 @@
 
 use crate::function::LegacyFunction;
 use crate::{Dependencies, EvalCtx, Expression, Interpolation, Kind, Value};
-use std::{borrow::Cow, sync::Arc};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use alloc::{borrow::Cow, sync::Arc};
 
 const INITIAL_NUMBER_BUCKETS: usize = 8;
 const MAX_NUMBER_BUCKETS: usize = 128;
@@ -129,6 +131,17 @@ impl PropValue {
         }
     }
 
+    /// Return the raw expression result or its runtime error before default substitution.
+    /// Constants and legacy functions return their normal values, including any
+    /// fallback selected by the legacy function itself.
+    pub fn try_evaluate(&self, ctx: &EvalCtx) -> Result<Value, crate::RuntimeError> {
+        match &self.0 {
+            PropertyRepr::Expr(expression) => expression.try_evaluate(ctx),
+            PropertyRepr::Constant(value) => Ok(value.clone()),
+            PropertyRepr::Function(function) => Ok(function.evaluate(ctx)),
+        }
+    }
+
     /// Describe the zoom dependency and thresholds of the outer camera curve.
     /// Expressions borrow the compiled stops. Legacy functions extract them from the stop table.
     ///
@@ -206,7 +219,7 @@ fn result_index(input: u64, zoom: u64) -> usize {
 fn grow_number_cache(results: &mut Vec<[Option<NumberResult>; 2]>) {
     results.resize(MAX_NUMBER_BUCKETS, [None; 2]);
     for old_index in 0..INITIAL_NUMBER_BUCKETS {
-        let entries = std::mem::take(&mut results[old_index]);
+        let entries = core::mem::take(&mut results[old_index]);
         // An entry's new index has the same low bits as its old index, so
         // it cannot move into another bucket that still needs to be visited.
         for entry in entries.into_iter().rev().flatten() {
@@ -221,14 +234,14 @@ pub(super) struct NumberInput {
     key: Arc<str>,
     direct: bool,
     zoom: bool,
-    curve: Option<Arc<crate::expression::InterpolateNode>>,
+    curve: Option<Arc<crate::expr::InterpolateNode>>,
 }
 
 // The outer cache remains keyed by exact zoom. On misses within a stop
 // interval only the factor changes, so keep a second, bounded table of
 // endpoint values. Both tables belong to a single property scan.
 struct Curve<'a> {
-    node: &'a crate::expression::InterpolateNode,
+    node: &'a crate::expr::InterpolateNode,
     pairs: Vec<Option<Endpoints>>,
     last: f64,
     interval: Option<(usize, f64)>,
@@ -242,7 +255,7 @@ struct Endpoints {
 }
 
 impl<'a> Curve<'a> {
-    fn new(node: &'a crate::expression::InterpolateNode) -> Self {
+    fn new(node: &'a crate::expr::InterpolateNode) -> Self {
         Self { pairs: vec![], node, last: f64::NAN, interval: None }
     }
 
@@ -285,10 +298,8 @@ impl<'a> Curve<'a> {
 }
 
 impl NumberInput {
-    fn curve(e: &Expression, zoom_reads: usize) -> Option<Arc<crate::expression::InterpolateNode>> {
-        // The key walk includes all let bindings. The input of the curve
-        // must account for the only zoom read in the entire expression.
-        if zoom_reads != 1 {
+    fn curve(e: &Expression) -> Option<Arc<crate::expr::InterpolateNode>> {
+        if !e.single_zoom_read {
             return None;
         }
         let mut root = &e.expr;
@@ -309,13 +320,9 @@ impl NumberInput {
         }
         let mut input = None;
         let mut multiple = false;
-        let mut zoom_reads = 0;
-        e.visit_inputs(
-            &mut |key| {
-                multiple |= input.get_or_insert_with(|| key.clone()) != key;
-            },
-            &mut |deps| zoom_reads += usize::from(deps.contains(Dependencies::ZOOM)),
-        )?;
+        e.visit_property_keys(&mut |key| {
+            multiple |= input.get_or_insert_with(|| key.clone()) != key;
+        })?;
         if multiple {
             return None;
         }
@@ -325,7 +332,7 @@ impl NumberInput {
         let direct = matches!(&e.expr.node, crate::Node::Assertion { args, .. }
             if matches!(args.as_slice(), [crate::Expr { node: crate::Node::Compound { name, args, .. }, .. }]
                 if *name == "get" && args.len() == 1));
-        Some(Self { key: input?, direct, curve: Self::curve(e, zoom_reads), zoom: deps.contains(Dependencies::ZOOM) })
+        Some(Self { key: input?, direct, curve: Self::curve(e), zoom: deps.contains(Dependencies::ZOOM) })
     }
 }
 
@@ -383,11 +390,11 @@ impl NumberEvaluator<'_> {
         let (Some(input), Some(feature)) = (self.input, ctx.feature) else {
             return evaluate();
         };
-        let Some(Value::Number(n)) = feature.properties.get(&input.key) else {
+        let Some(crate::PropertyRef::Number(n)) = feature.properties.get(&input.key) else {
             return evaluate();
         };
         if input.direct && !n.is_nan() {
-            return Some(*n);
+            return Some(n);
         }
         // Preserve signed zero and the actual zoom, including fractional stops.
         let z = if input.zoom { zoom.to_bits() } else { 0 };
@@ -452,7 +459,7 @@ mod tests {
         let p = PropValue::from(expr);
         let mut scan = p.number_evaluator_at_zoom(2.);
         let other = p.number_evaluator();
-        assert!(std::ptr::eq(scan.input.unwrap(), other.input.unwrap()));
+        assert!(core::ptr::eq(scan.input.unwrap(), other.input.unwrap()));
         use crate::Feature;
         let Value::Object(props) = Value::from_json(&json!({"v": 8})) else { unreachable!() };
         let f = Feature { properties: crate::Properties::Object(props), ..Default::default() };
@@ -490,3 +497,16 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "archive")]
+wrapper!(PropValue);
+
+#[cfg(feature = "archive")]
+variants!(PropertyRepr {
+    0 => Constant(a),
+    1 => Expr(a),
+    2 => Function(a),
+});
+
+#[cfg(feature = "archive")]
+record!(NumberInput { key, direct, zoom, curve });

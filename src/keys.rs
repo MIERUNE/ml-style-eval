@@ -4,6 +4,8 @@
 
 use crate::spec::{DefaultValue, Spec, Values};
 use crate::style::Key;
+use alloc::string::String;
+use alloc::string::ToString;
 
 /// Kind of layer declared by the style.
 #[non_exhaustive]
@@ -2334,7 +2336,7 @@ pub(crate) static SPECS: [Spec<'static>; 68] = [
 ];
 
 #[rustfmt::skip]
-pub(crate) static DEFAULTS: std::sync::LazyLock<[serde_json::Value; 43]> = std::sync::LazyLock::new(|| [
+pub(crate) static DEFAULTS: crate::sync::LazyLock<[serde_json::Value; 43]> = crate::sync::LazyLock::new(|| [
     serde_json::json!("visible"),
     serde_json::json!("butt"),
     serde_json::json!("miter"),

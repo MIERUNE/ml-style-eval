@@ -1,8 +1,11 @@
 //! Infer a shared result type and index match labels in source order.
 
 use super::{Annotation, J, ParseCtx};
-use crate::expression::{Cases, Expr, Node};
+use crate::expr::{Cases, Expr, Node};
+use crate::math;
 use crate::types::{Type, is_subtype};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 impl ParseCtx<'_> {
     pub(super) fn parse_case(&self, args: &[J]) -> Option<Expr> {
@@ -54,7 +57,7 @@ impl ParseCtx<'_> {
         // switch to a tree on the first inversion to avoid quadratic shifts.
         enum Labels<K> {
             Sorted(Vec<(K, u32)>),
-            Tree(std::collections::BTreeMap<K, u32>),
+            Tree(alloc::collections::BTreeMap<K, u32>),
         }
         impl<K: Ord> Labels<K> {
             fn insert(&mut self, key: K, output: u32) -> bool {
@@ -63,7 +66,7 @@ impl ParseCtx<'_> {
                         v.push((key, output));
                         return true;
                     }
-                    *self = Self::Tree(std::mem::take(v).into_iter().collect());
+                    *self = Self::Tree(core::mem::take(v).into_iter().collect());
                 }
                 let Self::Tree(t) = self else { unreachable!() };
                 t.insert(key, output).is_none()
@@ -83,7 +86,7 @@ impl ParseCtx<'_> {
         while i < args.len() - 1 {
             let labels = match &args[i] {
                 J::Array(a) => a.as_slice(),
-                l => std::slice::from_ref(l),
+                l => core::slice::from_ref(l),
             };
             let lctx = self.child(i, None);
             if labels.is_empty() {
@@ -96,7 +99,7 @@ impl ParseCtx<'_> {
                         let Some(n) = n.as_f64().filter(|n| n.abs() <= 9007199254740991.0) else {
                             return lctx.fail("Branch labels must be integers no larger than 9007199254740991.", &[]);
                         };
-                        if n.floor() != n {
+                        if math::floor(n) != n {
                             return lctx.fail("Numeric branch labels must be integer values.", &[]);
                         }
                         // Safe integers round-trip exactly and both signs of zero map to 0.

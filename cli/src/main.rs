@@ -49,10 +49,9 @@ fn explain(expression: &Expression) -> J {
     .filter_map(|(flag, name)| plan.dependencies.contains(flag).then_some(name))
     .collect::<Vec<_>>();
     let execution = match plan.execution {
-        ExecutionPath::Vm { instructions } => {
-            json!({"backend":"Vm","instructions":instructions})
-        }
-        other => json!({"backend":format!("{other:?}")}),
+        ExecutionPath::Constant => "constant",
+        ExecutionPath::Compiled => "compiled",
+        _ => "interpreted",
     };
     json!({
         "type": plan.result_type, "execution": execution, "properties": keys(plan.properties),
@@ -64,9 +63,9 @@ fn property(p: &PropValue) -> J {
     if let Some(expr) = p.as_expression() {
         explain(expr)
     } else if let Some(value) = p.as_literal() {
-        json!({"constant":value.to_json()})
+        json!({"execution":"constant","constant":value.to_json()})
     } else {
-        json!({"legacy":true,"properties":keys(p.property_keys())})
+        json!({"execution":"interpreted","legacy":true,"properties":keys(p.property_keys())})
     }
 }
 

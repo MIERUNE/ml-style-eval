@@ -1,4 +1,6 @@
 //! Offline checks for document structure and the declarations used by this evaluator.
+use alloc::string::String;
+use alloc::vec::Vec;
 mod document;
 mod legacy;
 mod literals;
@@ -9,13 +11,15 @@ pub(super) fn descending_stop(previous: Option<f64>, current: f64) -> bool {
 }
 
 use super::{CompiledStyle, Layer, LayerType, StyleCompiler, inherited};
-use crate::{Node, Value};
+use crate::sync::LazyLock;
+use crate::{Node, Value, spec::violated_limit};
+use alloc::collections::BTreeSet;
 pub(super) use literals::spec as property_spec;
 use serde_json::Value as J;
-use std::{collections::BTreeSet, sync::LazyLock};
 
-static RULES: LazyLock<J> =
-    LazyLock::new(|| serde_json::from_slice(include_bytes!("rules.json")).expect("generated rules"));
+// `FromStr` for `Value` is compiled once in serde_json, so applications that parse
+// styles the same way share the parser. A generic `from_slice` adds another copy.
+static RULES: LazyLock<J> = LazyLock::new(|| include_str!("rules.json").parse().expect("generated rules"));
 
 fn known_source(kind: &str) -> bool {
     matches!(kind, "vector" | "raster" | "raster-dem" | "geojson" | "image" | "video")
@@ -25,13 +29,6 @@ pub(super) fn paint_transition(ty: &str, name: &str) -> bool {
     name.strip_suffix("-transition").is_some_and(|base| RULES[format!("paint_{ty}")][base]["transition"] == true)
 }
 
-fn violated_limit(rule: &J, n: f64) -> Option<(&'static str, f64)> {
-    if let Some(min) = rule["minimum"].as_f64().filter(|min| n < *min) {
-        return Some(("minimum", min));
-    }
-    rule["maximum"].as_f64().filter(|max| n > *max).map(|max| ("maximum", max))
-}
-
 pub(super) fn paint_literal_in_range(ty: &str, name: &str, value: &J) -> bool {
     value[0] != "literal"
         || value[1].as_f64().is_none_or(|n| violated_limit(&RULES[format!("paint_{ty}")][name], n).is_none())
@@ -39,6 +36,7 @@ pub(super) fn paint_literal_in_range(ty: &str, name: &str, value: &J) -> bool {
 
 /// Errors identify invalid input. Warnings identify compatibility or usage issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Severity {
     /// Prevents strict document parsing.
     Error,
@@ -120,22 +118,36 @@ pub fn validate(style: &J) -> Vec<Diagnostic> {
     check(style, false).1
 }
 
-/// Run validation and add warnings about unused sources
-/// and constant or impossible filters. Checks filter feasibility across all zooms.
+/// Run validation and warn about unused sources, invalid constant layer
+/// expression results and filters that are constant or impossible across all zooms.
+/// Also report reversed source zoom ranges, ignored IDs and malformed state declarations.
 pub fn lint(style: &J) -> Vec<Diagnostic> {
     check(style, true).1
 }
 
 use DiagnosticCode::*;
 
-#[derive(Default)]
-struct Report(Vec<Diagnostic>);
+struct Report {
+    diagnostics: Vec<Diagnostic>,
+    lint: bool,
+}
+
 impl Report {
     fn error(&mut self, code: DiagnosticCode, path: impl Into<String>, message: impl Into<String>) {
-        self.0.push(Diagnostic { severity: Severity::Error, code, path: path.into(), message: message.into() });
+        self.diagnostics.push(Diagnostic {
+            severity: Severity::Error,
+            code,
+            path: path.into(),
+            message: message.into(),
+        });
     }
     fn warn(&mut self, code: DiagnosticCode, path: impl Into<String>, message: impl Into<String>) {
-        self.0.push(Diagnostic { severity: Severity::Warning, code, path: path.into(), message: message.into() });
+        self.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            code,
+            path: path.into(),
+            message: message.into(),
+        });
     }
 
     fn source(&mut self, id: &str, source: &J) {
@@ -159,9 +171,10 @@ impl Report {
                 document::number(self, value, || format!("{path}.{field}"))
             });
             if let (Some(min), Some(max)) = (min, max)
+                && self.lint
                 && min > max
             {
-                self.error(ZoomRange, format!("{path}.maxzoom"), "Source maxzoom must be at least minzoom.");
+                self.warn(ZoomRange, format!("{path}.maxzoom"), "Source maxzoom must be at least minzoom.");
             }
         }
         let urls = |v: &J| v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(J::is_string));
@@ -210,7 +223,7 @@ impl Report {
         }
     }
 
-    fn properties(&mut self, section: &str, props: &J, context: &DeclarationContext<'_>) {
+    fn properties(&mut self, section: &str, props: &J, context: &DeclarationContext<'_>, lint: Option<&Layer>) {
         let Some(map) = props.as_object() else {
             self.error(Structure, format!("{}.{}", context.path, section), "Expected a property object.");
             return;
@@ -218,28 +231,47 @@ impl Report {
         let rules = &RULES[format!("{section}_{}", context.ty)];
         for (key, v) in map {
             if section == "paint" && paint_transition(context.ty, key) {
-                let path = format!("{}.paint[{key:?}]", context.path);
-                super::root::check_transition(v, &path, &mut |code, path, message| self.error(code, path, message));
+                super::root::check_transition(
+                    v,
+                    format_args!("{}.paint[{key:?}]", context.path),
+                    &mut |code, path, message| self.error(code, path, message),
+                );
                 continue;
             }
             if v.is_null() {
                 continue;
             }
             let path = || format!("{}.{section}[{key:?}]", context.path);
+            let expression = crate::is_expression(v);
             if let Some(spec) = literals::spec(context.ty, section, key) {
                 if v.is_object() {
                     legacy::check(self, spec, &rules[key], v, &path());
-                } else if !crate::is_expression(v) {
-                    literals::check_value(self, spec, v, &path());
+                } else if !expression {
+                    literals::check_value(self, spec, v, path);
                 }
             }
             if v.is_object() && (v.get("stops").is_some() || v["type"] == "identity") {
                 self.warn(LegacyFunction, path(), "Consider replacing this legacy function with an expression.");
             }
-            let Some(rule) = rules.get(key) else { continue };
-            let wrapped = v.get(0).is_some_and(|op| op == "literal");
-            let literal = if wrapped { &v[1] } else { v };
-            literals::check_range(self, rule, literal, || if wrapped { format!("{}[1]", path()) } else { path() });
+            // Enum membership and finiteness also apply to properties without range rules.
+            let rule = &rules[key];
+            if !expression {
+                if !rule.is_null() {
+                    literals::check_range(self, rule, v, path);
+                }
+            } else if let Some(layer) = lint {
+                let prop = match section {
+                    "layout" => layer.layout.get(key.as_str()),
+                    _ => layer.paint.get(key.as_str()),
+                };
+                // Inspect the folded node before evaluation substitutes a default.
+                if let Some(expr) = prop.and_then(crate::PropValue::as_expression)
+                    && let Node::Literal(value) = &expr.expr.node
+                {
+                    let at = || if v[0] == "literal" { format!("{}[1]", path()) } else { path() };
+                    literals::lint_constant(self, rule, expr, value, at);
+                }
+            }
             for req in rule["requires"].as_array().into_iter().flatten() {
                 if let Some(reason) = context.unmet(req) {
                     self.warn(Requires, path(), reason);
@@ -249,8 +281,18 @@ impl Report {
     }
 }
 
+// Format layer indices only when a diagnostic needs a path.
+#[derive(Clone, Copy)]
+struct LayerPath(usize);
+
+impl core::fmt::Display for LayerPath {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "layers[{}]", self.0)
+    }
+}
+
 struct DeclarationContext<'a> {
-    path: &'a str,
+    path: LayerPath,
     ty: &'a str,
     source: &'a J,
     layout: &'a J,
@@ -291,13 +333,15 @@ pub(super) fn check_with_cache<'a>(
     lint: bool,
     reuse: Option<super::incremental::Reuse<'a>>,
 ) -> (CompiledStyle, Vec<Diagnostic>) {
-    let mut out = Report::default();
+    let mut out = Report { diagnostics: Vec::new(), lint };
     let compiler = StyleCompiler::new(style);
     let mut unused = check_sources(style, lint, &mut out);
     let sections = super::root::sections(style, &compiler.global_state().0, &mut |code, path, message| {
         out.error(code, path, message)
     });
-    let (layers, issues) = compiler.compile_cached(reuse);
+    // Diagnostics use JSON indices. Sharing indices count only compiled layers.
+    let mut source_indices = Vec::with_capacity(style["layers"].as_array().map_or(0, Vec::len));
+    let (layers, issues) = compiler.compile_cached(reuse, |source| source_indices.push(source));
     let geojson = super::geojson_options(style, &compiler.global_state().0, |id, field, message| {
         out.error(Compilation, format!("sources[{id:?}].{field}"), message);
     });
@@ -314,12 +358,12 @@ pub(super) fn check_with_cache<'a>(
         if style.is_object() {
             out.error(Structure, "layers", "Expected an array of layers.");
         }
-        return (compiled, out.0);
+        return (compiled, out.diagnostics);
     };
     let mut ids = BTreeSet::new();
-    let mut programs = compiled.layers.iter();
+    let mut programs = source_indices.into_iter().zip(compiled.layers.iter()).peekable();
     for (i, layer) in layers.iter().enumerate() {
-        let path = format!("layers[{i}]");
+        let path = LayerPath(i);
         match layer["id"].as_str() {
             None => out.error(Structure, format!("{path}.id"), "Expected a layer ID."),
             Some(id) if !ids.insert(id) => {
@@ -329,7 +373,7 @@ pub(super) fn check_with_cache<'a>(
         }
         let parent = compiler.parents.parent(layer);
         if layer.get("ref").is_some() {
-            for field in ["type", "source", "source-layer", "filter", "layout"] {
+            for field in super::compatibility::PROHIBITED_ON_REF {
                 if layer.get(field).is_some() {
                     out.error(
                         InvalidReference,
@@ -350,8 +394,8 @@ pub(super) fn check_with_cache<'a>(
             );
         }
         let get = |key| inherited(layer, parent, key).unwrap_or(&J::Null);
-        let Some(ty) = get("type").as_str() else { continue };
-        let program = programs.next().expect("compiler skips only layers without a string type");
+        let Some((_, program)) = programs.next_if(|(source, _)| *source == i) else { continue };
+        let ty = program.ty.name();
         if matches!(program.ty, LayerType::Unsupported(_)) {
             out.error(Structure, format!("{path}.type"), format!("Unknown layer type {ty:?}."));
         }
@@ -362,7 +406,7 @@ pub(super) fn check_with_cache<'a>(
                 out.error(ZoomRange, format!("{path}.{key}"), "Expected a zoom from 0 to 24.");
             }
         }
-        if program.minzoom >= program.maxzoom {
+        if program.min_zoom >= program.max_zoom {
             out.error(ZoomRange, format!("{path}.maxzoom"), "maxzoom must exceed minzoom.");
         }
         let source = if ty == "background" {
@@ -402,23 +446,21 @@ pub(super) fn check_with_cache<'a>(
             out.error(Structure, format!("{path}.source"), "Expected a source name.");
             &J::Null
         };
-        let context = DeclarationContext { path: &path, ty, source, layout: get("layout"), paint: &layer["paint"] };
+        let context = DeclarationContext { path, ty, source, layout: get("layout"), paint: &layer["paint"] };
         for section in ["layout", "paint"] {
             if let Some(props) = layer.get(section) {
-                out.properties(section, props, &context);
+                out.properties(section, props, &context, lint.then_some(program));
             }
         }
         if lint {
-            check_filter(&mut out, program, &path);
+            check_filter(&mut out, program, path);
         }
     }
-    for issue in issues {
-        out.error(Compilation, format!("layers[{}].{}", issue.layer_index, issue.path), issue.message);
-    }
+    out.diagnostics.extend(issues);
     for id in unused {
         out.warn(UnusedSource, format!("sources[{id:?}]"), "No layer or terrain uses this source.");
     }
-    (compiled, out.0)
+    (compiled, out.diagnostics)
 }
 
 fn check_sources<'a>(style: &'a J, lint: bool, out: &mut Report) -> BTreeSet<&'a str> {
@@ -444,11 +486,11 @@ fn check_sources<'a>(style: &'a J, lint: bool, out: &mut Report) -> BTreeSet<&'a
     unused
 }
 
-fn check_filter(out: &mut Report, layer: &Layer, path: &str) {
+fn check_filter(out: &mut Report, layer: &Layer, path: LayerPath) {
     let Some(filter) = &layer.filter else { return };
     if matches!(filter.expr.node, Node::Literal(Value::Bool(true))) {
         out.warn(RedundantFilter, format!("{path}.filter"), "This filter always passes.");
-    } else if layer.minzoom < layer.maxzoom
+    } else if layer.min_zoom < layer.max_zoom
         // An overzoomed layer may filter at a lower tile zoom.
         && filter.filter_constraints(f64::NEG_INFINITY..f64::INFINITY).is_impossible()
     {

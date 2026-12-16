@@ -1,0 +1,100 @@
+#![cfg(feature = "archive")]
+use ml_style_eval::{
+    EvalCtx, Feature, GeometryType, Properties, Value,
+    analysis::PropertyKeys,
+    archive::{Archive, ArchiveBuilder, ArchiveError},
+    plan::{FilterBatch, FilterPlan, LineProgram, PartialLinePlan},
+    style::Document,
+};
+use serde_json::json;
+use std::sync::Arc;
+fn style() -> Document {
+    Document::parse_lenient(
+        json!({"version":8,"sources":{"v":{"type":"vector","tiles":["https://example.org/{z}/{x}/{y}"]},"g":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}},"light":{"intensity":0.4},"sprite":"images","glyphs":"glyphs","state":{"n":{"default":1}},
+ "layers":[{"id":"a","type":"line","source":"v","source-layer":"x","filter":["==",["get","class"],"road"],"paint":{"line-width":["interpolate",["linear"],["zoom"],0,["number",["get","w"]],10,12]}},
+ {"id":"b","type":"line","source":"v","source-layer":"x","filter":["==",["get","class"],"trail"],"paint":{"line-width":{"stops":[[1,1],[10,10]]}}}]}),
+    )
+}
+
+fn snapshot() -> Archive {
+    let doc = style();
+    let layer = &doc.layers()[0];
+    let filters: Vec<_> = doc.layers().iter().map(|l| l.filter().unwrap().clone()).collect();
+    let mut b = ArchiveBuilder::default();
+    b.document(&doc).unwrap();
+    assert_eq!(b.document(&doc), Err(ArchiveError::Duplicate));
+    assert_eq!(b.expression(&filters[0]).unwrap(), 0);
+    let distinct = Arc::new((*filters[0]).clone());
+    assert_ne!(b.expression(&distinct).unwrap(), 0);
+    b.filter_plan(&FilterPlan::compile(&filters, 5.)).unwrap();
+    let batches = FilterBatch::compile(&[&filters[0], &filters[1], &filters[0]]);
+    b.filter_batch(&batches[0].1).unwrap();
+    b.line_program(&LineProgram::build(layer).unwrap()).unwrap();
+    b.partial_line_plan(&PartialLinePlan::build(layer).unwrap()).unwrap();
+    b.finish()
+}
+
+fn round_trip(archive: Archive) -> Archive {
+    Archive::from_bytes(&archive.to_bytes().unwrap()).unwrap()
+}
+
+#[test]
+fn shared_plans() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Archive>();
+    shared::<ArchiveBuilder>();
+    shared::<ml_style_eval::archive::Restored>();
+    let out = round_trip(snapshot()).restore().unwrap();
+    let doc = out.document.unwrap();
+    let e = doc.layers()[0].filter().unwrap();
+    assert!(Arc::ptr_eq(e, &out.expressions[0]));
+    assert!(!Arc::ptr_eq(e, out.expressions.last().unwrap()));
+    let Value::Object(props) = Value::from_json(&json!({"class":"road","w":2})) else { unreachable!() };
+    let props = Properties::Object(props);
+    let batch = &out.filter_batches[0];
+    let bits = batch.evaluate(5., GeometryType::LineString, &props);
+    assert_eq!(batch.slots().map(|s| bits.get(s)).collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
+    let f = Feature::new(props);
+    let ctx = EvalCtx::at_zoom(5.).with_feature(&f);
+    let mut mask = [false; 2];
+    out.filter_plans[0].evaluate(&ctx, &mut mask);
+    assert_eq!(mask, [true, false]);
+    assert_eq!(out.line_programs[0].evaluate(&ctx).unwrap().width, 7.);
+    assert_eq!(out.partial_line_plans[0].scan().evaluate(&ctx).unwrap().width, 7.);
+}
+
+#[test]
+fn property_analyses_keep_registration_order_and_distinguish_empty_from_all() {
+    let doc = style();
+    let keys = PropertyKeys::for_layers(doc.layers());
+    assert_eq!(keys, PropertyKeys::Known(["class".into(), "w".into()].into()));
+    let empty = PropertyKeys::Known(Default::default());
+    let extra = PropertyKeys::Known(["a".into(), "class".into(), "地名".into()].into());
+    let mut b = ArchiveBuilder::default();
+    b.document(&doc).unwrap();
+    let expected = [keys.clone(), PropertyKeys::All, empty, extra, keys];
+    for (i, k) in expected.iter().enumerate() {
+        assert_eq!(b.property_keys(k).unwrap() as usize, i);
+    }
+    let out = round_trip(b.finish()).restore().unwrap();
+    assert_eq!(out.property_keys, expected);
+    assert_eq!(PropertyKeys::for_layers(out.document.unwrap().layers()), out.property_keys[0]);
+}
+
+#[test]
+fn binary_envelope_checks_lengths_version_and_checksum() {
+    let bytes = snapshot().to_bytes().unwrap();
+    assert_eq!(bytes, snapshot().to_bytes().unwrap());
+    for end in 0..bytes.len() {
+        assert!(Archive::from_bytes(&bytes[..end]).is_err());
+    }
+    let mut bad = bytes.clone();
+    bad[4] = 0;
+    assert!(matches!(Archive::from_bytes(&bad), Err(ArchiveError::Version)));
+    let mut bad = bytes.clone();
+    bad.push(0);
+    assert!(Archive::from_bytes(&bad).is_err());
+    let mut bad = bytes;
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(matches!(Archive::from_bytes(&bad).unwrap().restore(), Err(ArchiveError::Corrupt)));
+}

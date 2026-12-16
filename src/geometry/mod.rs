@@ -1,13 +1,15 @@
 //! Geometry predicates and approximate geographic distance for style expressions.
 
+use crate::math;
+use alloc::vec::Vec;
 mod geojson;
 mod projected;
 
-use super::expression::CanonicalTileId;
+use super::expr::CanonicalTileId;
 use crate::GeometryType;
+use crate::sync::Mutex;
 use crate::value::number::js_min;
 pub(crate) use geojson::distance_geometries;
-use std::sync::Mutex;
 
 pub const EXTENT: f64 = 8192.0;
 
@@ -27,7 +29,8 @@ fn mercator_x(lng: f64) -> f64 {
 
 fn mercator_y(lat: f64) -> f64 {
     (180.0
-        - (180.0 / std::f64::consts::PI) * (std::f64::consts::PI / 4.0 + lat * std::f64::consts::PI / 360.0).tan().ln())
+        - (180.0 / core::f64::consts::PI)
+            * math::ln(math::tan(core::f64::consts::PI / 4.0 + lat * core::f64::consts::PI / 360.0)))
         / 360.0
 }
 
@@ -37,13 +40,15 @@ fn tile_coordinates(p: P, world: f64) -> P {
 }
 
 fn tile_to_lnglat(c: CanonicalTileId) -> impl Fn(&P) -> P + Copy {
-    let tiles = 2f64.powi(c.z as i32);
+    let tiles = math::powi(2.0, c.z as i32);
     move |p| {
         let x = (p[0] / EXTENT + c.x as f64) / tiles;
         let y = (p[1] / EXTENT + c.y as f64) / tiles;
         [
             x * 360.0 - 180.0,
-            (360.0 / std::f64::consts::PI) * ((180.0 - y * 360.0) * std::f64::consts::PI / 180.0).exp().atan() - 90.0,
+            (360.0 / core::f64::consts::PI)
+                * math::atan(math::exp((180.0 - y * 360.0) * core::f64::consts::PI / 180.0))
+                - 90.0,
         ]
     }
 }
@@ -153,7 +158,7 @@ impl Within {
     }
 
     fn project(&self, zoom: u8) -> Projection {
-        let world = 2f64.powi(zoom as i32) * EXTENT;
+        let world = math::powi(2.0, zoom as i32) * EXTENT;
         let mut bbox = EMPTY_BBOX;
         let polygons = self.polygons.iter().map(|poly| projected::Polygon::project(poly, world, &mut bbox)).collect();
         Projection { zoom, world, bbox, polygons }
@@ -166,7 +171,7 @@ impl Within {
             _ => return false,
         };
         let mut local = None;
-        let mut guard = self.projected.try_lock().ok();
+        let mut guard = crate::sync::try_lock(&self.projected);
         let cached = guard.as_deref_mut().unwrap_or(&mut local);
         if cached.as_ref().is_some_and(|p| p.zoom != c.z) {
             *cached = None;
@@ -262,10 +267,10 @@ impl CheapRuler {
         const RE: f64 = 6378.137;
         const FE: f64 = 1.0 / 298.257223563;
         const E2: f64 = FE * (2.0 - FE);
-        let m = std::f64::consts::PI / 180.0 * RE * 1000.0;
-        let coslat = lat.to_radians().cos();
+        let m = core::f64::consts::PI / 180.0 * RE * 1000.0;
+        let coslat = math::cos(lat.to_radians());
         let w2 = 1.0 / (1.0 - E2 * (1.0 - coslat * coslat));
-        let w = w2.sqrt();
+        let w = math::sqrt(w2);
         CheapRuler { kx: m * w * coslat, ky: m * w * w2 * (1.0 - E2) }
     }
 
@@ -297,14 +302,14 @@ impl CheapRuler {
     }
 
     fn distance(&self, a: P, b: P) -> f64 {
-        self.squared_distance(a, b).sqrt()
+        math::sqrt(self.squared_distance(a, b))
     }
 
     fn distance_to_line(&self, point: P, line: &[P]) -> f64 {
         let nearest = open_edges(line)
             .map(|edge| MetricSegment::new(edge, self).squared_distance(point, self))
             .fold(f64::INFINITY, f64::min);
-        if nearest.is_finite() { nearest.sqrt() } else { f64::NAN }
+        if nearest.is_finite() { math::sqrt(nearest) } else { f64::NAN }
     }
 }
 
@@ -385,7 +390,7 @@ fn edge_set_distance(
             nearest = js_min(nearest, metric.squared_separation(&MetricSegment::new(other, ruler), ruler));
         }
     }
-    nearest.sqrt()
+    math::sqrt(nearest)
 }
 
 fn point_set_distance(left: &[P], right: &[P], ruler: &CheapRuler) -> f64 {
@@ -452,7 +457,7 @@ fn polygon_to_polygon(a: &[Vec<P>], b: &[Vec<P>], ruler: &CheapRuler, current: f
 /// Process the candidate with the largest lower bound first to preserve search order.
 fn pop_largest_lower_bound<T>(pending: &mut Vec<(f64, T)>) -> Option<(f64, T)> {
     let index = (0..pending.len())
-        .max_by(|&a, &b| pending[a].0.partial_cmp(&pending[b].0).unwrap_or(std::cmp::Ordering::Equal))?;
+        .max_by(|&a, &b| pending[a].0.partial_cmp(&pending[b].0).unwrap_or(core::cmp::Ordering::Equal))?;
     Some(pending.swap_remove(index))
 }
 
@@ -608,7 +613,7 @@ pub fn distance(
                 && let [p] = part.as_slice()
             {
                 single = to_ll(p);
-                std::slice::from_ref(&single)
+                core::slice::from_ref(&single)
             } else {
                 many = geometry.iter().flatten().map(to_ll).collect::<Vec<_>>();
                 &many
@@ -732,3 +737,15 @@ mod tests {
         assert_eq!(distance_to_polygon(&points, Connectivity::Points, &polygon, &ruler, f64::INFINITY), Some(expected));
     }
 }
+
+#[cfg(feature = "archive")]
+variants!(SimpleGeometry {
+    0 => Point(a),
+    1 => LineString(a),
+    2 => Polygon(a),
+});
+
+#[cfg(feature = "archive")]
+record!(Within {
+    polygons,
+} skip { projected });

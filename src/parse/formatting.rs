@@ -1,10 +1,12 @@
 //! Parse label sections, images and locale-dependent expression options.
 
 use super::{J, ParseCtx};
-use crate::expression::{Expr, FormatSection, Node};
+use crate::expr::{Expr, FormatSection, Node};
 use crate::types::Type;
 use crate::value::Value;
-use std::sync::Arc;
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 impl ParseCtx<'_> {
     pub(super) fn parse_collator(&self, args: &[J]) -> Option<Expr> {

@@ -25,15 +25,15 @@ fn geographic_and_tile_features_match_for_spatial_predicates() {
     for f in [&from_geojson, &from_tile] {
         assert_eq!(f.geometry_tile(), Some(TILE));
         let ctx = EvalCtx::new(f);
-        assert!(within.try_evaluate(&ctx).unwrap().truthy());
+        assert!(within.try_evaluate(&ctx).unwrap().is_truthy());
         assert_eq!(distance.try_evaluate(&ctx).unwrap().as_f64(), Some(0.));
         let other = CanonicalTileId { z: 1, x: 0, y: 1 };
         let ctx = ctx.with_canonical(other);
-        assert!(within.evaluate(&ctx).truthy());
+        assert!(within.evaluate(&ctx).is_truthy());
         assert_eq!(distance.evaluate(&ctx).as_f64(), Some(0.));
         let raw = f.clone().with_geometry(f.geometry().unwrap().to_vec());
         assert_eq!(raw.geometry_tile(), None);
-        assert!(!within.evaluate(&ctx.with_feature(&raw)).truthy());
+        assert!(!within.evaluate(&ctx.with_feature(&raw)).is_truthy());
     }
 }
 

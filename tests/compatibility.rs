@@ -20,18 +20,58 @@ fn optimizer_compatibility_cases() {
             StyleCompiler::new(def)
                 .compile()
                 .into_iter()
-                .map(|layer| (layer.id().to_owned(), layer.same_layout(), layer.same_ref()))
+                .map(|layer| (layer.id().to_owned(), layer.layout_group_index(), layer.layout_zoom_group_index()))
                 .collect::<Vec<_>>()
         };
         let original = compile(before);
         assert_eq!(original, compile(&optimized), "{name} changed layer sharing");
         if let Some(expected) = fixture.get("expected_sharing") {
             let mut by_group = BTreeMap::<usize, Vec<&str>>::new();
-            for (id, _, same_ref) in &original {
-                by_group.entry(*same_ref).or_default().push(id);
+            for (id, _, layout_zoom_group_index) in &original {
+                by_group.entry(*layout_zoom_group_index).or_default().push(id);
             }
             let actual = json!(by_group.into_values().collect::<Vec<_>>());
             assert_eq!(&actual, expected, "{name} ({reason})");
         }
     }
+}
+
+#[test]
+fn outline_follows_fill_only_when_absent() {
+    use ml_style_eval::style::Paint;
+    let style = json!({"layers":[
+        {"id":"a","type":"fill","paint":{"fill-color":"red"}},
+        {"id":"b","type":"fill","paint":{"fill-outline-color":null}},
+        {"id":"c","type":"fill","paint":{"fill-outline-color":"red"}},
+        {"id":"d","type":"line"}
+    ]});
+    let layers = StyleCompiler::new(&style).compile();
+    let outline = Paint::FillOutlineColor;
+    assert_eq!(layers[0].paint_properties().fallback_key(outline), Some(Paint::FillColor));
+    assert_eq!(layers[0].paint_properties().fallback_key(Paint::FillColor), None);
+    for layer in layers.iter().skip(1) {
+        assert_eq!(layer.paint_properties().fallback_key(outline), None);
+    }
+}
+
+#[test]
+fn explicit_overlap_takes_precedence_over_legacy_flags() {
+    use ml_style_eval::{EvalCtx, style::Layout};
+    let style = json!({"layers":[
+        {"id":"a","type":"symbol","layout":{"icon-allow-overlap":true}},
+        {"id":"b","type":"symbol","layout":{"icon-allow-overlap":true,"icon-overlap":"never",
+            "text-allow-overlap":false,"text-overlap":"cooperative"}},
+        {"id":"c","type":"symbol","layout":{"icon-overlap":null,"text-overlap":null,"text-allow-overlap":true}},
+        {"id":"d","type":"line"}
+    ]});
+    let layers = StyleCompiler::new(&style).compile();
+    let modes = |i: usize| {
+        [Layout::IconOverlap, Layout::TextOverlap]
+            .map(|key| layers[i].layout_properties().overlap_mode(key, &EvalCtx::default()))
+    };
+    assert_eq!(modes(0), [Some("always"), Some("never")]);
+    assert_eq!(modes(1), [Some("never"), Some("cooperative")]);
+    assert_eq!(modes(2), [Some("never"), Some("always")]);
+    assert_eq!(modes(3), [None, None]);
+    assert_eq!(layers[0].layout_properties().overlap_mode(Layout::IconImage, &EvalCtx::default()), None);
 }

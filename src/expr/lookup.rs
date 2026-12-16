@@ -1,18 +1,16 @@
 //! Branch labels and lookup tables for constant arrays.
 //! The AST retains literal values for dependency analysis and compilation.
 use super::{Expr, Node};
-use crate::{Value, hash::HashMap as FxHashMap, types::Type};
-use std::collections::HashMap;
-use std::sync::Arc;
+use crate::{Value, hash::HashMap, types::Type};
+use alloc::boxed::Box;
+use alloc::sync::Arc;
 
 /// Bytecode expands each candidate into an equality check and a branch.
 pub(crate) const MAX_INLINE_ITEMS: usize = 64;
 
 #[derive(Debug)]
 pub(crate) enum LiteralIndex {
-    Strings(FxHashMap<Arc<str>, usize>),
-    // Small integer-valued floats share many low bits. FxHash alone sends
-    // those keys to the same bucket, so use the standard hasher here.
+    Strings(HashMap<Arc<str>, usize>),
     Numbers(HashMap<u64, usize>),
 }
 
@@ -35,7 +33,7 @@ impl LiteralIndex {
         let Type::Array(item, _) = &expr.ty else { return None };
         let index = match **item {
             Type::String => {
-                let mut map = FxHashMap::with_capacity_and_hasher(items.len(), Default::default());
+                let mut map = HashMap::with_capacity_and_hasher(items.len(), Default::default());
                 for (i, value) in items.iter().enumerate() {
                     let Value::String(s) = value else { return None };
                     map.entry(s.clone()).or_insert(i);
@@ -43,7 +41,7 @@ impl LiteralIndex {
                 Self::Strings(map)
             }
             Type::Number => {
-                let mut map = HashMap::with_capacity(items.len());
+                let mut map = HashMap::with_capacity_and_hasher(items.len(), Default::default());
                 for (i, value) in items.iter().enumerate() {
                     let Value::Number(n) = value else { return None };
                     if !n.is_nan() {
@@ -104,3 +102,9 @@ pub(crate) fn number_case(cases: &[(f64, u32)], number: f64) -> Option<usize> {
     let index = cases.binary_search_by(|(key, _)| key.total_cmp(&number)).ok()?;
     Some(cases[index].1 as usize)
 }
+
+#[cfg(feature = "archive")]
+variants!(Cases {
+    0 => Numbers(a),
+    1 => Strings(a),
+});

@@ -1,7 +1,8 @@
 //! Reuse a compiled step arm or pair of interpolation endpoints across zooms.
 use super::*;
-use crate::{Dependencies, Expression};
-use std::sync::OnceLock;
+use crate::Expression;
+use crate::sync::OnceLock;
+use alloc::boxed::Box;
 
 type Slot = OnceLock<Option<Arc<Program>>>;
 
@@ -19,11 +20,13 @@ impl ZoomPrograms {
         {
             return (Some(program.clone()), z);
         }
-        if let Some(root) = unwrapped(&e.expr) {
+        if e.single_zoom_read
+            && let Some(root) = unwrapped(&e.expr)
+        {
             match &root.node {
                 Node::Step { input, labels, .. } if input.compound_name() == Some("zoom") && labels.len() <= 32 => {
                     let i = labels.partition_point(|&v| v <= z).saturating_sub(1);
-                    if let Some(slot) = self.slot(e, labels.len(), i) {
+                    if let Some(slot) = self.slot(labels.len(), i) {
                         return (slot.get_or_init(|| Program::build_at(&e.expr, state, Some(z))).clone(), z);
                     }
                 }
@@ -36,7 +39,7 @@ impl ZoomPrograms {
                     // The first and last stops evaluate one endpoint. Interior stops
                     // evaluate both, even when their interpolation factor is zero.
                     let i = if z <= labels[0] { 0 } else { labels.partition_point(|&v| v <= z) };
-                    if let Some(slot) = self.slot(e, labels.len() + 1, i) {
+                    if let Some(slot) = self.slot(labels.len() + 1, i) {
                         if i == 0 || i == labels.len() {
                             let output = &n.outputs[i.saturating_sub(1)];
                             return (slot.get_or_init(|| Program::build(output, state)).clone(), z);
@@ -54,34 +57,22 @@ impl ZoomPrograms {
         (Program::build_at(&e.expr, state, Some(z)), z)
     }
 
-    fn slot(&self, e: &Expression, count: usize, index: usize) -> Option<&Slot> {
-        self.0
-            .get_or_init(|| {
-                // The curve input must account for every zoom read, including let bindings.
-                fn visit(e: &Expr, found: &mut bool) -> Option<()> {
-                    if Dependencies::direct(e).contains(Dependencies::ZOOM) && std::mem::replace(found, true) {
-                        return None;
-                    }
-                    e.try_each_child(|child| visit(child, found))
-                }
-                if visit(&e.expr, &mut false).is_none() {
-                    return Box::new([]);
-                }
-                (0..count).map(|_| Slot::new()).collect()
-            })
-            .get(index)
+    fn slot(&self, count: usize, index: usize) -> Option<&Slot> {
+        self.0.get_or_init(|| (0..count).map(|_| Slot::new()).collect()).get(index)
     }
 }
 
 impl Program {
     fn interval(ends: &[Expr], state: Option<&Arc<Object>>) -> Option<Arc<Self>> {
         count(0);
+        let arena = Arena::default();
         let mut inputs = InputLayout::default();
         // This program has no other zoom reads. Pass the factor through the
         // zoom input, leaving the actual zoom in EvalCtx for guards and errors.
-        let factor = data(inputs.field(InputField::Zoom)?);
-        let ir = Lowering { inputs: &mut inputs, state, on_error: None, zoom: None }.interval(ends, factor)?;
-        Self::finish(inputs, Number, None, ir)
+        let factor = arena.data(inputs.field(InputField::Zoom)?);
+        let ir = Lowering { arena: &arena, inputs: &mut inputs, state, on_error: None, zoom: None }
+            .interval(ends, factor)?;
+        Self::finish(arena, inputs, Number, None, ir)
     }
 }
 

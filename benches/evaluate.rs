@@ -135,7 +135,7 @@ fn features(tags: bool) -> Vec<Feature> {
                 // strings again.
                 let (keys, values) = o.iter().map(|(k, v)| (k.clone(), v.clone())).unzip();
                 let table = Arc::new(TagTable::new(keys, values, vec![0, 0, 1, 1]));
-                Properties::Tags(table, 0, 4)
+                Properties::tags(table, 0..4)
             } else {
                 Properties::Object(o)
             };
@@ -150,7 +150,7 @@ fn shared_features() -> Vec<Feature> {
     let keys = ["rank", "class", "layer", "level", "lanes", "maxspeed", "width", "height"];
     let values = (0..32)
         .map(|n| Value::Number(n as f64 * 0.67))
-        .chain(["primary", "street", "path", "other"].map(Value::str))
+        .chain(["primary", "street", "path", "other"].map(Value::from))
         .collect();
     let mut tags = Vec::new();
     for i in 0..4096 {
@@ -166,7 +166,7 @@ fn shared_features() -> Vec<Feature> {
     }
     let table = Arc::new(TagTable::new(keys.into_iter().map(Into::into).collect(), values, tags));
     let stride = 2 * keys.len() as u32;
-    (0..4096).map(|i| Feature::new(Properties::Tags(table.clone(), i * stride, (i + 1) * stride))).collect()
+    (0..4096).map(|i| Feature::new(Properties::tags(table.clone(), i * stride..(i + 1) * stride))).collect()
 }
 
 fn string_match() -> (Json, Vec<Feature>) {
@@ -178,10 +178,10 @@ fn string_match() -> (Json, Vec<Feature>) {
     args.push(json!(-1));
     let table = Arc::new(TagTable::new(
         vec!["class".into()],
-        names.iter().map(|s| Value::str(s)).collect(),
+        names.iter().map(|s| Value::from(s.as_str())).collect(),
         (0..384).flat_map(|i| [0, i % 24]).collect(),
     ));
-    let data = (0..384).map(|i| Feature::new(Properties::Tags(table.clone(), 2 * i, 2 * i + 2))).collect();
+    let data = (0..384).map(|i| Feature::new(Properties::tags(table.clone(), 2 * i..2 * i + 2))).collect();
     (Json::Array(args), data)
 }
 

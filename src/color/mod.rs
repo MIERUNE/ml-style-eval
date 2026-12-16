@@ -1,5 +1,6 @@
 //! CSS color parsing and interpolation between Style Spec color spaces.
 
+use alloc::string::String;
 mod css;
 mod interpolation;
 mod named;
@@ -8,13 +9,13 @@ mod spaces;
 use super::value::{js_number_to_string, js_round};
 pub use css::parse_css_color;
 
-/// Color stored as sRGB channels scaled by alpha. Use [Self::rgb] for straight
+/// Color stored as sRGB channels scaled by alpha. Use [Self::rgba] for straight
 /// RGBA and [Self::premultiplied_rgba] for compositing.
 ///
 /// ```
 /// use ml_style_eval::color::Color;
 /// let red = Color::new(1., 0., 0., 0.);
-/// assert_eq!(red.rgb(), [1., 0., 0., 0.]);
+/// assert_eq!(red.rgba(), [1., 0., 0., 0.]);
 /// assert_eq!(red.premultiplied_rgba(), [0.; 4]);
 /// ```
 ///
@@ -102,8 +103,8 @@ impl Color {
         parse_css_color(input).map(|[r, g, b, a]| Color::new(r, g, b, a))
     }
 
-    /// Read the visible sRGB channels before alpha multiplication.
-    pub fn rgb(&self) -> [f64; 4] {
+    /// Return straight sRGB channels and alpha in RGBA order.
+    pub fn rgba(&self) -> [f64; 4] {
         if let Some(o) = self.original() {
             return o;
         }
@@ -114,13 +115,13 @@ impl Color {
     fn unclipped_rgb(&self) -> [f64; 4] {
         match self.extra {
             Extra::Unclipped(u) | Extra::UnclippedOriginal(u) => u,
-            Extra::None | Extra::Original(_) => self.rgb(),
+            Extra::None | Extra::Original(_) => self.rgba(),
         }
     }
 
     /// Serialize the color as a CSS string.
     pub fn to_css_string(&self) -> String {
-        let [r, g, b, a] = self.rgb();
+        let [r, g, b, a] = self.rgba();
         format!(
             "rgba({},{},{},{})",
             js_number_to_string(js_round(r * 255.0)),
@@ -134,3 +135,23 @@ impl Color {
 fn clip(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
+
+#[cfg(feature = "archive")]
+record!(Color { r, g, b, a, extra });
+
+#[cfg(feature = "archive")]
+variants!(Extra {
+    0 => None,
+    1 => Original(a),
+    2 => Unclipped(a),
+    3 => UnclippedOriginal(a),
+});
+
+#[cfg(feature = "archive")]
+variants!(ColorSpace {
+    0 => Rgb,
+    1 => Hcl,
+    2 => Lab,
+    3 => Oklch,
+    4 => Oklab,
+});

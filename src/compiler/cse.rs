@@ -1,16 +1,16 @@
 //! Eliminate a common computation from the endpoints of an interpolation.
-use super::{MAX_OPS, Op, R, same};
+use super::{Arena, MAX_OPS, NodeId, Op, same};
 
 pub(super) struct Binding {
-    value: R,
-    local: R,
+    value: NodeId,
+    local: NodeId,
 }
 
 // A stop always needs the whole output and both operands of a binary operation.
 // Never descend into conditional arms or through a guard. Keeping the original
 // operators around the local preserves rounding, signed zero and operand order.
-fn operands(output: &R) -> impl Iterator<Item = &R> {
-    match output.as_ref() {
+fn operands(nodes: &[Op], output: NodeId) -> impl Iterator<Item = NodeId> {
+    match nodes[output] {
         Op::Binary(_, left, right) => Some([left, right]),
         _ => None,
     }
@@ -18,49 +18,56 @@ fn operands(output: &R) -> impl Iterator<Item = &R> {
     .flatten()
 }
 
-fn candidates(output: &R) -> impl Iterator<Item = &R> {
+fn candidates(nodes: &[Op], output: NodeId) -> impl Iterator<Item = NodeId> {
     // Variadic multiplication lowers x * k to (1 * x) * k.
-    std::iter::once(output).chain(operands(output)).chain(operands(output).flat_map(operands))
+    core::iter::once(output)
+        .chain(operands(nodes, output))
+        .chain(operands(nodes, output).flat_map(|id| operands(nodes, id)))
 }
 
-fn replace(node: &mut R, value: &R, local: &R, depth: usize) {
-    if same(node, value) {
-        *node = local.clone();
-    } else if depth > 0
-        && let Op::Binary(op, left, right) = node.as_ref()
-    {
-        let (mut a, mut b) = (left.clone(), right.clone());
-        replace(&mut a, value, local, depth - 1);
-        replace(&mut b, value, local, depth - 1);
-        if !R::ptr_eq(left, &a) || !R::ptr_eq(right, &b) {
-            *node = R::new(Op::Binary(*op, a, b));
-        }
+fn replace(arena: &Arena, node: &mut NodeId, value: NodeId, local: NodeId, depth: usize) {
+    if arena.same(*node, value) {
+        *node = local;
+        return;
+    }
+    if depth == 0 {
+        return;
+    }
+    let Op::Binary(op, left, right) = arena.nodes()[*node] else {
+        return;
+    };
+    let (mut a, mut b) = (left, right);
+    replace(arena, &mut a, value, local, depth - 1);
+    replace(arena, &mut b, value, local, depth - 1);
+    if a != left || b != right {
+        *node = arena.bin(op, a, b);
     }
 }
-
-pub(super) fn extract(outputs: &mut [R]) -> Option<Binding> {
-    let value = candidates(outputs.first()?)
-        .find(|candidate| {
-            if matches!(candidate.as_ref(), Op::Const(_) | Op::Load(..) | Op::Local) {
-                return false;
-            }
-            // Lowered trees may share branches. Bound the first structural walk
-            // before comparing a candidate against any other stop.
-            let mut budget = MAX_OPS;
-            candidate.budget(&mut budget).is_some()
-                && outputs[1..].iter().all(|output| candidates(output).any(|op| same(candidate, op)))
-        })?
-        .clone();
-    let local = R::new(Op::Local);
+pub(super) fn extract(arena: &Arena, outputs: &mut [NodeId]) -> Option<Binding> {
+    let nodes = arena.nodes();
+    let value = candidates(&nodes, *outputs.first()?).find(|&candidate| {
+        if matches!(nodes[candidate], Op::Const(_) | Op::Load(..) | Op::Local) {
+            return false;
+        }
+        // Lowered trees may share branches. Bound the first structural walk
+        // before comparing a candidate against any other stop.
+        let mut budget = MAX_OPS;
+        nodes[candidate].budget(&nodes, &mut budget).is_some()
+            && outputs[1..]
+                .iter()
+                .all(|output| candidates(&nodes, *output).any(|op| same(&nodes, &nodes[candidate], &nodes[op])))
+    })?;
+    drop(nodes);
+    let local = arena.push(Op::Local);
     for output in outputs {
-        replace(output, &value, &local, 2);
+        replace(arena, output, value, local, 2);
     }
     Some(Binding { value, local })
 }
 
-pub(super) fn bind(shared: Option<Binding>, body: R) -> R {
+pub(super) fn bind(arena: &Arena, shared: Option<Binding>, body: NodeId) -> NodeId {
     match shared {
-        Some(Binding { value, local }) => R::new(Op::Bind { value, local, body }),
+        Some(Binding { value, local }) => arena.push(Op::Bind { value, local, body }),
         None => body,
     }
 }

@@ -4,11 +4,11 @@
 //! line paint values and as a property expression.
 
 use ml_style_eval::{
-    EvalCtx, Expression, Feature, FilterBatch, GeometryType, FilterSet, LineProgram, Properties, TagTable, Value,
+    EvalCtx, Expression, Feature, GeometryType, Properties, TagTable, Value,
     analysis::Dependencies,
     analysis::PropertyKeys,
     compile_filter, compile_property_expression,
-    plan::FilterPlan,
+    plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
     style::{Document, optimize},
 };
 use serde_json::{Value as Json, json};
@@ -40,11 +40,11 @@ fn features() -> Vec<Feature> {
     for ty in [GeometryType::Point, GeometryType::LineString, GeometryType::Polygon] {
         out.push(Feature::new(Properties::Object(object.clone())).with_geometry_type(ty));
         for t in &tables {
-            let end = t.tags().len() as u32;
-            out.push(Feature::new(Properties::Tags(t.clone(), 0, end)).with_geometry_type(ty));
+            let end = entries.len() as u32 * 2;
+            out.push(Feature::new(Properties::tags(t.clone(), 0..end)).with_geometry_type(ty));
             // Only the first two keys, then no properties at all.
-            out.push(Feature::new(Properties::Tags(t.clone(), 0, 4)).with_geometry_type(ty));
-            out.push(Feature::new(Properties::Tags(t.clone(), 0, 0)).with_geometry_type(ty));
+            out.push(Feature::new(Properties::tags(t.clone(), 0..4)).with_geometry_type(ty));
+            out.push(Feature::new(Properties::tags(t.clone(), 0..0)).with_geometry_type(ty));
         }
     }
     out
@@ -151,7 +151,7 @@ fn check_analysis(e: &Expression, features: &[Feature], filter: bool) {
             for f in matched {
                 for key in props().as_object().unwrap().keys().map(String::as_str).chain(["absent"]) {
                     let Some(allowed) = constraints.property_values(key) else { continue };
-                    let actual = f.properties.get(key).cloned().unwrap_or(Value::Null);
+                    let actual = f.properties.get(key).map(|v| v.to_value()).unwrap_or(Value::Null);
                     assert!(
                         allowed.iter().any(|v| v.strict_eq(&actual)),
                         "{key}={actual:?} matched outside {allowed:?}"

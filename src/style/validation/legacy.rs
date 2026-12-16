@@ -1,16 +1,20 @@
 //! Validate legacy function declarations without changing permissive stop lookup.
 use super::{DiagnosticCode::*, J, Report, literals};
+use crate::math;
 use crate::{Spec, convert::FunctionType};
-use std::collections::BTreeSet;
+use alloc::collections::BTreeSet;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::vec::Vec;
 
-fn output(out: &mut Report, spec: &Spec, rule: &J, value: &J, path: String) {
+fn output(out: &mut Report, spec: &Spec, rule: &J, value: &J, path: impl Fn() -> String) {
     literals::check_value(out, spec, value, &path);
     if matches!(spec.ty, "color" | "padding" | "numberArray" | "colorArray")
         && crate::decode_property_value(value, spec.ty).is_none()
     {
-        out.error(PropertyType, &path, format!("Invalid {} value.", spec.ty));
+        out.error(PropertyType, path(), format!("Invalid {} value.", spec.ty));
     }
-    literals::check_range(out, rule, value, || path.clone());
+    literals::check_range(out, rule, value, path);
 }
 
 pub(super) fn check(out: &mut Report, spec: &Spec, rule: &J, v: &J, path: &str) {
@@ -31,7 +35,7 @@ pub(super) fn check(out: &mut Report, spec: &Spec, rule: &J, v: &J, path: &str) 
         out.error(PropertyType, format!("{path}.property"), "Expected a feature property name.");
     }
     if let Some(default) = v.get("default") {
-        output(out, spec, rule, default, format!("{path}.default"));
+        output(out, spec, rule, default, || format!("{path}.default"));
     }
     if kind == Identity {
         if v.get("stops").is_some() {
@@ -64,49 +68,56 @@ pub(super) fn check(out: &mut Report, spec: &Spec, rule: &J, v: &J, path: &str) 
     let mut categories = BTreeSet::new();
     let mut category_type = None;
     for (i, row) in rows.iter().enumerate() {
-        let at = format!("{path}.stops[{i}]");
         let Some([input, value]) = row.as_array().map(Vec::as_slice) else {
-            out.error(Structure, at, "Expected an input and an output for this stop.");
+            out.error(Structure, format!("{path}.stops[{i}]"), "Expected an input and an output for this stop.");
             continue;
         };
-        output(out, spec, rule, value, format!("{at}[1]"));
-        let (label, key) = if composite {
+        output(out, spec, rule, value, || format!("{path}.stops[{i}][1]"));
+        let label = if composite {
             let Some(z) = input["zoom"].as_f64() else {
-                out.error(PropertyType, format!("{at}[0].zoom"), "Expected a numeric zoom.");
+                out.error(PropertyType, format!("{path}.stops[{i}][0].zoom"), "Expected a numeric zoom.");
                 continue;
             };
             if super::descending_stop(zoom, z) {
-                out.error(PropertyRange, format!("{at}[0].zoom"), "Zoom stops must be in ascending order.");
+                out.error(
+                    PropertyRange,
+                    format!("{path}.stops[{i}][0].zoom"),
+                    "Zoom stops must be in ascending order.",
+                );
             }
             if zoom != Some(z) {
                 previous = None;
                 categories.clear();
                 zoom = Some(z);
             }
-            (&input["value"], format!("{at}[0].value"))
+            &input["value"]
         } else {
-            (input, format!("{at}[0]"))
+            input
+        };
+        let key = || {
+            let suffix = if composite { ".value" } else { "" };
+            format!("{path}.stops[{i}][0]{suffix}")
         };
         if kind == Categorical {
-            let ty = std::mem::discriminant(label);
-            if !(label.is_boolean() || label.is_string() || label.as_f64().is_some_and(|n| n.fract() == 0.))
+            let ty = core::mem::discriminant(label);
+            if !(label.is_boolean() || label.is_string() || label.as_f64().is_some_and(|n| math::fract(n) == 0.))
                 || *category_type.get_or_insert(ty) != ty
             {
-                out.error(PropertyType, key, "Use a single type of string, integer or boolean labels.");
+                out.error(PropertyType, key(), "Use a single type of string, integer or boolean labels.");
             } else {
                 let name = label.as_f64().map_or_else(|| label.to_string(), |n| crate::hash::number_key(n).to_string());
                 if !categories.insert(name) {
-                    out.error(PropertyRange, key, "Duplicate categorical stop.");
+                    out.error(PropertyRange, key(), "Duplicate categorical stop.");
                 }
             }
         } else if let Some(n) = label.as_f64() {
             // Legacy tables allow repeated numeric stops within a zoom group.
             if super::descending_stop(previous, n) {
-                out.error(PropertyRange, key, "Numeric stops must be in ascending order.");
+                out.error(PropertyRange, key(), "Numeric stops must be in ascending order.");
             }
             previous = Some(n);
         } else {
-            out.error(PropertyType, key, "Expected a numeric stop.");
+            out.error(PropertyType, key(), "Expected a numeric stop.");
         }
     }
 }

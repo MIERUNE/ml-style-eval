@@ -1,18 +1,21 @@
 //! Values used by the evaluator. Text coercion and JSON serialization have
 //! distinct representations for colors, formatted labels and typed arrays.
 
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::vec::Vec;
 mod json;
 pub(crate) mod number;
 mod object;
 mod text;
-pub(crate) use json::json_truthy;
 pub(crate) use json::stringify as js_stringify;
+pub(crate) use json::{append_json, json_truthy};
 pub(crate) use number::{js_number_to_string, js_round, js_string_to_number};
 pub use object::Object;
 
 use super::color::Color;
 use super::types::Type;
-use std::sync::Arc;
+use alloc::sync::Arc;
 
 /// Runtime result of evaluating a style expression.
 #[derive(Debug, Clone)]
@@ -95,17 +98,31 @@ pub struct Formatted {
     pub sections: Vec<FormattedSection>,
 }
 
-impl Formatted {
+impl From<String> for Formatted {
     /// Create a single unstyled text section.
-    pub fn from_string(text: String) -> Self {
+    fn from(text: String) -> Self {
         Self { sections: vec![FormattedSection { text, ..Default::default() }] }
     }
+}
 
+impl Formatted {
     /// Whether every section has empty text and no named image.
     pub fn is_empty(&self) -> bool {
         self.sections
             .iter()
             .all(|section| section.text.is_empty() && section.image.as_ref().is_none_or(|image| image.name.is_empty()))
+    }
+}
+
+impl From<&str> for Value {
+    fn from(text: &str) -> Self {
+        Self::String(Arc::from(text))
+    }
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Self {
+        Self::String(Arc::from(text))
     }
 }
 
@@ -115,11 +132,6 @@ impl Value {
             return Self::Null;
         }
         Self::ResolvedImage(Arc::new(ResolvedImage { name, available }))
-    }
-
-    /// Copy a string slice into a shared string value.
-    pub fn str(s: &str) -> Value {
-        Value::String(Arc::from(s))
     }
 
     /// Read a number without coercion.
@@ -157,7 +169,7 @@ impl Value {
             Value::Array(items) => {
                 let mut types = items.iter().map(Value::type_of);
                 let item = match types.next() {
-                    Some(first) if types.all(|other| first.identical(&other)) => first,
+                    Some(first) if types.all(|other| first.is_identical_to(&other)) => first,
                     _ => Type::Value,
                 };
                 Type::array(item, Some(items.len()))
@@ -209,7 +221,7 @@ impl Value {
     }
 
     /// Empty arrays and objects are truthy. Zero, NaN and empty strings are false.
-    pub fn truthy(&self) -> bool {
+    pub fn is_truthy(&self) -> bool {
         match self {
             Value::Null => false,
             Value::Bool(b) => *b,
@@ -240,20 +252,56 @@ impl Value {
             Value::Bool(b) => f64::from(*b),
             Value::Number(n) => *n,
             Value::String(s) => js_string_to_number(s),
-            Value::Array(items) => match &**items {
-                [] | [Value::Null] => 0.0,
-                [Value::Number(n)] => {
-                    if *n == 0.0 {
-                        0.0
-                    } else {
-                        *n
-                    }
+            Value::Array(items) => {
+                // Array.join inserts commas between elements. Only singleton
+                // arrays can contain another array without adding a comma.
+                let mut values = items.as_ref();
+                while let [Value::Array(inner)] = values {
+                    values = inner.as_ref();
                 }
-                [Value::String(s)] => js_string_to_number(s),
-                [only] => js_string_to_number(&only.to_js_string()),
-                _ => f64::NAN,
-            },
+                match values {
+                    [] | [Value::Null] => 0.0,
+                    // String(-0) is "0". A string containing "-0" keeps its sign.
+                    [Value::Number(n)] if *n == 0.0 => 0.0,
+                    [Value::Number(n)] => *n,
+                    [Value::String(s)] => js_string_to_number(s),
+                    [Value::Bool(_) | Value::Object(_)] => f64::NAN,
+                    [only] => js_string_to_number(&only.to_js_string()),
+                    _ => f64::NAN,
+                }
+            }
             _ => f64::NAN,
         }
     }
 }
+
+#[cfg(feature = "archive")]
+variants!(Value {
+    0 => Null,
+    1 => Bool(a),
+    2 => Number(a),
+    3 => String(a),
+    4 => Color(a),
+    5 => Collator(a),
+    6 => Formatted(a),
+    7 => Padding(a),
+    8 => NumberArray(a),
+    9 => ColorArray(a),
+    10 => VariableAnchorOffsetCollection(a),
+    11 => ResolvedImage(a),
+    12 => ProjectionDefinition(a),
+    13 => Array(a),
+    14 => Object(a),
+});
+
+#[cfg(feature = "archive")]
+record!(ResolvedImage { name, available });
+
+#[cfg(feature = "archive")]
+record!(ProjectionDefinition { from, to, transition });
+
+#[cfg(feature = "archive")]
+record!(FormattedSection { text, image, scale, font_stack, text_color, vertical_align });
+
+#[cfg(feature = "archive")]
+record!(Formatted { sections });

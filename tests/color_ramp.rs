@@ -44,7 +44,7 @@ fn prepared_ramps_match_direct_interpolation_and_keep_endpoints() {
                 };
                 let Value::Color(actual) = single.unwrap() else { panic!() };
                 for color in [actual, c.unwrap()] {
-                    assert_eq!(color.rgb().map(f64::to_bits), expected.rgb().map(f64::to_bits), "{op} {curve} {v}");
+                    assert_eq!(color.rgba().map(f64::to_bits), expected.rgba().map(f64::to_bits), "{op} {curve} {v}");
                 }
             }
         }

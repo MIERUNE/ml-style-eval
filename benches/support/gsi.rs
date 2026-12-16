@@ -35,7 +35,7 @@ fn feature(layer: &str, zoom: f64, i: usize) -> Feature {
         indices.extend([n, n]);
     }
     let end = indices.len() as u32;
-    Feature::new(Properties::Tags(Arc::new(TagTable::new(keys, values, indices)), 0, end))
+    Feature::new(Properties::tags(Arc::new(TagTable::new(keys, values, indices)), 0..end))
         .with_geometry_type(GeometryType::LineString)
 }
 
@@ -45,7 +45,7 @@ pub fn measure(doc: &Document) {
             let filters: Vec<_> = doc
                 .layers()
                 .iter()
-                .filter(|l| l.source_layer() == Some(name) && l.minzoom() <= zoom && zoom < l.maxzoom())
+                .filter(|l| l.source_layer() == Some(name) && l.min_zoom() <= zoom && zoom < l.max_zoom())
                 .filter_map(|l| l.filter().cloned())
                 .collect();
             if filters.is_empty() {

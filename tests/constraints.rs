@@ -122,7 +122,7 @@ fn every_successful_evaluation_is_included() {
                             if matches!(filter.evaluate(&ctx), Value::Bool(true)) {
                                 assert!(c.zoom_ranges().iter().any(|r| r.contains(&z)), "{input} at {z}");
                                 if let Some(values) = c.property_values("x") {
-                                    let v = feature.properties.get("x").unwrap_or(&Value::Null);
+                                    let v = &feature.properties.get("x").map_or(Value::Null, |v| v.to_value());
                                     assert!(values.iter().any(|x| x.strict_eq(v)), "{input} on {props}");
                                 }
                             }

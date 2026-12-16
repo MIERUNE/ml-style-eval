@@ -1,6 +1,8 @@
 //! Type names and assignment rules for MapLibre expressions.
 
-use std::{fmt, mem::discriminant};
+use alloc::boxed::Box;
+use alloc::string::String;
+use core::{fmt, mem::discriminant};
 
 /// Static type of an expression.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +74,7 @@ impl Type {
     }
 
     /// Compare outer types, ignoring array element and length constraints.
-    pub fn same_kind(&self, other: &Type) -> bool {
+    pub fn has_same_kind(&self, other: &Type) -> bool {
         discriminant(self) == discriminant(other)
     }
 
@@ -91,7 +93,7 @@ impl Type {
     }
 
     /// Compare singleton types by identity. MapLibre gives each array type a distinct identity.
-    pub fn identical(&self, other: &Type) -> bool {
+    pub(crate) fn is_identical_to(&self, other: &Type) -> bool {
         !matches!(self, Type::Array(..)) && self == other
     }
 }
@@ -145,7 +147,7 @@ pub(crate) fn is_subtype(mut expected: &Type, mut actual: &Type) -> bool {
             return admits_value(actual);
         }
         let Type::Array(wanted_item, wanted_length) = expected else {
-            return expected.same_kind(actual);
+            return expected.has_same_kind(actual);
         };
         let Type::Array(item, length) = actual else { return false };
         if wanted_length.is_some() && wanted_length != length {
@@ -188,3 +190,24 @@ mod tests {
         assert!(is_subtype(&Type::Value, &Type::array(Type::array(Type::Error, None), None)));
     }
 }
+
+#[cfg(feature = "archive")]
+variants!(Type {
+    0 => Null,
+    1 => Number,
+    2 => String,
+    3 => Boolean,
+    4 => Color,
+    5 => ProjectionDefinition,
+    6 => Object,
+    7 => Value,
+    8 => Array(a, b),
+    9 => Error,
+    10 => Collator,
+    11 => Formatted,
+    12 => Padding,
+    13 => NumberArray,
+    14 => ColorArray,
+    15 => ResolvedImage,
+    16 => VariableAnchorOffsetCollection,
+});

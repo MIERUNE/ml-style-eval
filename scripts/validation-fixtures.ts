@@ -27,6 +27,10 @@ const cases = [
     ...[{buffer:513},{cluster:'yes'},{clusterRadius:-1}].map(props => ({
         sources:{map:{type:'geojson',data:{},...props}}
     })),
+    {state: {a: 5}}, {state: {a: null}},
+    ...[{promoteId:42}, {promoteId:null}, {minzoom:10,maxzoom:2}].map(props => ({
+        sources:{map:{type:'vector',tiles:['local'],...props}}
+    })),
 ];
 console.log(JSON.stringify({version, cases: cases.map(fields => ({
     fields, errors: validateStyleMin({version:8,sources:{},layers:[],...fields}).map((e:Error) => e.message)

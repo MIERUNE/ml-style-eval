@@ -1,10 +1,11 @@
 //! Array and string operators, including their distinct index conventions.
 
-use super::{EvalCtx, EvalResult, Expr, LiteralIndex, RuntimeError, Value, js_number_to_string, runtime_error};
+use super::{EvalResult, Expr, LiteralIndex, RuntimeError, TreeContext, Value, js_number_to_string, runtime_error};
+use crate::math;
 
-pub(super) fn at(ctx: &EvalCtx, index: &Expr, input: &Expr, key: &str) -> EvalResult {
+pub(super) fn at(ctx: &TreeContext, index: &Expr, input: &Expr, key: &str) -> EvalResult {
     let i = index.eval_number(ctx)?;
-    let arr = input.evaluate(ctx)?;
+    let arr = input.eval(ctx)?;
     let len = match &arr {
         Value::Array(a) => a.len(),
         _ => 0,
@@ -18,7 +19,7 @@ pub(super) fn at(ctx: &EvalCtx, index: &Expr, input: &Expr, key: &str) -> EvalRe
             key,
         ));
     }
-    if i != i.floor() {
+    if i != math::floor(i) {
         return Err(runtime_error(
             format!("Array index must be an integer, but found {} instead.", js_number_to_string(i)),
             key,
@@ -31,19 +32,19 @@ pub(super) fn at(ctx: &EvalCtx, index: &Expr, input: &Expr, key: &str) -> EvalRe
 }
 
 pub(super) fn contains(
-    ctx: &EvalCtx,
+    ctx: &TreeContext,
     needle: &Expr,
     haystack: &Expr,
     index: Option<&LiteralIndex>,
     key: &str,
 ) -> EvalResult {
-    let n = needle.evaluate(ctx)?;
+    let n = needle.eval(ctx)?;
     if let Some(index) = index {
         check_needle(&n, key)?;
         return Ok(Value::Bool(index.position(&n).is_some()));
     }
-    let h = haystack.evaluate(ctx)?;
-    if !h.truthy() {
+    let h = haystack.eval(ctx)?;
+    if !h.is_truthy() {
         return Ok(Value::Bool(false));
     }
     check_needle(&n, key)?;
@@ -55,19 +56,19 @@ pub(super) fn contains(
 }
 
 pub(super) fn index_of(
-    ctx: &EvalCtx,
+    ctx: &TreeContext,
     needle: &Expr,
     haystack: &Expr,
     from: Option<&Expr>,
     index: Option<&LiteralIndex>,
     key: &str,
 ) -> EvalResult {
-    let n = needle.evaluate(ctx)?;
+    let n = needle.eval(ctx)?;
     if let Some(index) = index {
         check_needle(&n, key)?;
         return Ok(Value::Number(index.position(&n).map_or(-1., |i| i as f64)));
     }
-    let h = haystack.evaluate(ctx)?;
+    let h = haystack.eval(ctx)?;
     check_needle(&n, key)?;
     let from = from.map(|e| e.eval_number(ctx)).transpose()?;
     match &h {
@@ -82,14 +83,14 @@ pub(super) fn index_of(
     }
 }
 
-pub(super) fn slice(ctx: &EvalCtx, input: &Expr, begin: &Expr, end: Option<&Expr>, key: &str) -> EvalResult {
-    let input = input.evaluate(ctx)?;
+pub(super) fn slice(ctx: &TreeContext, input: &Expr, begin: &Expr, end: Option<&Expr>, key: &str) -> EvalResult {
+    let input = input.eval(ctx)?;
     let begin = begin.eval_number(ctx)?;
     let end = end.map(|e| e.eval_number(ctx)).transpose()?;
     match input {
         Value::String(text) => {
             let part = string_slice(&text, begin, end);
-            Ok(if part.len() == text.len() { Value::String(text) } else { Value::str(part) })
+            Ok(if part.len() == text.len() { Value::String(text) } else { Value::from(part) })
         }
         Value::Array(items) => {
             let start = relative_index(Some(begin), items.len());
@@ -107,19 +108,25 @@ pub(super) fn slice(ctx: &EvalCtx, input: &Expr, begin: &Expr, end: Option<&Expr
     }
 }
 
-pub(super) fn length(ctx: &EvalCtx, input: &Expr, key: &str) -> EvalResult {
-    match input.evaluate(ctx)? {
-        Value::String(s) => Ok(Value::Number(s.chars().count() as f64)),
-        Value::Array(a) => Ok(Value::Number(a.len() as f64)),
-        v => Err(runtime_error(
-            format!("Expected value to be of type string or array, but found {} instead.", v.type_of()),
-            key,
-        )),
+impl Value {
+    pub(crate) fn sequence_length(&self) -> Option<usize> {
+        match self {
+            Value::String(s) => Some(s.chars().count()),
+            Value::Array(a) => Some(a.len()),
+            _ => None,
+        }
     }
 }
 
+pub(super) fn length(ctx: &TreeContext, input: &Expr, key: &str) -> EvalResult {
+    let v = input.eval(ctx)?;
+    v.sequence_length().map(|n| Value::Number(n as f64)).ok_or_else(|| {
+        runtime_error(format!("Expected value to be of type string or array, but found {} instead.", v.type_of()), key)
+    })
+}
+
 /// The JS string search operators treat null as the text "null".
-fn js_string_coerce(v: &Value) -> std::borrow::Cow<'_, str> {
+fn js_string_coerce(v: &Value) -> alloc::borrow::Cow<'_, str> {
     match v {
         Value::Null => "null".into(),
         Value::String(text) => text.as_ref().into(),
@@ -148,7 +155,7 @@ fn haystack_error(which: &str, h: &Value, key: &str) -> RuntimeError {
 /// Apply ECMAScript index truncation, negative offsets from the end and bounds clamping.
 fn relative_index(i: Option<f64>, len: usize) -> usize {
     let Some(i) = i else { return 0 };
-    let i = if i.is_nan() { 0.0 } else { i.trunc() };
+    let i = if i.is_nan() { 0.0 } else { math::trunc(i) };
     if i < 0.0 { (len as f64 + i).max(0.0) as usize } else { (i as usize).min(len) }
 }
 

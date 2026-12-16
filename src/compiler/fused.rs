@@ -1,11 +1,11 @@
 //! Compile related style expressions together. Functions of
 //! a single string can also reuse their outputs across features and tiles.
-use super::{
-    Bin, Boolean, CAP, Choice, Function, InputLayout, Number, Op, R, Type, bin, branch, count, lit, mode, same,
-};
+use super::{Arena, Bin, Boolean, CAP, Choice, Function, InputLayout, NodeId, Number, Op, Type, count, mode};
 use crate::GeometryType;
 use crate::property::PropertyRepr;
 use crate::{Dependencies, EvalCtx, Expression, Feature, PropValue, Properties, Value};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use super::tile_inputs::BoundDictionary;
 mod line_batch;
@@ -21,7 +21,7 @@ pub const FILTERS: u8 = 2;
 #[cfg(any(test, feature = "internal-testing"))]
 thread_local! {
     /// Thread-local mask of enabled paint and filter optimizations.
-    pub static FUSION: std::cell::Cell<u8> = const { std::cell::Cell::new(PAINT | FILTERS) };
+    pub static FUSION: core::cell::Cell<u8> = const { core::cell::Cell::new(PAINT | FILTERS) };
 }
 
 pub(super) fn enabled() -> u8 {
@@ -135,8 +135,8 @@ impl<'a> LineValues<'a> {
     }
 }
 
-impl std::fmt::Debug for LineProgram {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for LineProgram {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("LineProgram").field(&self.inputs.fields).finish()
     }
 }
@@ -192,19 +192,21 @@ impl LineProgram {
         {
             return None;
         }
+        let arena = Arena::default();
         let mut inputs = InputLayout::default();
         let lower = |inputs: &mut InputLayout, p: &PropValue, kind| match (&p.0, kind) {
-            (PropertyRepr::Constant(Value::Number(n)), Number) => Some(lit(*n)),
+            (PropertyRepr::Constant(Value::Number(n)), Number) => Some(arena.lit(*n)),
             (PropertyRepr::Constant(v @ Value::Color(_)), Choice) => {
                 inputs.literals.push(v.clone());
-                Some(lit((inputs.literals.len() - 1) as f64))
+                Some(arena.lit((inputs.literals.len() - 1) as f64))
             }
             (PropertyRepr::Expr(e), _) => {
                 // A combined paint program can evaluate camera inputs alongside feature inputs without building separate programs.
                 if !matches!((&e.expr.ty, kind), (Type::Number, Number) | (Type::Color, Choice)) {
                     return None;
                 }
-                super::Lowering { inputs, state: e.global_state.as_ref(), on_error: None, zoom }.lower(&e.expr, kind)
+                super::Lowering { arena: &arena, inputs, state: e.global_state.as_ref(), on_error: None, zoom }
+                    .lower(&e.expr, kind)
             }
             _ => None,
         };
@@ -225,6 +227,7 @@ impl LineProgram {
                 },
                 _ => None,
             };
+            let mark = arena.checkpoint();
             let op = inputs.try_lower(|inputs| {
                 // run() receives only these inputs. Leave all other properties
                 // to the full context, even if lowering gains new operators.
@@ -234,19 +237,24 @@ impl LineProgram {
                 }
                 let (op, curve) = match curve {
                     Some((n, e)) => {
-                        let mut lower =
-                            super::Lowering { inputs, state: e.global_state.as_ref(), on_error: None, zoom: None };
+                        let mut lower = super::Lowering {
+                            arena: &arena,
+                            inputs,
+                            state: e.global_state.as_ref(),
+                            on_error: None,
+                            zoom: None,
+                        };
                         let (op, ramp) = lower.color_ramp(n)?;
                         (op, Some(ramp))
                     }
                     None => (lower(inputs, p, kind)?, None),
                 };
-                if !inputs.runtime_globals.is_empty() {
+                if !inputs.supports_batch() {
                     return None;
                 }
                 if partial {
                     let mut left = budget + 1;
-                    op.budget(&mut left)?;
+                    arena.budget(op, &mut left)?;
                     budget = left;
                 }
                 Some((op, curve))
@@ -259,8 +267,9 @@ impl LineProgram {
                 compiled += usize::from(!p.is_constant());
                 ops[i] = Some(op);
             } else if partial {
+                arena.rewind(mark);
                 remaining.push((output, p.clone()));
-                ops[i] = Some(lit(0.));
+                ops[i] = Some(arena.lit(0.));
             } else {
                 return None;
             }
@@ -269,7 +278,7 @@ impl LineProgram {
             return None;
         }
         let [root, rest @ ..] = ops.map(|op| op.expect("every output has an operation or placeholder"));
-        let function = Function::build(root, rest, &inputs)?;
+        let function = Function::build(arena, root, rest, &inputs)?;
         Some(PartialLinePlan { program: Self { inputs, function, fixed_zoom: zoom }, remaining, ramp })
     }
 
@@ -385,6 +394,13 @@ const MAX_FILTERS: usize = 31;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FilterSlot(u32);
 
+impl FilterSlot {
+    /// Zero-based position within the batch, as returned by [`FilterResult::matching_indices`].
+    pub const fn index(self) -> usize {
+        self.0.trailing_zeros() as usize
+    }
+}
+
 /// Active filters from the same batch.
 #[derive(Default)]
 pub struct FilterSet(u32);
@@ -412,7 +428,7 @@ impl FilterResult {
             return None;
         }
         let mut bits = self.0;
-        Some(std::iter::from_fn(move || {
+        Some(core::iter::from_fn(move || {
             if bits == 0 {
                 return None;
             }
@@ -429,61 +445,61 @@ impl FilterResult {
 }
 
 // Share tests only after their common path has been selected. A guard in an unused branch cannot invalidate the result.
-fn factor(mut terms: Vec<(R, u32)>) -> R {
+fn factor(arena: &Arena, mut terms: Vec<(NodeId, u32)>) -> NodeId {
     // Keep the unfactored IR as a benchmark control.
     #[cfg(any(test, feature = "internal-testing"))]
     if !super::VM_ENABLED.get() {
-        return terms
-            .into_iter()
-            .fold(lit(0.), |mask, (test, bit)| bin(Bin::Add, mask, branch(test, lit(bit as f64), lit(0.))));
+        return terms.into_iter().fold(arena.lit(0.), |mask, (test, bit)| {
+            arena.bin(Bin::Add, mask, arena.branch(test, arena.lit(bit as f64), arena.lit(0.)))
+        });
     }
     let mut mask = None;
     let mut accepted = 0;
     while let Some((expr, bit)) = terms.pop() {
-        if let Op::Const(n) = *expr {
+        if let Op::Const(n) = arena.nodes()[expr] {
             if n != 0. {
                 accepted |= bit;
             }
             continue;
         }
-        let part = if let Op::If(test, a, b) = &*expr {
-            let mut yes = vec![(a.clone(), bit)];
-            let mut no = vec![(b.clone(), bit)];
+        let part = if let Some((test, a, b)) = arena.conditional(expr) {
+            let mut yes = vec![(a, bit)];
+            let mut no = vec![(b, bit)];
             terms.retain(|(other, bit)| {
-                if let Op::If(c, x, y) = &**other
-                    && same(test, c)
+                if let Some((c, x, y)) = arena.conditional(*other)
+                    && arena.same(test, c)
                 {
-                    yes.push((x.clone(), *bit));
-                    no.push((y.clone(), *bit));
+                    yes.push((x, *bit));
+                    no.push((y, *bit));
                     return false;
                 }
                 true
             });
             if yes.len() > 1 {
-                branch(test.clone(), factor(yes), factor(no))
+                arena.branch(test, factor(arena, yes), factor(arena, no))
             } else {
-                branch(expr, lit(bit as f64), lit(0.))
+                arena.branch(expr, arena.lit(bit as f64), arena.lit(0.))
             }
         } else {
             let mut bits = bit;
             terms.retain(|(other, other_bit)| {
-                if same(&expr, other) {
+                if arena.same(expr, *other) {
                     bits |= other_bit;
                     return false;
                 }
                 true
             });
-            branch(expr, lit(bits as f64), lit(0.))
+            arena.branch(expr, arena.lit(bits as f64), arena.lit(0.))
         };
         mask = Some(match mask {
             None => part,
-            Some(prev) => bin(Bin::Add, prev, part),
+            Some(prev) => arena.bin(Bin::Add, prev, part),
         });
     }
     match mask {
-        None => lit(accepted as f64),
+        None => arena.lit(accepted as f64),
         Some(op) if accepted == 0 => op,
-        Some(op) => bin(Bin::Add, op, lit(accepted as f64)),
+        Some(op) => arena.bin(Bin::Add, op, arena.lit(accepted as f64)),
     }
 }
 
@@ -497,8 +513,8 @@ pub struct FilterBatch {
     #[cfg(feature = "internal-testing")]
     single_outer_test: bool,
 }
-impl std::fmt::Debug for FilterBatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for FilterBatch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("FilterBatch").field(&self.inputs.fields).finish()
     }
 }
@@ -507,21 +523,21 @@ impl FilterBatch {
     /// A true default requires individual evaluation even for supported bytecode.
     pub fn supports(e: &Expression) -> bool {
         enabled() & FILTERS != 0
-            && !e.default.truthy()
-            && e.compiled.as_ref().is_some_and(|p| p.kind == Boolean && p.inputs.runtime_globals.is_empty())
+            && !e.default.is_truthy()
+            && e.compiled.as_ref().is_some_and(|p| p.kind == Boolean && p.inputs.supports_batch())
     }
 
     /// Return disjoint ranges into the input slice. Evaluate uncovered filters individually.
-    pub fn compile(filters: &[&Expression]) -> Vec<(std::ops::Range<usize>, Self)> {
+    pub fn compile(filters: &[&Expression]) -> Vec<(core::ops::Range<usize>, Self)> {
         Self::compile_batches(filters, None)
     }
 
-    fn compile_batches(filters: &[&Expression], zoom: Option<f64>) -> Vec<(std::ops::Range<usize>, Self)> {
+    fn compile_batches(filters: &[&Expression], zoom: Option<f64>) -> Vec<(core::ops::Range<usize>, Self)> {
         fn split(
             filters: &[&Expression],
             start: usize,
             zoom: Option<f64>,
-            out: &mut Vec<(std::ops::Range<usize>, FilterBatch)>,
+            out: &mut Vec<(core::ops::Range<usize>, FilterBatch)>,
         ) {
             if let Some(batch) = FilterBatch::build(filters, zoom) {
                 out.push((start..start + filters.len(), batch));
@@ -547,7 +563,7 @@ impl FilterBatch {
     fn can_specialize(f: &Expression) -> bool {
         // Discarding inactive zoom arms can make an unsupported filter compilable.
         f.expr.ty == Type::Boolean
-            && !f.default.truthy()
+            && !f.default.is_truthy()
             && (Self::supports(f) || f.dependencies().contains(crate::Dependencies::ZOOM))
     }
 
@@ -562,25 +578,32 @@ impl FilterBatch {
         {
             return None;
         }
+        let arena = Arena::default();
         let mut inputs = InputLayout::default();
         // The operands use distinct bits, so addition combines them exactly.
         let mut budget = super::MAX_OPS;
         let mut terms = Vec::with_capacity(filters.len());
         for (i, e) in filters.iter().enumerate() {
             // An evaluation error rejects the feature in this layer only.
-            let test =
-                super::Lowering { inputs: &mut inputs, state: e.global_state.as_ref(), on_error: Some(false), zoom }
-                    .lower(&e.expr, Boolean)?;
-            if !inputs.runtime_globals.is_empty() {
+            let test = super::Lowering {
+                arena: &arena,
+                inputs: &mut inputs,
+                state: e.global_state.as_ref(),
+                on_error: Some(false),
+                zoom,
+            }
+            .lower(&e.expr, Boolean)?;
+            if !inputs.supports_batch() {
                 return None;
             }
-            test.budget(&mut budget)?;
+            arena.budget(test, &mut budget)?;
             terms.push((test, 1u32 << i));
         }
-        let mask = factor(terms);
+        let mask = factor(&arena, terms);
         #[cfg(feature = "internal-testing")]
-        let single_outer_test = matches!(&*mask, Op::If(_, _, no) if matches!(**no, Op::Const(0.)));
-        let function = Function::build(mask, [], &inputs)?;
+        let single_outer_test =
+            matches!(arena.nodes()[mask], Op::If(_, _, no) if matches!(arena.nodes()[no], Op::Const(0.)));
+        let function = Function::build(arena, mask, [], &inputs)?;
         Some(Self {
             inputs,
             function,
@@ -644,11 +667,14 @@ impl LineProgram {
 
 #[cfg(test)]
 mod tests {
-    use super::{Op, same};
+    use crate::compiler::{Op, same};
 
     #[test]
     fn matching_indices_preserve_slot_order_and_bailouts() {
-        use super::{FALLBACK, FilterResult};
+        use super::{FALLBACK, FilterResult, FilterSlot, MAX_FILTERS};
+        for index in 0..MAX_FILTERS {
+            assert_eq!(FilterSlot(1 << index).index(), index);
+        }
         assert!(FilterResult(FALLBACK).matching_indices().is_none());
         assert_eq!(FilterResult(0).matching_indices().unwrap().next(), None);
         assert!(FilterResult(1 << 30 | 5).matching_indices().unwrap().eq([0, 2, 30]));
@@ -656,6 +682,51 @@ mod tests {
 
     #[test]
     fn signed_zero_constants_differ() {
-        assert!(!same(&Op::Const(0.), &Op::Const(-0.)));
+        assert!(!same(&[], &Op::Const(0.), &Op::Const(-0.)));
+    }
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Corrupt, Reader, Result, Wire, Writer};
+    variants!(LineOutput {
+        0 => Opacity, 1 => Width, 2 => Gap, 3 => Offset, 4 => Blur, 5 => Color,
+    });
+    record!(PartialLinePlan { program, remaining, ramp });
+    impl Wire for FilterBatch {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.len)?;
+            w.put(&self.inputs)?;
+            self.function.save(w)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let len = r.get::<usize>()?;
+            if !(1..=MAX_FILTERS).contains(&len) {
+                return Err(Corrupt);
+            }
+            let inputs = r.get()?;
+            let function = Function::restore(r, &inputs, len)?;
+            Ok(Self {
+                len,
+                inputs,
+                function,
+                #[cfg(feature = "internal-testing")]
+                single_outer_test: false,
+            })
+        }
+    }
+    impl Wire for LineProgram {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.fixed_zoom)?;
+            w.put(&self.inputs)?;
+            self.function.save(w)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let fixed_zoom = r.get()?;
+            let inputs = r.get()?;
+            let function = Function::restore(r, &inputs, 0)?;
+            Ok(Self { fixed_zoom, inputs, function })
+        }
     }
 }

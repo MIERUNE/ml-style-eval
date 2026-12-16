@@ -1,8 +1,10 @@
 //! Resolve let bindings at parse time. Only the compiled expressions outlive the input.
 
 use super::{J, ParseCtx, js_typeof};
-use crate::expression::{Binding, Expr, Node};
-use std::sync::Arc;
+use crate::expr::{Binding, Expr, Node};
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 pub(super) struct Scope<'a> {
     parent: Option<&'a Scope<'a>>,

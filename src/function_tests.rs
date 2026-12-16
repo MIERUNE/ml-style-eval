@@ -24,7 +24,7 @@ fn interleaved_composite_stops_keep_both_axes_and_their_bases() {
     assert_eq!(compiled.evaluate(&EvalCtx::at_zoom(3.)).as_f64(), Some(-1.));
     // Expression conversion always uses linear zoom interpolation here.
     assert_eq!(
-        convert_function(&function, &spec),
+        convert_function(&function, &spec).unwrap(),
         json!([
             "interpolate",
             ["linear"],
@@ -50,7 +50,10 @@ fn duplicate_and_unsorted_stops_keep_the_original_lookup_order() {
         assert_eq!(f.evaluate(&EvalCtx::at_zoom(zoom)).as_f64(), Some(expected));
     }
     let one = json!({"stops":[[3,[1,2]]]});
-    assert_eq!(convert_function(&one, &spec), json!(["step", ["zoom"], ["literal", [1, 2]], 0, ["literal", [1, 2]]]));
+    assert_eq!(
+        convert_function(&one, &json!({"type":"array","value":"number","length":2})).unwrap(),
+        json!(["step", ["zoom"], ["literal", [1, 2]], 0, ["literal", [1, 2]]])
+    );
 }
 
 #[test]
@@ -116,4 +119,38 @@ fn property_accessors_borrow_programs_and_distinguish_literals_from_constant_exp
     for p in [computed, stops, literal] {
         assert_eq!(p.evaluate(&EvalCtx::at_zoom(0.)).as_f64(), Some(3.));
     }
+}
+
+#[test]
+fn converted_composite_groups_equivalent_zoom_labels() {
+    let spec = json!({"type":"number","expression":{"interpolated":true,"parameters":["zoom","feature"]},
+        "property-type":"data-driven","default":1});
+    for (first, second) in [(json!(1), json!(1.0)), (json!(-0.0), json!(0))] {
+        let function = json!({"property":"class","type":"categorical","stops":[
+            [{"zoom":first,"value":"a"},2], [{"zoom":5,"value":"a"},6],
+            [{"zoom":second,"value":"b"},4], [{"zoom":5,"value":"b"},8]
+        ]});
+        let converted = convert_function(&function, &spec).unwrap();
+        assert_eq!(converted[3].as_f64().unwrap().to_bits(), first.as_f64().unwrap().to_bits());
+        assert_eq!(converted.as_array().unwrap().len(), 7);
+        let expr = crate::compile_property_expression(&function, &spec, None).unwrap();
+        let direct = LegacyFunction::new(&function, &spec).unwrap();
+        for (class, expected) in [("a", 2.), ("b", 4.)] {
+            let data = feature(json!({"class":class}));
+            let ctx = EvalCtx::at_zoom(first.as_f64().unwrap()).with_feature(&data);
+            assert_eq!(expr.evaluate(&ctx).as_f64(), Some(expected));
+            assert_eq!(direct.evaluate(&ctx).as_f64(), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn converted_stops_keep_first_output_for_equivalent_numeric_labels() {
+    let spec = json!({"type":"number","expression":{"interpolated":true,"parameters":["zoom"]}});
+    let function = json!({"stops":[[0,2],[-0.0,2],[1,4],[1.0,4],[2,6]]});
+    assert_eq!(
+        convert_function(&function, &spec).unwrap(),
+        json!(["interpolate", ["linear"], ["zoom"], 0, 2, 1, 4, 2, 6])
+    );
+    crate::compile_property_expression(&function, &spec, None).unwrap();
 }

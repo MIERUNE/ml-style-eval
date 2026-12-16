@@ -1,7 +1,8 @@
 //! Property restrictions that a finite list of possible `get` results cannot express.
 use super::{FilterConstraints, MAX_VALUES};
-use crate::{Properties, Value, expression::CmpOp};
-use std::ops::RangeInclusive;
+use crate::{Properties, Value, expr::CmpOp};
+use alloc::vec::Vec;
+use core::ops::RangeInclusive;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Bounds {
@@ -91,8 +92,13 @@ impl FilterConstraints {
     pub fn may_match(&self, zoom: f64, properties: &Properties) -> bool {
         !zoom.is_finite()
             || (self.zooms.iter().any(|r| r.contains(&zoom))
-                && self.values.iter().all(|(k, allowed)| contains(allowed, properties.get(k)))
-                && self.bounds.iter().all(|(k, b)| b.allows(properties.get(k))))
+                && self.values.iter().all(|(k, allowed)| {
+                    contains(allowed, properties.get(k).map(crate::PropertyRef::to_value).as_ref())
+                })
+                && self
+                    .bounds
+                    .iter()
+                    .all(|(k, b)| b.allows(properties.get(k).map(crate::PropertyRef::to_value).as_ref())))
     }
 
     pub(super) fn presence(mut self, key: &str, present: bool) -> Self {
@@ -116,7 +122,7 @@ impl FilterConstraints {
     pub(super) fn compare(mut self, key: &str, op: CmpOp, value: &Value, negated: bool) -> Self {
         use CmpOp::*;
         if matches!(op, Eq | Ne) {
-            return self.membership(key, std::slice::from_ref(value), (op == Ne) != negated);
+            return self.membership(key, core::slice::from_ref(value), (op == Ne) != negated);
         }
         // Negating an order comparison can also admit NaN and, in legacy
         // filters, values of a different type. Do not reverse that bound.

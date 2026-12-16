@@ -1,6 +1,9 @@
 //! Offline validation of the document fields outside layer declarations.
 use super::{J, PropertyRange, RULES, Report, Structure, violated_limit};
-use std::collections::BTreeSet;
+use alloc::borrow::ToOwned;
+use alloc::collections::BTreeSet;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 fn kind(v: &J) -> &'static str {
     match v {
@@ -45,11 +48,21 @@ pub(super) fn fields(out: &mut Report, object: &J, section: &str, path: &str) {
                     out.error(Structure, key(), format!("expected one of [{names}], {v} found"));
                 }
             }
-            "promoteId" => {
-                if !v.is_string() && !v.as_object().is_some_and(|map| map.values().all(J::is_string)) {
-                    wrong(out, &key(), "string or object of strings", v);
+            "promoteId" => match v {
+                J::String(_) => {}
+                J::Object(map) => {
+                    for (layer, property) in map {
+                        if !property.is_string() {
+                            wrong(out, &format!("{}[{layer:?}]", key()), "string", property);
+                        }
+                    }
                 }
-            }
+                J::Array(_) => wrong(out, &key(), "string or object of strings", v),
+                _ if out.lint => {
+                    out.warn(Structure, key(), "Ignoring promoteId. Expected a string or a map of property names.")
+                }
+                _ => {}
+            },
             _ if expected != kind(v) => wrong(out, &key(), expected, v),
             "array" => {
                 let a = v.as_array().unwrap();
@@ -79,7 +92,7 @@ pub(super) fn fields(out: &mut Report, object: &J, section: &str, path: &str) {
 pub(super) fn root(out: &mut Report, style: &J) {
     fields(out, style, "$root", "");
     if let Some(state) = style.get("state")
-        && let Err(errors) = crate::GlobalState::check_declarations(state)
+        && let Err(errors) = crate::GlobalState::check_declarations(state, false)
     {
         if state.is_object() {
             for error in errors {
@@ -87,6 +100,19 @@ pub(super) fn root(out: &mut Report, style: &J) {
             }
         } else {
             wrong(out, "state", "object", state);
+        }
+    }
+    if out.lint
+        && let Some(state) = style["state"].as_object()
+    {
+        for (name, declaration) in state {
+            if !declaration.is_object() {
+                out.warn(
+                    Structure,
+                    format!("state[{}]", J::String(name.clone())),
+                    "Expected a state declaration object. Using null.",
+                );
+            }
         }
     }
     for name in ["transition", "font-faces"] {

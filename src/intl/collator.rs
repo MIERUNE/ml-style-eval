@@ -1,4 +1,5 @@
-use std::cmp::Ordering;
+use alloc::string::String;
+use core::cmp::Ordering;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 /// Comparison settings for style expressions. Accents and case break ties
@@ -122,7 +123,7 @@ impl Collator {
 /// applies to canonically equivalent spellings.
 fn tailored_letters(text: &str, tailoring: Tailoring) -> impl Iterator<Item = ((char, u8), bool)> + '_ {
     let mut chars = text.nfd().peekable();
-    std::iter::from_fn(move || {
+    core::iter::from_fn(move || {
         let letter = chars.find(|c| !is_combining_mark(*c))?;
         let (mut diaeresis, mut ring) = (false, false);
         while let Some(mark) = chars.next_if(|c| is_combining_mark(*c)) {
@@ -141,7 +142,7 @@ fn tailored_letters(text: &str, tailoring: Tailoring) -> impl Iterator<Item = ((
                 (Tailoring::Swedish, 'o') if diaeresis => (('z', 3), None),
                 _ => ((lower, 0), None),
             };
-            std::iter::once((weight, upper)).chain(next)
+            core::iter::once((weight, upper)).chain(next)
         })
     })
 }
@@ -226,3 +227,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "archive")]
+record!(Collator { case_sensitive, diacritic_sensitive, locale });

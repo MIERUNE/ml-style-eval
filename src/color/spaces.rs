@@ -1,5 +1,6 @@
 //! Convert unpremultiplied color components without clipping out-of-gamut channels.
 
+use crate::math;
 use crate::value::js_round;
 
 const XN: f64 = 0.96422;
@@ -16,7 +17,7 @@ fn constrain_angle(a: f64) -> f64 {
 }
 
 pub(super) fn rgb_to_lab([r, g, b, alpha]: [f64; 4]) -> [f64; 4] {
-    let xyz2lab = |t: f64| if t > T3 { t.powf(1.0 / 3.0) } else { t / T2 + T0 };
+    let xyz2lab = |t: f64| if t > T3 { math::powf(t, 1.0 / 3.0) } else { t / T2 + T0 };
     let (r, g, b) = (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b));
     let y = xyz2lab((0.2225045 * r + 0.7168786 * g + 0.0606169 * b) / YN);
     let (x, z) = if r == g && g == b {
@@ -35,7 +36,7 @@ pub(super) fn lab_to_rgb([l, a, b, alpha]: [f64; 4]) -> [f64; 4] {
     let lab2xyz = |t: f64| if t > T1 { t * t * t } else { T2 * (t - T0) };
     let xyz2rgb = |x: f64| {
         let abs = x.abs();
-        if abs <= 0.00304 { 12.92 * x } else { js_sign(x) * (1.055 * abs.powf(1.0 / 2.4) - 0.055) }
+        if abs <= 0.00304 { 12.92 * x } else { js_sign(x) * (1.055 * math::powf(abs, 1.0 / 2.4) - 0.055) }
     };
     let y = (l + 16.0) / 116.0;
     let x = if a.is_nan() { y } else { y + a / 500.0 };
@@ -52,12 +53,12 @@ pub(super) fn lab_to_rgb([l, a, b, alpha]: [f64; 4]) -> [f64; 4] {
 /// Linearize sRGB, preserving the sign for extended-gamut channels.
 fn srgb_to_linear(x: f64) -> f64 {
     let abs = x.abs();
-    if abs <= 0.04045 { x / 12.92 } else { js_sign(x) * ((abs + 0.055) / 1.055).powf(2.4) }
+    if abs <= 0.04045 { x / 12.92 } else { js_sign(x) * math::powf((abs + 0.055) / 1.055, 2.4) }
 }
 
 fn linear_to_srgb(x: f64) -> f64 {
     let abs = x.abs();
-    if abs > 0.0031308 { js_sign(x) * (1.055 * abs.powf(1.0 / 2.4) - 0.055) } else { 12.92 * x }
+    if abs > 0.0031308 { js_sign(x) * (1.055 * math::powf(abs, 1.0 / 2.4) - 0.055) } else { 12.92 * x }
 }
 
 /// Use ECMAScript sign semantics so zero does not return a unit sign.
@@ -117,7 +118,7 @@ fn multiply(m: &Matrix3, [x, y, z]: [f64; 3]) -> [f64; 3] {
 pub(super) fn rgb_to_oklab([r, g, b, alpha]: [f64; 4]) -> [f64; 4] {
     let lms =
         multiply(&XYZ_TO_LMS, multiply(&LINEAR_SRGB_TO_XYZ, [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b)]));
-    let [l, a, b] = multiply(&LMS_TO_OKLAB, lms.map(f64::cbrt));
+    let [l, a, b] = multiply(&LMS_TO_OKLAB, lms.map(math::cbrt));
     [l, a, b, alpha]
 }
 
@@ -125,24 +126,24 @@ pub(super) fn rgb_to_oklab([r, g, b, alpha]: [f64; 4]) -> [f64; 4] {
 /// See https://drafts.csswg.org/css-color-4/#powerless.
 pub(super) fn rgb_to_oklch(rgb: [f64; 4]) -> [f64; 4] {
     let [l, a, b, alpha] = rgb_to_oklab(rgb);
-    let c = (a * a + b * b).sqrt();
+    let c = math::sqrt(a * a + b * b);
     if c <= 0.000004 {
         return [l, 0.0, f64::NAN, alpha];
     }
-    [l, c, constrain_angle(b.atan2(a).to_degrees()), alpha]
+    [l, c, constrain_angle(math::atan2(b, a).to_degrees()), alpha]
 }
 
 /// Retain out-of-gamut channels for interpolation. Cap extreme chroma to keep the conversion finite.
 pub(super) fn oklch_to_rgb([l, c, h, alpha]: [f64; 4]) -> [f64; 4] {
     let hue = if h.is_nan() { 0.0 } else { h.to_radians() };
     let chroma = c.min(1e6);
-    let lms = multiply(&OKLAB_TO_LMS, [l, chroma * hue.cos(), chroma * hue.sin()]);
+    let lms = multiply(&OKLAB_TO_LMS, [l, chroma * math::cos(hue), chroma * math::sin(hue)]);
     let [r, g, b] = multiply(&XYZ_TO_LINEAR_SRGB, multiply(&LMS_TO_XYZ, lms.map(|v| v * v * v)));
     [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b), alpha]
 }
 
 pub(super) fn oklab_to_rgb([l, a, b, alpha]: [f64; 4]) -> [f64; 4] {
-    oklch_to_rgb([l, a.hypot(b), b.atan2(a).to_degrees(), alpha])
+    oklch_to_rgb([l, math::hypot(a, b), math::atan2(b, a).to_degrees(), alpha])
 }
 
 /// Apply the sRGB transfer curve to Display P3. See https://drafts.csswg.org/css-color-4/#predefined-display-p3.
@@ -154,14 +155,14 @@ pub(super) fn display_p3_to_rgb([r, g, b, alpha]: [f64; 4]) -> [f64; 4] {
 
 pub(super) fn rgb_to_hcl(rgb: [f64; 4]) -> [f64; 4] {
     let [l, a, b, alpha] = rgb_to_lab(rgb);
-    let c = (a * a + b * b).sqrt();
-    let h = if js_round(c * 10000.0) != 0.0 { constrain_angle(b.atan2(a).to_degrees()) } else { f64::NAN };
+    let c = math::sqrt(a * a + b * b);
+    let h = if js_round(c * 10000.0) != 0.0 { constrain_angle(math::atan2(b, a).to_degrees()) } else { f64::NAN };
     [h, c, l, alpha]
 }
 
 pub(super) fn hcl_to_rgb([h, c, l, alpha]: [f64; 4]) -> [f64; 4] {
     let h = if h.is_nan() { 0.0 } else { h.to_radians() };
-    lab_to_rgb([l, h.cos() * c, h.sin() * c, alpha])
+    lab_to_rgb([l, math::cos(h) * c, math::sin(h) * c, alpha])
 }
 
 pub(super) fn hsl_to_rgb([h, s, l, alpha]: [f64; 4]) -> [f64; 4] {

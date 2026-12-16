@@ -2,8 +2,13 @@
 use super::{DiagnosticCode, Light, Projection, PropertyName, Sky, Terrain};
 use crate::Object;
 use crate::{Dependencies, Node, PropValue, Spec, Value};
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
 use serde_json::Value as J;
-use std::{marker::PhantomData, sync::Arc};
 
 pub(crate) struct Field {
     pub(crate) name: &'static str,
@@ -27,7 +32,7 @@ pub(crate) trait Section {
 /// fn fields<K: ml_style_eval::style::RootKey>() { let _ = K::FIELDS; }
 /// ```
 #[expect(private_bounds, reason = "Only generated keys may access section metadata")]
-pub trait RootKey: Section + Copy + Eq + std::fmt::Debug + for<'a> PropertyName<'a, Self> {
+pub trait RootKey: Section + Copy + Eq + core::fmt::Debug + for<'a> PropertyName<'a, Self> {
     /// JSON spelling of the property.
     fn name(self) -> &'static str {
         Self::FIELDS[self.slot()].name
@@ -234,7 +239,7 @@ impl Field {
             ("array", Value::Array(a)) => {
                 spec.length.is_none_or(|n| n == a.len()) && a.iter().all(|x| x.as_f64().is_some())
             }
-            ("projectionDefinition", v) => crate::expression::valid_projection(v),
+            ("projectionDefinition", v) => crate::expr::valid_projection(v),
             _ => false,
         };
         if !valid {
@@ -245,9 +250,9 @@ impl Field {
     }
 }
 
-pub(super) fn check_transition(value: &J, path: &str, report: Report<'_>) {
+pub(super) fn check_transition(value: &J, path: impl core::fmt::Display, report: Report<'_>) {
     let Some(fields) = value.as_object() else {
-        report(DiagnosticCode::Structure, path.into(), "Expected a transition object.".into());
+        report(DiagnosticCode::Structure, path.to_string(), "Expected a transition object.".into());
         return;
     };
     for (key, v) in fields {
@@ -255,6 +260,24 @@ pub(super) fn check_transition(value: &J, path: &str, report: Report<'_>) {
             report(DiagnosticCode::Structure, format!("{path}.{key}"), "Unknown transition property.".into());
         } else if !v.as_f64().is_some_and(|n| n >= 0.) {
             report(DiagnosticCode::PropertyRange, format!("{path}.{key}"), "Expected nonnegative milliseconds.".into());
+        }
+    }
+}
+
+#[cfg(feature = "archive")]
+mod wire_schema {
+    use super::*;
+    use crate::archive::{Corrupt, Reader, Result, Wire, Writer};
+    impl<K: RootKey> Wire for RootProperties<K> {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(&self.values)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            let values = r.get::<Box<[Option<PropValue>]>>()?;
+            if values.len() != K::FIELDS.len() {
+                return Err(Corrupt);
+            }
+            Ok(Self { values, key: PhantomData })
         }
     }
 }

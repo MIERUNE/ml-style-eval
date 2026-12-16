@@ -45,7 +45,7 @@ fn run(exprs: &[Expression], tables: &[Arc<TagTable>], order: &[usize]) -> Vec<S
     for &t in order {
         let table = &tables[t];
         for f in 0..40u32 {
-            let mut feature = Feature::new(Properties::Tags(table.clone(), f * 4, f * 4 + 4));
+            let mut feature = Feature::new(Properties::tags(table.clone(), f * 4..f * 4 + 4));
             feature.geometry_type = Some(GeometryType::Point);
             feature = feature.with_geometry(vec![vec![[(f * 200) as f64, (t * 1000) as f64]]]);
 
@@ -84,13 +84,17 @@ fn shared_expressions_match_sequential_results() {
 #[test]
 fn traits() {
     use ml_style_eval::{
-        FilterBatch, LineProgram,
-        plan::FilterPlan,
-        style::{Document, Layer, StyleCompiler},
+        GlobalState, NumberEvaluator, ParseErrors, PreparedExpression, PropValue,
+        plan::{FilterBatch, FilterPlan, LayerPlan, LineProgram, PropertyPlan},
+        source::Source,
+        style::{Document, IncrementalCompiler, Layer, PreparedDocument, PreparedProperty, StyleCompiler},
     };
     fn share<T: Send + Sync>() {}
     share::<Document>();
-    share::<ml_style_eval::style::PreparedDocument>();
+    share::<PreparedDocument>();
+    share::<PreparedExpression>();
+    share::<PreparedProperty>();
+    share::<IncrementalCompiler>();
     share::<Expression>();
     share::<Layer>();
     share::<StyleCompiler>();
@@ -98,6 +102,14 @@ fn traits() {
     share::<FilterBatch>();
     share::<LineProgram>();
     share::<Feature>();
+    share::<Value>();
+    share::<GlobalState>();
+    share::<LayerPlan>();
+    share::<PropertyPlan>();
+    share::<Source>();
+    share::<ParseErrors>();
+    share::<NumberEvaluator>();
+    share::<PropValue>();
 }
 
 #[test]
@@ -137,7 +149,7 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
                     let t = (worker + i) % tiles.len();
                     for row in 0..40 {
                         let start = row * 4;
-                        let f = Feature::new(Properties::Tags(tiles[t].clone(), start, start + 4));
+                        let f = Feature::new(Properties::tags(tiles[t].clone(), start..start + 4));
                         let mut ctx = EvalCtx::default().with_feature(&f);
                         let low = f64::from(row % 5 * 10) + t as f64;
                         let high = match (row as usize + t) % 5 {

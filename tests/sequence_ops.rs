@@ -58,10 +58,33 @@ fn whole_slices_reuse_feature_storage() {
     for key in ["text", "items"] {
         let expression = compile_expression(&json!(["slice", ["get", key], 0]), &Json::Null, None).unwrap();
         let result = expression.try_evaluate(&ctx).unwrap();
-        match (feature.properties.get(key).unwrap(), result) {
+        match (&feature.properties.get(key).unwrap().to_value(), result) {
             (Value::String(source), Value::String(result)) => assert!(Arc::ptr_eq(source, &result)),
             (Value::Array(source), Value::Array(result)) => assert!(Arc::ptr_eq(source, &result)),
             _ => panic!("unexpected slice result"),
+        }
+    }
+}
+
+#[test]
+fn to_number_follows_array_join_for_nested_literals_and_attributes() {
+    let deep = (0..100).fold(json!(42), |v, _| Json::Array(vec![v]));
+    for (input, expected) in [
+        (json!([[4]]), 4.0_f64),
+        (json!([["5"]]), 5.0),
+        (json!([[]]), 0.0),
+        (json!([[null]]), 0.0),
+        (json!([[-0.0]]), 0.0),
+        (json!([["-0"]]), -0.0),
+        (json!([[true]]), -1.0),
+        (json!([[{}]]), -1.0),
+        (json!([[1, 2]]), -1.0),
+        (json!([[], []]), -1.0),
+        (deep, 42.0),
+    ] {
+        for arg in [json!(["literal", input]), json!(["get", "x"])] {
+            let result = evaluate(json!(["to-number", arg, -1]), json!({"x":input})).unwrap();
+            assert_eq!(result.as_f64().unwrap().to_bits(), expected.to_bits(), "{arg} with {input}");
         }
     }
 }
