@@ -3,7 +3,28 @@ use crate::{Expression, Object, ParseError, PropValue, Spec, Value, hash::HashMa
 use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::hash::{BuildHasher, Hash, Hasher};
 use serde_json::Value as J;
+
+// Growing a compilation table should not walk every stored JSON tree again.
+// Keep the original key for equality, including when two syntax trees hash alike.
+#[derive(PartialEq, Eq)]
+pub(super) struct Prehashed<K> {
+    hash: u64,
+    key: K,
+}
+
+impl<K: Hash> Prehashed<K> {
+    pub(super) fn new(key: K) -> Self {
+        Self { hash: crate::hash::KeyState::default().hash_one(&key), key }
+    }
+}
+
+impl<K> Hash for Prehashed<K> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
 
 // JSON equality ignores object order and the sign of zero. Both can be observed
 // in literal values, so sharing a compiled program needs a stricter check.
@@ -44,7 +65,7 @@ pub(super) type SharedDefaults = Arc<[Option<PropValue>]>;
 // input. The expressions and default values can outlive the lookup tables.
 pub(super) struct Programs<'a> {
     pub(super) reuse: Option<super::incremental::Reuse<'a>>,
-    expressions: HashMap<(Declaration<'a>, Syntax<'a>), Arc<Expression>>,
+    expressions: HashMap<Prehashed<(Declaration<'a>, Syntax<'a>)>, Arc<Expression>>,
     defaults: [Option<PropValue>; crate::keys::SPECS.len()],
     // The defaults of each layer type by slot, keyed by kind (layout or paint) and type.
     // The property maps of the layers share them.
@@ -72,7 +93,8 @@ impl<'a> Programs<'a> {
         use crate::hash::Entry;
         // Hashing, equality and incremental serialization all walk the input.
         crate::check_expression_depth(input)?;
-        Ok(match self.expressions.entry((declaration, Syntax(input))) {
+        let key = Prehashed::new((declaration, Syntax(input)));
+        Ok(match self.expressions.entry(key) {
             Entry::Occupied(e) => e.get().clone(),
             Entry::Vacant(e) => {
                 let program = match &mut self.reuse {

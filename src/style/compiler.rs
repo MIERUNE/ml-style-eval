@@ -2,7 +2,7 @@ use super::validation::{Diagnostic, DiagnosticCode, Severity};
 use super::{
     CompiledLayers, Layer, LayerRefs, LayerType, Layout, Paint,
     compatibility::LayerInput,
-    programs::{Declaration, ExpressionState, Programs, Syntax, compile_properties},
+    programs::{Declaration, ExpressionState, Prehashed, Programs, Syntax, compile_properties},
 };
 use crate::{GlobalState, ParseError, PropValue, Value, filter::compile_filter_with_state, hash::HashMap};
 use alloc::string::String;
@@ -207,7 +207,8 @@ impl<'a> StyleCompiler<'a> {
                 None => crate::check_expression_depth(value).is_ok(),
             };
             if layout.iter().chain(&zoom).flatten().copied().all(bounded) {
-                layer.layout_group_index = *layouts.entry(LayoutKey(layout)).or_insert(layers.len());
+                let layout_key = Prehashed::new(LayoutKey(layout));
+                layer.layout_group_index = *layouts.entry(layout_key).or_insert(layers.len());
                 let key = (layer.layout_group_index, zoom);
                 layer.layout_zoom_group_index = *refs.entry(key).or_insert(layers.len());
             } else {
