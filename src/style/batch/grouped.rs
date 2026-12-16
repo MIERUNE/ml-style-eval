@@ -1,5 +1,5 @@
-//! Reuse a complete set of matching line layers and their paint values within
-//! a single tile dictionary. The visitor still sees the original feature order.
+//! Reuse matching line layers and paint rows in feature order. Look up local
+//! dictionary IDs first, then consult the scan's cache by attribute value.
 use super::*;
 use core::ops::Range;
 
@@ -81,6 +81,8 @@ impl LayerScan<'_> {
         let mut layers = Vec::new();
         let mut values = Vec::new();
         let width = self.plan.width;
+        let mut tile_key = Vec::new();
+        self.tiles.prepare(ctx.globals.zoom, self.filter_zoom.unwrap_or(ctx.globals.zoom));
         for (i, feature) in features.iter().enumerate() {
             // If fewer than a quarter of the sample were hits, use bulk filters.
             if (i == SAMPLE && cache.len() > SAMPLE * 3 / 4) || cache.len() == MAX_GROUPS {
@@ -108,17 +110,32 @@ impl LayerScan<'_> {
                 }
                 continue;
             }
-            ctx.set_feature(feature);
             let start = layers.len();
-            self.evaluate(ctx, |layer, row| {
-                visit(i, layer, row);
-                if values.len() + width <= MAX_VALUES {
-                    layers.push(layer);
-                    values.extend_from_slice(row);
+            let reusable = self.tiles.key(&mut tile_key, key[MAX_KEYS], &key[..names.0.len()], table);
+            if reusable && let Some(hit) = self.tiles.get(&tile_key) {
+                for (&layer, row) in hit.layers.iter().zip(hit.values.chunks_exact(width)) {
+                    visit(i, layer, row);
                 }
-            });
-            if values.len() + width > MAX_VALUES {
-                return i + 1;
+                if values.len() + hit.values.len() + width > MAX_VALUES {
+                    return i + 1;
+                }
+                layers.extend_from_slice(&hit.layers);
+                values.extend_from_slice(&hit.values);
+            } else {
+                ctx.set_feature(feature);
+                self.evaluate(ctx, |layer, row| {
+                    visit(i, layer, row);
+                    if values.len() + width <= MAX_VALUES {
+                        layers.push(layer);
+                        values.extend_from_slice(row);
+                    }
+                });
+                if values.len() + width > MAX_VALUES {
+                    return i + 1;
+                }
+                if reusable {
+                    self.tiles.insert(&tile_key, &layers[start..], &values[start * width..]);
+                }
             }
             cache.insert(key, start..layers.len());
         }
@@ -192,6 +209,32 @@ mod tests {
         check(&inputs, SAMPLE);
         inputs.splice(0..0, vec![inputs[0].clone(); SAMPLE]);
         check(&inputs, SAMPLE + MAX_VALUES / (8 * 2));
+    }
+
+    #[test]
+    fn across_tiles_use_values_and_both_zooms() {
+        let plan = plan(json!(["step", ["zoom"], ["number", ["get", "w"], 1], 13, 99]));
+        for budget in [0, 1, 256 * 1024] {
+            let mut scan = plan.scan(12.).with_cache_budget(budget);
+            for (base, display, tile, expected) in [
+                (2., 12., 10., Some(2.)),
+                (7., 12., 10., Some(7.)),
+                (2., 12., 10., Some(2.)),
+                (2., 13., 10., Some(99.)),
+                (2., 13., 11., None),
+                (2., 13., 10., Some(99.)),
+            ] {
+                scan = scan.with_filter_zoom(tile);
+                let batch = vec![features(1, base).pop().unwrap(); SAMPLE];
+                let mut count = 0;
+                scan.evaluate_many(&EvalCtx::at_zoom(display), &batch, |i, layer, row| {
+                    assert_eq!((i, layer), (count / 8, count % 8));
+                    assert_eq!(row[0].as_f64(), expected);
+                    count += 1;
+                });
+                assert_eq!(count, if expected.is_some() { SAMPLE * 8 } else { 0 });
+            }
+        }
     }
 
     #[test]
