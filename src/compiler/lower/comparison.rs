@@ -32,6 +32,9 @@ impl Lowering<'_> {
         ))
     }
     pub(super) fn membership(&mut self, ty: NodeId, x: NodeId, items: &[Value]) -> Option<NodeId> {
+        if let Some(result) = self.string_array_lookup(ty, x, items, Boolean) {
+            return Some(result);
+        }
         if items.len() > MAX_INLINE_ITEMS {
             return None;
         }

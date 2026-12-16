@@ -102,7 +102,7 @@ For literal arrays containing only strings or only numbers, `index-of` without a
 
 ### Expression evaluation
 
-`evaluate` runs twelve expressions on plain objects and vector tile tags. The `road_width` case combines exponential zoom interpolation, a class check, repeated use of a computed feature value and width limits. Three cases combine feature inputs with bound global state for string equality, numeric scaling and a conditional filter. Each of the 8,192 features in the tags workload has its own dictionary. A separate 24-way string match uses 384 features sharing one dictionary.
+`evaluate` runs twelve expressions on plain objects and vector tile tags. The `road_width` case combines exponential zoom interpolation, a class check, repeated use of a computed feature value and width limits. Three cases combine feature inputs with bound global state for string equality, numeric scaling and a conditional filter. Each of the 8,192 features in the tags workload has its own dictionary. The `match_24` and `match_96` cases cycle through one feature per string label, first with plain objects and then with a shared tile dictionary. The 24-label zoom cases combine a varying zoom with `match`, `in` or `index-of` so a cached result for a single attribute cannot bypass the VM. The timed evaluation loop includes the first lookup, which can build a string index.
 
 The `shared` workload models one MVT layer with 4,096 features sharing the same keys and values. Each feature has eight properties in varying order. It runs `step`, `curve` and `road_width` on this input. The `bound_step` case also scales the result with a bound global value.
 

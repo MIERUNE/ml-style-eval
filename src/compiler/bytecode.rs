@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{Bin, CmpOp, InputFrame, NodeId, NumberLookup, Op, Unary, compare, same};
+use super::{Bin, CmpOp, InputFrame, MatchLookup, NodeId, Op, Unary, compare, same};
 
 type Pc = u16;
 const RET: Pc = 0;
@@ -47,7 +47,7 @@ pub(super) struct Bytecode {
     tape: Tape,
     start: Pc,
     ranges: Vec<Ranges>,
-    lookups: Vec<Arc<NumberLookup>>,
+    lookups: Vec<Arc<MatchLookup>>,
 }
 
 fn load_test(nodes: &[Op], op: &Op) -> Option<(u8, CmpOp, f64)> {
@@ -183,7 +183,7 @@ struct Emitter<'a> {
     nodes: &'a [Op],
     tape: Vec<Insn>,
     ranges: Vec<Ranges>,
-    lookups: Vec<Arc<NumberLookup>>,
+    lookups: Vec<Arc<MatchLookup>>,
     saved: [Option<&'a Op>; TEMPS],
 }
 
@@ -865,7 +865,7 @@ mod wire_schema {
             {
                 return false;
             }
-            if self.lookups.iter().any(|t| t.cases.iter().any(|&(_, i)| i as usize >= t.outputs.len())) {
+            if self.lookups.iter().any(|t| !t.is_valid()) {
                 return false;
             }
             let bits = |b: u32| len == 32 || b >> len == 0;

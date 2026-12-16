@@ -647,6 +647,81 @@ fn a_whole_expression_is_the_unit_of_compilation() {
 mod properties;
 
 #[test]
+fn string_array_lookups_preserve_positions_types_and_errors() {
+    for count in [16, 23, 24, 64] {
+        let mut labels: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
+        labels[count - 1] = labels[1].clone();
+        for (op, ty) in [("in", "boolean"), ("index-of", "number")] {
+            let input = json!([op, ["get", "x"], ["literal", labels]]);
+            let [tree, ir, vm] = expressions(&input, ty);
+            assert!(vm_instructions(&vm).is_some_and(|n| n < count));
+            for props in [
+                json!({"x":"key-1"}),
+                json!({"x":format!("key-{}", count-2)}),
+                json!({"x":"other"}),
+                json!({"x":0}),
+                json!({"x":false}),
+                json!({"x":null}),
+                json!({"x":[]}),
+                json!({"x":{}}),
+                json!({}),
+            ] {
+                for f in [object_feature(props.clone()), feature(props)] {
+                    let ctx = EvalCtx::new(&f);
+                    let expected = tree.try_evaluate(&ctx);
+                    for expr in [&ir, &vm] {
+                        assert!(same_result(&expr.try_evaluate(&ctx), &expected), "{op} {count}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn string_match_uses_program_local_ids() {
+    for count in [8, 24, 64, 65, 256] {
+        let labels: Vec<_> = (1..count).map(|i| format!("key-{i}")).collect();
+        let input = json!(["match", ["coalesce", ["get", "x"], "z"], labels, "shared", "z", "last", "unknown"]);
+        let [tree, ir, vm] = expressions(&input, "string");
+        assert!(vm_instructions(&vm).is_some());
+        for props in [
+            json!({"x":"key-1"}),
+            json!({"x":format!("key-{}", count-1)}),
+            json!({"x":"z"}),
+            json!({"x":"missing"}),
+            json!({"x":0}),
+            json!({"x":false}),
+            json!({}),
+        ] {
+            for f in [object_feature(props.clone()), feature(props)] {
+                let ctx = EvalCtx::new(&f);
+                let expected = tree.try_evaluate(&ctx);
+                for expr in [&ir, &vm] {
+                    assert!(same_result(&expr.try_evaluate(&ctx), &expected));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn large_string_matches_share_ids_but_have_distinct_fallbacks() {
+    let labels: Vec<_> = (0..70).map(|i| format!("key-{i}")).collect();
+    let input =
+        json!(["+", ["match", ["get", "x"], labels, 1, "a", 2, 3], ["match", ["get", "x"], labels, 10, "b", 20, 30]]);
+    let [tree, ir, vm] = expressions(&input, "number");
+    for x in ["a", "b", "key-3", "unknown"] {
+        let f = object_feature(json!({"x":x}));
+        let ctx = EvalCtx::new(&f);
+        let expected = tree.try_evaluate(&ctx);
+        for expr in [&ir, &vm] {
+            assert!(same_result(&expr.try_evaluate(&ctx), &expected));
+        }
+    }
+}
+
+#[test]
 fn large_match_lookup_returns_typed_constants() {
     let labels: Vec<_> = (10..100).collect();
     for (ty, selected, other, fallback) in [
@@ -666,6 +741,27 @@ fn large_match_lookup_returns_typed_constants() {
                     let actual = expr.try_evaluate(&ctx);
                     assert!(same_result(&actual, &expected), "{ty}: {actual:?} vs {expected:?}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn numeric_match_uses_lookup_from_eight_constant_labels() {
+    for (count, dynamic) in [(7, false), (8, false), (64, false), (8, true)] {
+        let labels: Vec<_> = (1..count).rev().map(|i| i * 100).collect();
+        let hit = if dynamic { json!(["number", ["get", "y"]]) } else { json!(2) };
+        let input = json!(["match", ["get", "x"], labels, hit, 0, -0.0, -1]);
+        let [tree, ir, vm] = expressions(&input, "number");
+        let Code::Tree(ops, ..) = &ir.compiled.as_ref().unwrap().function.code else { unreachable!() };
+        assert_eq!(ops.iter().any(|op| matches!(op, Op::Lookup(..))), count >= 8 && !dynamic);
+        assert!(vm_instructions(&vm).is_some());
+        for x in [json!(-0.0), json!(100), json!((count - 1) * 100), json!(100.5), json!("100"), json!(null)] {
+            let f = feature(json!({"x":x, "y":42}));
+            let ctx = EvalCtx::new(&f);
+            let expected = tree.try_evaluate(&ctx);
+            for expr in [&ir, &vm] {
+                assert!(same_result(&expr.try_evaluate(&ctx), &expected));
             }
         }
     }

@@ -98,3 +98,18 @@ fn binary_envelope_checks_lengths_version_and_checksum() {
     *bad.last_mut().unwrap() ^= 1;
     assert!(matches!(Archive::from_bytes(&bad).unwrap().restore(), Err(ArchiveError::Corrupt)));
 }
+
+#[test]
+fn string_match_rebuilds_its_index_after_restore() {
+    let labels: Vec<_> = (0..96).map(|i| format!("key-{i}")).collect();
+    let input = json!(["match", ["get", "class"], labels, 1, "other", 2, 3]);
+    let expr = Arc::new(ml_style_eval::compile_expression(&input, &json!({"type":"number"}), None).unwrap());
+    let mut builder = ArchiveBuilder::default();
+    let id = builder.expression(&expr).unwrap();
+    let restored = round_trip(builder.finish()).restore().unwrap();
+    for (class, expected) in [("key-95", 1.), ("other", 2.), ("missing", 3.)] {
+        let Value::Object(props) = Value::from_json(&json!({"class":class})) else { unreachable!() };
+        let f = Feature::new(Properties::Object(props));
+        assert_eq!(restored.expressions[id as usize].evaluate(&EvalCtx::new(&f)).as_f64(), Some(expected));
+    }
+}

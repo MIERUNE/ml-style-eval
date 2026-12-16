@@ -128,6 +128,14 @@ fn partial_line_respects_the_combined_operation_limit() {
     for (i, key) in ["line-opacity", "line-width", "line-gap-width", "line-offset", "line-blur"].iter().enumerate() {
         paint[*key] = json!(["match", ["get", "x"], labels, i as f64 / 5., 1]);
     }
+    // Constant arms use one lookup per property, so the full program fits.
+    let compact = document(paint.clone());
+    assert!(LineProgram::build(&compact.layers()[0]).is_some());
+
+    // Keep the branch chains for the budget test with a dynamic fallback.
+    for expr in paint.as_object_mut().unwrap().values_mut() {
+        expr[4] = json!(["number", ["get", "fallback"], 1]);
+    }
     let doc = document(paint);
     let plan = LineProgram::build_partial(&doc.layers()[0]).unwrap();
     assert!(plan.individual_count() > 0);
