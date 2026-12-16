@@ -265,6 +265,23 @@ impl PropertyScan<'_> {
     }
 }
 
+fn visit_hits(matches: &[bool], mut visit: impl FnMut(usize)) {
+    // Each matching byte has exactly one bit set. Skip eight misses at once.
+    let (chunks, tail) = matches.as_chunks::<8>();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let mut bits = u64::from_le_bytes(chunk.map(u8::from));
+        while bits != 0 {
+            visit(i * 8 + bits.trailing_zeros() as usize / 8);
+            bits &= bits - 1;
+        }
+    }
+    for (i, &hit) in tail.iter().enumerate() {
+        if hit {
+            visit(chunks.len() * 8 + i);
+        }
+    }
+}
+
 // Small groups can test slots directly. For wide groups invert the mapping once:
 // one filter may select several non-adjacent layers, interleaved with unfiltered ones.
 enum LayerSelection {
@@ -313,25 +330,12 @@ impl LayerSelection {
             }
         };
         accepted.clone_from(always);
-        let mut mark = |slot: usize| {
+        let mark = |slot: usize| {
             for &row in &layers[starts[slot]..starts[slot + 1]] {
                 accepted[row / 64] |= 1 << (row % 64);
             }
         };
-        // Each matching byte has exactly one bit set. Skip eight misses at once.
-        let (chunks, tail) = matches.as_chunks::<8>();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let mut bits = u64::from_le_bytes(chunk.map(u8::from));
-            while bits != 0 {
-                mark(i * 8 + bits.trailing_zeros() as usize / 8);
-                bits &= bits - 1;
-            }
-        }
-        for (i, &hit) in tail.iter().enumerate() {
-            if hit {
-                mark(chunks.len() * 8 + i);
-            }
-        }
+        visit_hits(matches, mark);
         for (i, &word) in accepted.iter().enumerate() {
             let mut bits = word;
             while bits != 0 {
@@ -551,28 +555,41 @@ impl LayerScan<'_> {
             }
             return;
         }
-        let offset = self.grouped_prefix(&mut local, features, &mut visit);
-        let features = &features[offset..];
+        let mut offset = self.grouped_prefix(&mut local, features, &mut visit);
+        if offset == features.len() {
+            return;
+        }
+        // A row of misses still produces output if any layer is unfiltered.
+        let filtered =
+            matches!(&self.plan.selection, LayerSelection::Direct(slots) if slots.iter().all(Option::is_some));
+        let tile =
+            EvalCtx { globals: crate::Globals { zoom: filter_zoom, ..ctx.globals.clone() }, feature: None, ..*ctx };
+        let mut apply = |i: usize, matches: &[bool]| {
+            local.set_feature(&features[i]);
+            self.plan.visit(&mut self.properties, &mut self.accepted, matches, &local, filter_zoom, |layer, row| {
+                visit(i, layer, row)
+            });
+        };
+        if filtered && offset == 0 {
+            offset = self.filters.visit_matching_prefix(&tile, features, &mut apply);
+        }
         // Reuse the single-feature buffer. Bound the matrix to 32 KiB or one wider row.
         let rows = (32 * 1024 / width).max(1);
-        for (chunk, batch) in features.chunks(rows).enumerate() {
+        for batch in features[offset..].chunks(rows) {
             self.matches.resize(batch.len() * width, false);
-            local.globals.zoom = filter_zoom;
-            self.filters.evaluate_many(&local, batch, &mut self.matches);
-            local.globals.zoom = ctx.globals.zoom;
-            for (i, (feature, matches)) in batch.iter().zip(self.matches.chunks_exact(width)).enumerate() {
-                local.set_feature(feature);
-                self.plan.visit(
-                    &mut self.properties,
-                    &mut self.accepted,
-                    matches,
-                    &local,
-                    filter_zoom,
-                    |layer, row| {
-                        visit(offset + chunk * rows + i, layer, row);
-                    },
-                );
+            self.filters.evaluate_many(&tile, batch, &mut self.matches);
+            if filtered && width == 1 {
+                visit_hits(&self.matches, |i| apply(offset + i, &[true]));
+            } else {
+                for (i, row) in self.matches.chunks_exact(width).enumerate() {
+                    if filtered && matches!(row, [false, false] | [false, false, false] | [false, false, false, false])
+                    {
+                        continue;
+                    }
+                    apply(offset + i, row);
+                }
             }
+            offset += batch.len();
         }
     }
 }
