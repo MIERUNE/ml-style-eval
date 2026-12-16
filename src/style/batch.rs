@@ -1,5 +1,7 @@
 //! Batch evaluation for caller-selected properties. The plan shares compiled
 //! programs. A scan owns the bindings and result storage for one worker.
+mod grouped;
+
 use super::{FilteredLayer, Key, Layer, Layout, Paint};
 use crate::{
     Dependencies as D, EvalCtx, Feature, PreparedBindings, PreparedExpression, PropValue, Properties, PropertyKeys,
@@ -368,6 +370,7 @@ impl core::error::Error for LayerPlanError {}
 /// The plan retains the selected programs and can outlive the source layers.
 /// Keep the input order to associate each match with your own layer data.
 pub struct LayerPlan {
+    group_keys: Option<grouped::GroupKeys>,
     filters: FilterPlan,
     selection: LayerSelection,
     properties: PropertyPlan,
@@ -443,11 +446,13 @@ impl LayerPlan {
                 properties.push(selected);
             }
         }
+        let properties = PropertyPlan::new(properties);
         Ok(Self {
+            group_keys: grouped::GroupKeys::collect(slots.len(), &keys, &filters, &properties),
             filters: FilterPlan::compile(&filters, zoom),
             selection: LayerSelection::new(slots, filters.len()),
             originals,
-            properties: PropertyPlan::new(properties),
+            properties,
             width: keys.len(),
         })
     }
@@ -501,6 +506,8 @@ impl LayerScan<'_> {
 
     /// Visit matching layers in feature order, then plan order. The callback receives
     /// the feature index, layer index and values in requested property order.
+    /// For line paint, features in the same tag table may reuse matching layers
+    /// and values within this call when all relevant inputs agree.
     /// The slice replaces the context's feature. Bulk evaluation ignores feature state.
     /// For per-feature state use [Self::evaluate] with [EvalCtx::set_feature_with_state].
     ///
@@ -528,6 +535,8 @@ impl LayerScan<'_> {
             }
             return;
         }
+        let offset = self.grouped_prefix(&mut local, features, &mut visit);
+        let features = &features[offset..];
         // Reuse the single-feature buffer. Bound the matrix to 32 KiB or one wider row.
         let rows = (32 * 1024 / width).max(1);
         for (chunk, batch) in features.chunks(rows).enumerate() {
@@ -544,7 +553,7 @@ impl LayerScan<'_> {
                     &local,
                     filter_zoom,
                     |layer, row| {
-                        visit(chunk * rows + i, layer, row);
+                        visit(offset + chunk * rows + i, layer, row);
                     },
                 );
             }
