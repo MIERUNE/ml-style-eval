@@ -62,7 +62,7 @@ pub(crate) fn built_too_long(operator: &str, key: &str) -> RuntimeError {
     let limit = size_text(MAX_BUILT_STRING);
     runtime_error(
         format!(
-            "\"{operator}\" would build a string longer than ml-style-eval's {limit} limit. Use shorter input strings."
+            "\"{operator}\" would build a string longer than ml-style-vm's {limit} limit. Use shorter input strings."
         ),
         key,
     )
@@ -72,7 +72,7 @@ pub(crate) fn built_too_long(operator: &str, key: &str) -> RuntimeError {
 pub(crate) fn split_too_many(key: &str) -> RuntimeError {
     runtime_error(
         format!(
-            "\"split\" would return more than ml-style-eval's limit of {MAX_SPLIT_PARTS} parts. \
+            "\"split\" would return more than ml-style-vm's limit of {MAX_SPLIT_PARTS} parts. \
              Split a shorter string or use a separator that occurs less often."
         ),
         key,
@@ -84,7 +84,7 @@ pub(crate) fn bound_too_large(name: &str, key: &str) -> RuntimeError {
     let limit = size_text(MAX_BOUND_BYTES);
     runtime_error(
         format!(
-            "The values bound by \"let\" exceed ml-style-eval's {limit} limit while evaluating \"{name}\". \
+            "The values bound by \"let\" exceed ml-style-vm's {limit} limit while evaluating \"{name}\". \
              Reduce the size of intermediate strings or arrays."
         ),
         key,

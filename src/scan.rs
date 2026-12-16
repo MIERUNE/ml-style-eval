@@ -135,7 +135,7 @@ impl Expression {
     /// interpolations retain a program for each visited stop interval.
     ///
     /// ```
-    /// use ml_style_eval::{EvalCtx, Feature, Properties, Value, compile_expression};
+    /// use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
     /// use serde_json::json;
     /// let width = compile_expression(
     ///     &json!(["interpolate", ["linear"], ["zoom"], 10, 1, 14, ["number", ["get", "width"]]]),

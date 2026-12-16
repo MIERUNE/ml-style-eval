@@ -185,7 +185,7 @@ impl Expression {
     /// error defaults are treated as unrestricted.
     ///
     /// ```
-    /// use ml_style_eval::compile_filter;
+    /// use ml_style_vm::compile_filter;
     /// use serde_json::json;
     /// let f = compile_filter(&json!(["all", [">=", ["zoom"], 12], ["==", ["get","class"], "road"]]), None).unwrap();
     /// assert!(f.filter_constraints(0.0..12.0).is_impossible());

@@ -1,5 +1,5 @@
 //! Literal filters and label expressions evaluated against varying properties.
-use ml_style_eval::{EvalCtx, Expression, Feature, Properties, Value, compile_expression, compile_filter};
+use ml_style_vm::{EvalCtx, Expression, Feature, Properties, Value, compile_expression, compile_filter};
 use serde_json::{Value as Json, json};
 use std::hint::black_box;
 

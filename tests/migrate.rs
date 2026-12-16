@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, GeometryType, Properties, Value, compile_filter, compile_property_expression,
     style::{DiagnosticCode, Severity, migrate},
 };
@@ -22,7 +22,7 @@ fn functions_keep_zoom_values_and_missing_property_defaults() {
     ] {
         let mut style =
             json!({"layers":[{"id":"child","ref":"base","paint":{"line-width":function}},{"id":"base","type":"line"}]});
-        let original = ml_style_eval::style::StyleCompiler::new(&style).compile();
+        let original = ml_style_vm::style::StyleCompiler::new(&style).compile();
         let report = migrate(&mut style);
         assert_eq!(report.converted_functions, 1, "{report:?}");
         let old = original[0].paint("line-width");

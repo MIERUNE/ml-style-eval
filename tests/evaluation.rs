@@ -1,4 +1,4 @@
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, GeometryType, Value, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, GeometryType, Value, compile_expression};
 use serde_json::json;
 
 const WORLD: CanonicalTileId = CanonicalTileId { z: 0, x: 0, y: 0 };
@@ -12,7 +12,7 @@ fn to_number_uses_the_same_string_rules_for_constants_and_attributes() {
     {
         let folded = compile_expression(&json!(["to-number", text, -1]), &spec, None).unwrap();
         let Value::Object(props) = Value::from_json(&json!({"n": text})) else { unreachable!() };
-        let feature = Feature::new(ml_style_eval::Properties::Object(props));
+        let feature = Feature::new(ml_style_vm::Properties::Object(props));
         let ctx = EvalCtx::new(&feature);
         for expr in [&folded, &dynamic] {
             assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(expected), "{text:?}");
@@ -22,7 +22,7 @@ fn to_number_uses_the_same_string_rules_for_constants_and_attributes() {
 
 #[test]
 fn ordinary_and_prepared_properties_use_the_same_runtime_inputs() {
-    use ml_style_eval::style::{Document, Paint};
+    use ml_style_vm::style::{Document, Paint};
     let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{
         "line-width":["case",["boolean",["feature-state","active"],false],8,2],
         "line-gap-width":{"stops":[[0,0],[10,4]]},
@@ -49,7 +49,7 @@ fn ordinary_and_prepared_properties_use_the_same_runtime_inputs() {
 
 #[test]
 fn property_image_lookup_follows_sprite_changes() {
-    use ml_style_eval::style::{Document, Layout};
+    use ml_style_vm::style::{Document, Layout};
     use std::collections::HashSet;
 
     let doc = Document::parse_lenient(json!({"layers":[{"type":"symbol","layout":{
@@ -117,7 +117,7 @@ fn interpolation_errors_identify_the_stop_outputs_and_expression_path() {
         let Value::Object(properties) = Value::from_json(&json!({"lower": lower, "upper": upper})) else {
             unreachable!()
         };
-        let feature = Feature::new(ml_style_eval::Properties::Object(properties));
+        let feature = Feature::new(ml_style_vm::Properties::Object(properties));
         let ctx = EvalCtx::at_zoom(5.).with_feature(&feature);
         let error = expr.try_evaluate(&ctx).unwrap_err();
         assert_eq!(error.path, "[2]");
@@ -181,7 +181,7 @@ fn within_wraps_short_lines_and_rejects_lines_crossing_a_hole() {
     assert!(!contains(40., 8152.));
 }
 
-fn distance_to(target: serde_json::Value) -> ml_style_eval::Expression {
+fn distance_to(target: serde_json::Value) -> ml_style_vm::Expression {
     compile_expression(&json!(["distance", target]), &json!({"type":"number", "default":-1}), None).unwrap()
 }
 
@@ -353,7 +353,7 @@ fn bound_state_does_not_leak_to_the_next_expression() {
     let input = json!(["global-state", "n"]);
     let spec = json!({"type": "number"});
     let bound =
-        compile_expression(&input, &spec, Some(&ml_style_eval::GlobalState::from_values(&json!({"n": 42})).unwrap()))
+        compile_expression(&input, &spec, Some(&ml_style_vm::GlobalState::from_values(&json!({"n": 42})).unwrap()))
             .unwrap();
     let runtime = compile_expression(&input, &spec, None).unwrap();
     let Value::Object(state) = Value::from_json(&json!({"n": 7})) else { unreachable!() };
@@ -369,7 +369,7 @@ fn failing_expression_leaves_absent_state_absent() {
     let expr = compile_expression(
         &json!(["error", ["to-string", ["global-state", "message"]]]),
         &json!({"type": "number", "default": -1}),
-        Some(&ml_style_eval::GlobalState::from_values(&json!({"message": "bound"})).unwrap()),
+        Some(&ml_style_vm::GlobalState::from_values(&json!({"message": "bound"})).unwrap()),
     )
     .unwrap();
     let ctx = EvalCtx::default();
@@ -404,7 +404,7 @@ fn array_conversion_identifies_the_first_invalid_item() {
     ] {
         let expr = compile_expression(&json!(["get", "values"]), &json!({"type":ty}), None).unwrap();
         let Value::Object(props) = Value::from_json(&json!({"values":items})) else { unreachable!() };
-        let feature = Feature::new(ml_style_eval::Properties::Object(props));
+        let feature = Feature::new(ml_style_vm::Properties::Object(props));
         let ctx = EvalCtx::default().with_feature(&feature);
         let error = expr.try_evaluate(&ctx).unwrap_err();
         assert!(error.message.contains("index 1") && error.message.contains(expected), "{error:?}");
@@ -425,7 +425,7 @@ fn mvt_geometry_codes_distinguish_unknown_and_missing() {
 
 #[test]
 fn numeric_defaults_respect_inclusive_property_bounds() {
-    for compile in [compile_expression, ml_style_eval::compile_property_expression] {
+    for compile in [compile_expression, ml_style_vm::compile_property_expression] {
         let mut spec = json!({"type":"number","minimum":0,"maximum":1,"property-type":"data-driven"});
         let input = json!(["get", "x"]);
         for n in [-0.1, 1.1] {
@@ -445,7 +445,7 @@ fn numeric_defaults_respect_inclusive_property_bounds() {
 #[test]
 fn caller_defaults_must_match_the_declared_type() {
     let input = json!(["get", "missing"]);
-    for compile in [compile_expression, ml_style_eval::compile_property_expression] {
+    for compile in [compile_expression, ml_style_vm::compile_property_expression] {
         for mut spec in [
             json!({"type":"number","default":"bad"}),
             json!({"type":"number","default":[1,2]}),

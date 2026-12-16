@@ -1,5 +1,5 @@
-use ml_style_eval::GeometryType;
-use ml_style_eval::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_filter, plan::FilterPlan};
+use ml_style_vm::GeometryType;
+use ml_style_vm::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_filter, plan::FilterPlan};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -198,7 +198,7 @@ fn image_availability_can_change_between_rows() {
 fn replacing_features_never_reuses_the_previous_state() {
     let first = Feature::default();
     let second = Feature::default();
-    let state = ml_style_eval::Object::from_iter([("x".into(), Value::Number(12.))]);
+    let state = ml_style_vm::Object::from_iter([("x".into(), Value::Number(12.))]);
     let filters = filters([json!(["==", ["feature-state", "x"], 12])]);
     let plan = FilterPlan::compile(&filters, 8.);
     let mut ctx = EvalCtx::at_zoom(8.).with_feature(&first).with_feature_state(&state);

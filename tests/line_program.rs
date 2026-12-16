@@ -1,5 +1,5 @@
-use ml_style_eval::GeometryType;
-use ml_style_eval::{
+use ml_style_vm::GeometryType;
+use ml_style_vm::{
     CanonicalTileId, EvalCtx, Feature, Properties, Value,
     plan::{LineProgram, PartialLinePlan},
     style::{Document, Paint},

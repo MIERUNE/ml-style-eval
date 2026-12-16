@@ -83,7 +83,7 @@ impl FilteredLayer {
     /// feature and context. Visibility and layer zoom limits remain caller checks.
     ///
     /// ```
-    /// use ml_style_eval::{EvalCtx, Feature, Properties, Value, style::{Paint, StyleCompiler}};
+    /// use ml_style_vm::{EvalCtx, Feature, Properties, Value, style::{Paint, StyleCompiler}};
     /// use serde_json::json;
     /// let style = json!({"layers":[{"type":"line","filter":["==",["get","class"],"road"],
     ///     "paint":{"line-width":["match",["get","class"],"road",6,1]}}]});

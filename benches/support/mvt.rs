@@ -1,6 +1,6 @@
 //! Only the fields used by the evaluator. Geometry commands are skipped.
-use ml_style_eval::GeometryType;
-use ml_style_eval::{Feature, Properties, TagTable, Value};
+use ml_style_vm::GeometryType;
+use ml_style_vm::{Feature, Properties, TagTable, Value};
 use prost::Message;
 use std::{collections::BTreeMap, sync::Arc};
 

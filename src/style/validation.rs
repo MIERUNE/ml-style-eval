@@ -105,7 +105,7 @@ pub struct Diagnostic {
 /// resources, inspect tile schemas or evaluate dynamic expressions on features.
 ///
 /// ```
-/// use ml_style_eval::style::{validate, DiagnosticCode, Severity};
+/// use ml_style_vm::style::{validate, DiagnosticCode, Severity};
 /// let style = serde_json::json!({"version":8,"sources":{},"layers":[
 ///     {"id":"roads","type":"line","source":"missing"}
 /// ]});

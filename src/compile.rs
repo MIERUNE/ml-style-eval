@@ -151,7 +151,7 @@ pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState
 /// and `bearing`. [`style::StyleCompiler`] restricts those to symbol filters.
 ///
 /// ```
-/// use ml_style_eval::{EvalCtx, Feature, compile_filter, compile_filter_expression};
+/// use ml_style_vm::{EvalCtx, Feature, compile_filter, compile_filter_expression};
 /// use serde_json::json;
 ///
 /// let feature = Feature::default();
@@ -161,7 +161,7 @@ pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState
 /// assert!(!compile_filter(&input, None)?.evaluate(&ctx).is_truthy());
 /// // Expression syntax compares two identical string literals.
 /// assert!(compile_filter_expression(&input, None)?.evaluate(&ctx).is_truthy());
-/// # Ok::<(), ml_style_eval::ParseErrors>(())
+/// # Ok::<(), ml_style_vm::ParseErrors>(())
 /// ```
 ///
 /// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
@@ -290,7 +290,7 @@ pub(crate) fn check_depth(input: &J, enclosing: usize) -> Result<(), Vec<ParseEr
         Err(vec![ParseError {
             path: String::new(),
             message: format!(
-                "Expression exceeds ml-style-eval's limit of {MAX_JSON_DEPTH} levels of nesting. \
+                "Expression exceeds ml-style-vm's limit of {MAX_JSON_DEPTH} levels of nesting. \
                  Flatten nested \"all\" or \"any\" expressions of the same kind, or simplify nested literal values."
             ),
         }])

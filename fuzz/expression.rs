@@ -1,6 +1,6 @@
 #![no_main]
 
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, GeometryType, Properties, Value, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, GeometryType, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::time::{Duration, Instant};
 

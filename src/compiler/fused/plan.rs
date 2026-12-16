@@ -18,7 +18,7 @@ use core::ops::Range;
 /// The caller selects layers by display zoom separately.
 ///
 /// ```
-/// use ml_style_eval::{EvalCtx, Feature, plan::FilterPlan, compile_filter};
+/// use ml_style_vm::{EvalCtx, Feature, plan::FilterPlan, compile_filter};
 /// use serde_json::json;
 ///
 /// let roads = compile_filter(&json!(["step", ["zoom"], false, 14, ["has", "class"], 17, false]), None).unwrap();

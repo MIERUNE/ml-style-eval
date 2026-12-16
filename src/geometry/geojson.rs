@@ -140,7 +140,7 @@ impl crate::Feature {
     /// lines are flattened for distance evaluation.
     ///
     /// ```
-    /// use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, compile_expression};
+    /// use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, compile_expression};
     /// use serde_json::json;
     /// let tile = CanonicalTileId { z: 1, x: 1, y: 1 };
     /// let point = json!({"type": "Point", "coordinates": [90, 0]});

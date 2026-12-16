@@ -40,7 +40,7 @@ To reproduce locally with Node.js 26, run these commands in the head checkout wi
 
 ```sh
 node --test scripts/bench.test.ts
-node scripts/bench.ts ../ml-style-eval-base
+node scripts/bench.ts ../ml-style-vm-base
 ```
 
 ### Style compilation

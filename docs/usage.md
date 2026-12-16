@@ -10,7 +10,7 @@ as string literals, so the same input is always true.
 
 ## Choose a plan
 
-Use `ml_style_eval::plan` for repeated evaluation. Share a plan across workers and
+Use `ml_style_vm::plan` for repeated evaluation. Share a plan across workers and
 create one scan per worker. Choose `FilterPlan` for boolean decisions,
 `PropertyPlan` for selected values, or `LayerPlan` for properties of matching layers.
 `Expression::explain()` returns `analysis::ExpressionInfo`. Its `ExecutionPath`
@@ -39,7 +39,7 @@ When supplying a property specification to `compile_expression` or `compile_prop
 For multiple layers, `Document::prepare_zoom` specializes each shared composite expression once across filters, paint, and layout. Resolve the handles outside the feature loop. For a single expression, `Expression::prepare_zoom` avoids scanning the other layers.
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, Object, Properties, Value, style::{Document, Paint}};
+use ml_style_vm::{EvalCtx, Feature, Object, Properties, Value, style::{Document, Paint}};
 use serde_json::json;
 
 let doc = Document::parse(json!({"version": 8,
@@ -69,7 +69,7 @@ For zoom color curves with compatible `match` or `case` branches, `Expression::s
 Use `PreparedProperty::scan()` or `PreparedExpression::scan()` once per worker. Each scan shares the compiled code and keeps separate dictionary mappings for the specialized and original programs. Switching zooms or tiles does not require creating a new scan.
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, style::PreparedProperty};
+use ml_style_vm::{EvalCtx, Feature, style::PreparedProperty};
 
 fn widths(width: &PreparedProperty<'_>, features: &[Feature], zoom: f64) -> Vec<f64> {
     let mut scan = width.scan();
@@ -97,7 +97,7 @@ Use `property.evaluate(&ctx)` to supply the same feature state, image lookup, an
 `Expression::dependencies()` and `PropValue::dependencies()` return a set of inputs collected at compile time. The set includes all branches and let bindings. It excludes global state bound at compilation, including the state defaults supplied by `StyleCompiler`.
 
 ```rust
-use ml_style_eval::{analysis::Dependencies as D, compile_filter};
+use ml_style_vm::{analysis::Dependencies as D, compile_filter};
 use serde_json::json;
 
 let filter = compile_filter(&json!(["==", ["get", "class"], ["global-state", "selected"]]), None).unwrap();
@@ -123,7 +123,7 @@ Use `GeometryType::from_mvt(code)` for a tile geometry code. Code zero maps to
 maps multi-part geometries to the type of their parts.
 
 ```rust
-use ml_style_eval::{CanonicalTileId, EvalCtx, Feature, GeometryType, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, GeometryType, compile_expression};
 use serde_json::json;
 use std::num::NonZeroU32;
 
@@ -144,7 +144,7 @@ assert_eq!(distance.try_evaluate(&ctx).unwrap().as_f64(), Some(0.));
 For a vector source, `TiledSource::promote_id` preserves either a shared property name or a map of names by source layer. Use the vector tile layer name for the lookup. The caller supplies the resulting feature ID to the evaluator. Retain the original ID when the source layer has no override.
 
 ```rust
-use ml_style_eval::source::Source;
+use ml_style_vm::source::Source;
 use serde_json::json;
 
 let source = Source::from_json(json!({
@@ -169,7 +169,7 @@ For vector sources, `vector_encoding()` returns `VectorEncoding::Mvt` (the defau
 `Expression::property_keys()` and `PropValue::property_keys()` inspect compiled expressions, filters and legacy functions on demand. `Layer::property_keys()` also includes paint, layout and token substitution in `text-field` and `icon-image`. Use `PropertyKeys::for_layers` to combine selected layers, or query a document by source, source layer and a half-open range of style zooms.
 
 ```rust
-use ml_style_eval::{analysis::PropertyKeys, style::Document};
+use ml_style_vm::{analysis::PropertyKeys, style::Document};
 use serde_json::json;
 
 let doc = Document::parse(json!({"version": 8,
@@ -191,7 +191,7 @@ These queries cover compiled layer evaluation. Before dropping attributes, check
 Use `Expression::filter_constraints` with the half-open range of zooms passed to the filter. `Layer::filter_constraints` also intersects the range with the layer's `min_zoom` and `max_zoom`. Use the layer method when both zooms are the same.
 
 ```rust
-use ml_style_eval::{Value, compile_filter};
+use ml_style_vm::{Value, compile_filter};
 use serde_json::json;
 
 let roads = compile_filter(&json!(["all",
@@ -218,7 +218,7 @@ The analysis handles direct zoom comparisons, zoom steps, property equality, num
 Use `FilterPlan` when many features share the same set of filters and filter zoom. Select layers for one source layer first. The plan shares ownership of the expressions via `Arc` and can outlive the document. Reuse the plan and the output buffer across features and tiles.
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, plan::FilterPlan, Properties, Value, compile_filter};
+use ml_style_vm::{EvalCtx, Feature, plan::FilterPlan, Properties, Value, compile_filter};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -276,7 +276,7 @@ the selection and shares the compiled expressions. It can be stored alongside
 the document or retained after the document is dropped.
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, Properties, Value, style::{Document, Paint}};
+use ml_style_vm::{EvalCtx, Feature, Properties, Value, style::{Document, Paint}};
 use serde_json::json;
 
 let doc = Document::parse(json!({"version": 8,
@@ -287,7 +287,7 @@ let doc = Document::parse(json!({"version": 8,
 let plan = doc.layers()[0].prepare_properties([Paint::CircleRadius, Paint::CircleOpacity]).unwrap();
 let mut scan = plan.scan(12.);
 let feature = Feature::new(Properties::Object(
-    [("size".into(), Value::Number(6.))].into_iter().collect::<ml_style_eval::Object>().into()
+    [("size".into(), Value::Number(6.))].into_iter().collect::<ml_style_vm::Object>().into()
 ));
 let ctx = EvalCtx::at_zoom(12.).with_feature(&feature);
 let row = scan.evaluate(&ctx);
@@ -312,7 +312,7 @@ values. Skipped layers retain their positions. The plan can outlive the layers,
 so a renderer can keep its own array of drawing commands in the same order.
 
 ```rust
-use ml_style_eval::{EvalCtx, Feature, plan::LayerPlan, style::{Paint, StyleCompiler}};
+use ml_style_vm::{EvalCtx, Feature, plan::LayerPlan, style::{Paint, StyleCompiler}};
 use serde_json::json;
 
 let input = json!({"layers":[
@@ -371,7 +371,7 @@ order, and unchanged defaults for the global state keys read by the expression.
 Legacy stop functions and invalid expressions are compiled again.
 
 ```rust
-use ml_style_eval::style::IncrementalCompiler;
+use ml_style_vm::style::IncrementalCompiler;
 use serde_json::json;
 
 let mut compiler = IncrementalCompiler::default();
@@ -426,7 +426,7 @@ When all stops of a color interpolation are constant, the compiler converts them
 For a top-level interpolation with fixed colors, `Expression::color_ramp()` also exposes an iterator over samples. Supply the numeric input of the interpolation directly. For example, a ramp driven by `["*", 2, ["zoom"]]` takes a position of 6 at zoom 3. Positions may be unordered. The iterator reuses the current interval and reports errors per sample.
 
 ```rust
-use ml_style_eval::compile_expression;
+use ml_style_vm::compile_expression;
 use serde_json::json;
 
 let input = json!(["interpolate-lab", ["linear"], ["elevation"], 0, "blue", 800, "red"]);
@@ -440,7 +440,7 @@ let colors = ramp.samples([0., 400., 800.]).collect::<Result<Vec<_>, _>>().unwra
 `Document::parse` exposes `light`, `sky`, `terrain` and `projection` as optional sections. A missing section stays `None`. Within a declared section, omitted properties use the reference defaults. Both `get` and `evaluate` accept a JSON name or a key from the corresponding enum (`Light`, `Sky`, `Terrain` or `Projection`).
 
 ```rust
-use ml_style_eval::style::{Document, Light};
+use ml_style_vm::style::{Document, Light};
 use serde_json::json;
 
 let doc = Document::parse(json!({
@@ -472,7 +472,7 @@ For raw dictionary access, `keys()` and `values()` iterate in dictionary order.
 `Properties::tags(table, start..end)` counts individual indices. For raw access, `TagRange::pairs()` preserves repeated keys and unchecked indices. Use `Properties::get` for the last valid value of a key.
 
 ```rust
-use ml_style_eval::{PropertyRef, TagRange, TagTable, TagValue};
+use ml_style_vm::{PropertyRef, TagRange, TagTable, TagValue};
 
 let table = TagTable::from_tags(vec!["road".into()], vec![TagValue::Bool(true)], vec![0, 0]);
 let tags = TagRange::new(table.into(), 0..2);
@@ -496,7 +496,7 @@ The VM can also select literal arrays and fixed image names. An explicit `image`
 By default, `StyleCompiler` and `Document` bind the values declared in the style's `state` table. The VM can embed these constants. To change state between evaluations, compile layers with `StyleCompiler::with_dynamic_global_state()`. For each key, the context takes precedence over the declared default. An explicit null overrides the default. A key missing from both sources yields null.
 
 ```rust
-use ml_style_eval::{EvalCtx, GlobalState, style::{Paint, StyleCompiler}};
+use ml_style_vm::{EvalCtx, GlobalState, style::{Paint, StyleCompiler}};
 use serde_json::json;
 
 let style = json!({
@@ -511,7 +511,7 @@ let overrides = GlobalState::from_values(&json!({"width": 6}))?;
 let ctx = EvalCtx::at_zoom(12.);
 assert_eq!(width.evaluate(&ctx).as_f64(), Some(3.));
 assert_eq!(width.evaluate(&ctx.with_global_state(overrides)).as_f64(), Some(6.));
-# Ok::<(), ml_style_eval::ParseErrors>(())
+# Ok::<(), ml_style_vm::ParseErrors>(())
 ```
 
 Standalone compilers bind a snapshot with `Some(&state)` and read the context at evaluation time with `None`. Choose `GlobalState::from_declarations(&style["state"])` for style defaults or `GlobalState::from_values(&values)` for a flat map. The latter preserves object values, including any field named `default`. Use `layer.is_hidden(&ctx)` to check visibility with the same inputs as the layer properties. Use `FilterPlan` for dynamic filters because `FilterBatch` has no context input.
@@ -542,7 +542,7 @@ Use `Document::parse(style)` to reject styles with validation errors. A successf
 Call `style::validate(&style)` for diagnostics alone. Use `severity` to decide whether to reject the style and `code` to categorize findings. A path such as `layers[3].paint["line-width"][2]` identifies an argument in the original document, even when an earlier layer failed to compile.
 
 ```rust
-use ml_style_eval::style::{Document, Severity};
+use ml_style_vm::style::{Document, Severity};
 let style = serde_json::json!({"version":8, "sources":{}, "layers":[]});
 let (document, diagnostics) = Document::parse_with_diagnostics(style);
 assert!(document.layers().is_empty());
@@ -562,7 +562,7 @@ For source references, document structure, property ranges and lint warnings, se
 `StyleCompiler::compile_with_diagnostics` returns the compiled layers together with what the compiler had to drop on the way: layers skipped for lack of a `type`, filters and property expressions that do not compile, values that do not convert to the property type, and properties absent from the layer's active property table. Each dropped filter compiles to no filter and each dropped property to its default, so the diagnostics describe exactly the layers you get. `StyleCompiler::layer_diagnostics` returns only the diagnostics. Each finding is a `Diagnostic` with code `Compilation`, a path from the document root such as `layers[0].filter`, and the error message. These are the same entries that `validate` reports for layer compilation.
 
 ```rust
-use ml_style_eval::style::StyleCompiler;
+use ml_style_vm::style::StyleCompiler;
 use serde_json::json;
 
 let style = json!({"version": 8, "layers": [
@@ -580,7 +580,7 @@ Properties of layer types missing from the selected property table are not compi
 `style::optimize(&mut style)` simplifies supported paint expressions and returns the number of replacements. Serialize the updated `serde_json::Value` to save or distribute the style.
 
 ```rust
-use ml_style_eval::style::optimize;
+use ml_style_vm::style::optimize;
 use serde_json::json;
 
 let mut style = json!({"version": 8, "layers": [
@@ -627,7 +627,7 @@ For `no_std` with `alloc`, disable the default features of both dependencies.
 
 ```toml
 [dependencies]
-ml-style-eval = { version = "0.1", default-features = false }
+ml-style-vm = { version = "0.1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 ```
 

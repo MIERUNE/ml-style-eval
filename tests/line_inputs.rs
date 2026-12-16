@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, Properties, Value,
     plan::LineProgram,
     style::{Paint, StyleCompiler},
@@ -29,7 +29,7 @@ fn numeric_endpoints_use_the_compiled_styles_global_state() {
 
 #[test]
 fn line_batches_do_not_reuse_values_at_another_zoom() {
-    use ml_style_eval::TagTable;
+    use ml_style_vm::TagTable;
     use std::{borrow::Cow, sync::Arc};
 
     let style = json!({"layers":[{"type":"line","paint":{

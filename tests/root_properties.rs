@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     Feature, Properties, Value,
     style::{
         DiagnosticCode as Code, Document, LayerType, Layout, Light, Paint, Projection, RootKey, RootProperties, Sky,
@@ -19,18 +19,15 @@ fn extrusion_uses_the_same_feature_and_zoom_inputs_as_other_layers() {
     let layer = &doc.layers()[0];
     assert_eq!(layer.layer_type(), &LayerType::FillExtrusion);
     assert!(!layer.has_uncompiled_inputs());
-    assert_eq!(layer.property_keys(), ml_style_eval::analysis::PropertyKeys::Known(["height".into()].into()));
+    assert_eq!(layer.property_keys(), ml_style_vm::analysis::PropertyKeys::Known(["height".into()].into()));
     let Value::Object(props) = Value::from_json(&json!({"height":35})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
-    let paint = |key| layer.paint(key).evaluate(&ml_style_eval::EvalCtx::at_zoom(10.).with_feature(&feature));
+    let paint = |key| layer.paint(key).evaluate(&ml_style_vm::EvalCtx::at_zoom(10.).with_feature(&feature));
     assert_eq!(paint(Paint::FillExtrusionHeight).as_f64(), Some(35.));
     assert_eq!(paint(Paint::FillExtrusionOpacity).as_f64(), Some(0.5));
     assert!(matches!(paint(Paint::FillExtrusionVerticalGradient), Value::Bool(true)));
     assert_eq!(
-        layer
-            .layout(Layout::FillExtrusionRoundedCornerDistance)
-            .evaluate(&ml_style_eval::EvalCtx::at_zoom(10.))
-            .as_f64(),
+        layer.layout(Layout::FillExtrusionRoundedCornerDistance).evaluate(&ml_style_vm::EvalCtx::at_zoom(10.)).as_f64(),
         Some(2.)
     );
 }
@@ -41,10 +38,10 @@ fn extrusion_properties_use_the_style_rewriters() {
         "fill-extrusion-height":{"stops":[[10,4],[14,16]]},
         "fill-extrusion-opacity":["*",0.5,0.5]
     }}]});
-    assert_eq!(ml_style_eval::style::migrate(&mut style).converted_functions, 1);
-    assert_eq!(ml_style_eval::style::optimize(&mut style), 1);
+    assert_eq!(ml_style_vm::style::migrate(&mut style).converted_functions, 1);
+    assert_eq!(ml_style_vm::style::optimize(&mut style), 1);
     let doc = Document::parse_lenient(style);
-    let paint = |key| doc.layers()[0].paint(key).evaluate(&ml_style_eval::EvalCtx::at_zoom(12.));
+    let paint = |key| doc.layers()[0].paint(key).evaluate(&ml_style_vm::EvalCtx::at_zoom(12.));
     assert_eq!(paint(Paint::FillExtrusionHeight).as_f64(), Some(10.));
     assert_eq!(paint(Paint::FillExtrusionOpacity).as_f64(), Some(0.25));
 }

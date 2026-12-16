@@ -1,7 +1,7 @@
 //! Scans and plans may memoize results by MVT property tags. Features that
 //! share the same tags but differ in an input outside the properties must not
 //! reuse each other's results.
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Expression, Feature, GeometryType, GlobalState, Properties, TagTable, Value, compile_expression,
     plan::{FilterPlan, LineProgram},
     style::{Paint, StyleCompiler},
@@ -69,7 +69,7 @@ fn expression_scans_do_not_reuse_results_across_non_property_inputs() {
     for (json, spec) in expressions() {
         let expr = compile_expression(&json, &spec, None).unwrap();
         let mut scan = expr.scan();
-        let numbers = (spec["type"] == "number").then(|| ml_style_eval::PropValue::from(expr.clone()));
+        let numbers = (spec["type"] == "number").then(|| ml_style_vm::PropValue::from(expr.clone()));
         let mut number = numbers.as_ref().map(|p| p.number_evaluator());
         for (zoom, state) in contexts() {
             for f in &features {
@@ -128,7 +128,7 @@ fn line_style(paint: J) -> J {
     })
 }
 
-fn line_values(v: ml_style_eval::plan::LineValues) -> Vec<J> {
+fn line_values(v: ml_style_vm::plan::LineValues) -> Vec<J> {
     let mut out: Vec<J> = [v.opacity, v.width, v.gap, v.offset, v.blur].iter().map(|x| json!(x)).collect();
     out.push(v.color.to_json());
     out
@@ -176,7 +176,7 @@ fn layer_scans_do_not_reuse_results_across_non_property_inputs() {
             let layer = &layers[0];
             let properties = layer.prepare_properties(keys).unwrap();
             let program = LineProgram::build(layer);
-            let partial_plan = ml_style_eval::plan::PartialLinePlan::build(layer);
+            let partial_plan = ml_style_vm::plan::PartialLinePlan::build(layer);
             full += program.is_some() as usize;
             partial += partial_plan.is_some() as usize;
             for scan_zoom in [3., 7.] {

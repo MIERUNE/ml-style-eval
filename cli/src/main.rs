@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     Expression, PropValue, Value,
     analysis::Dependencies as D,
     analysis::ExecutionPath,

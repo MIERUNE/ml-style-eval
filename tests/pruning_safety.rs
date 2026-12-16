@@ -1,4 +1,4 @@
-use ml_style_eval::style::{Document, OptimizationOptions, optimize_with_options, validate};
+use ml_style_vm::style::{Document, OptimizationOptions, optimize_with_options, validate};
 use serde_json::{Value, json};
 
 fn line(filter: Value, paint: Value) -> Value {

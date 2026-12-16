@@ -1,4 +1,4 @@
-use ml_style_eval::style::{
+use ml_style_vm::style::{
     Diagnostic, DiagnosticCode,
     DiagnosticCode::*,
     Document,
@@ -197,7 +197,7 @@ fn document_fields_match_upstream_diagnostics() {
 fn paint_transitions_require_an_eligible_property_and_valid_timing() {
     let valid = line(json!({"line-width-transition":{"duration":100,"delay":0}}));
     assert!(Document::parse(valid.clone()).is_ok());
-    assert!(ml_style_eval::style::StyleCompiler::new(&valid).layer_diagnostics().is_empty());
+    assert!(ml_style_vm::style::StyleCompiler::new(&valid).layer_diagnostics().is_empty());
     for paint in [
         json!({"line-width-transition":null}),
         json!({"line-width-transition":{"duration":-1}}),
@@ -248,7 +248,7 @@ fn invalid_legacy_widths_fail_checked_loading() {
 
 #[test]
 fn empty_size_stops_fall_back_to_a_constant() {
-    use ml_style_eval::{Kind, style::Layout};
+    use ml_style_vm::{Kind, style::Layout};
     let mut style = line(json!({}));
     style["layers"][0]["type"] = json!("symbol");
     style["layers"][0]["layout"] = json!({"icon-size":{"stops":[]}});
@@ -268,27 +268,25 @@ fn repeated_numeric_stops_in_a_composite_function_are_valid() {
 
 #[test]
 fn composite_categories_interpolate_between_zoom_tables() {
-    use ml_style_eval::{EvalCtx, Feature, Kind, Properties, style::Paint};
+    use ml_style_vm::{EvalCtx, Feature, Kind, Properties, style::Paint};
     let doc = Document::parse(line(json!({"line-width":{"type":"categorical","property":"x","stops":[
         [{"zoom":0,"value":"a"},1],[{"zoom":10,"value":"a"},11]
     ]}})))
     .unwrap();
     let prop = doc.layers()[0].paint(Paint::LineWidth);
-    let ml_style_eval::analysis::ZoomCurve { kind, stops, interpolation, .. } = prop.curve();
+    let ml_style_vm::analysis::ZoomCurve { kind, stops, interpolation, .. } = prop.curve();
     assert_eq!(kind, Kind::Composite);
     assert_eq!(&*stops, &[0., 10.]);
     let t = interpolation.unwrap().factor(5., stops[0], stops[1]);
     assert_eq!(t, 0.5);
-    let ml_style_eval::Value::Object(props) = ml_style_eval::Value::from_json(&json!({"x":"a"})) else {
-        unreachable!()
-    };
+    let ml_style_vm::Value::Object(props) = ml_style_vm::Value::from_json(&json!({"x":"a"})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
     assert_eq!(prop.evaluate(&EvalCtx::at_zoom(5.).with_feature(&feature)).as_f64(), Some(1. + 10. * t));
 }
 
 #[test]
 fn geojson_expression_errors_preserve_valid_cluster_properties() {
-    use ml_style_eval::source::Source;
+    use ml_style_vm::source::Source;
     let style = json!({"version":8,"layers":[],"sources":{"places":{
         "type":"geojson","data":{"type":"FeatureCollection","features":[]},
         "filter":["typo",1],"cluster":true,
@@ -316,7 +314,7 @@ fn geojson_expression_errors_preserve_valid_cluster_properties() {
 
 #[test]
 fn document_binds_state_in_geojson_filters_and_cluster_expressions() {
-    use ml_style_eval::{EvalCtx, GlobalState, source::Source, style::IncrementalCompiler};
+    use ml_style_vm::{EvalCtx, GlobalState, source::Source, style::IncrementalCompiler};
     let mut style = json!({"version":8,"layers":[],"state":{"scale":{"default":3}},
         "sources":{"points":{"type":"geojson","data":"points.json","cluster":true,
             "filter":["==",["global-state","scale"],3],
@@ -357,7 +355,7 @@ fn background_ignores_source_references_but_checks_field_types() {
 
 #[test]
 fn cluster_expression_context_is_checked_only_for_enabled_clusters() {
-    use ml_style_eval::source::Source;
+    use ml_style_vm::source::Source;
     let mut style = json!({"version":8,"layers":[],"sources":{"s":{
         "type":"geojson","data":"points.json",
         "clusterProperties":{"bad":[["zoom"],["feature-state","n"]],
@@ -395,7 +393,7 @@ fn geojson_invalid_legacy_comparison_explains_expression_syntax() {
 
 #[test]
 fn composite_symbol_blending_is_linear_even_with_an_exponential_base() {
-    use ml_style_eval::{EvalCtx, Feature, Interpolation, Properties, style::Layout};
+    use ml_style_vm::{EvalCtx, Feature, Interpolation, Properties, style::Layout};
     let function = json!({"type":"exponential","base":2,"property":"x","stops":[
         [{"zoom":0,"value":0},1],[{"zoom":0,"value":1},2],
         [{"zoom":2,"value":0},10],[{"zoom":2,"value":1},11]
@@ -404,7 +402,7 @@ fn composite_symbol_blending_is_linear_even_with_an_exponential_base() {
         "layers":[{"id":"s","type":"symbol","source":"s","layout":{"icon-size":function,"text-size":function}}]}))
     .unwrap();
     let feature = Feature::new(Properties::Object(std::sync::Arc::new(
-        [("x".into(), ml_style_eval::Value::Number(0.))].into_iter().collect(),
+        [("x".into(), ml_style_vm::Value::Number(0.))].into_iter().collect(),
     )));
     let spec: serde_json::Value = serde_json::from_str(include_str!("../reference/v8.json")).unwrap();
     let ctx = EvalCtx::at_zoom(1.).with_feature(&feature);
@@ -415,7 +413,7 @@ fn composite_symbol_blending_is_linear_even_with_an_exponential_base() {
         assert_eq!(curve.interpolation.unwrap().factor(1., 0., 2.), 0.5);
         assert_eq!(prop.evaluate(&ctx).as_f64(), Some(4.));
         let converted =
-            ml_style_eval::compile_property_expression(&function, &spec["layout_symbol"][name], None).unwrap();
+            ml_style_vm::compile_property_expression(&function, &spec["layout_symbol"][name], None).unwrap();
         assert_eq!(converted.evaluate(&ctx).as_f64(), Some(5.5));
     }
 }
@@ -464,7 +462,7 @@ fn nested_diagnostics_keep_property_and_stop_indices_in_order() {
 
 #[test]
 fn folded_layer_values_are_lint_warnings_only() {
-    use ml_style_eval::style::lint;
+    use ml_style_vm::style::lint;
     let mut style = line(json!({
         "line-width":["literal",-1],
         "line-opacity":["+",1,1],

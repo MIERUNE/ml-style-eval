@@ -1,4 +1,4 @@
-Copyright (c) 2026, ml-style-eval contributors
+Copyright (c) 2026, ml-style-vm contributors
 
 All rights reserved.
 
@@ -10,7 +10,7 @@ are permitted provided that the following conditions are met:
     * Redistributions in binary form must reproduce the above copyright notice,
       this list of conditions and the following disclaimer in the documentation
       and/or other materials provided with the distribution.
-    * Neither the name of ml-style-eval nor the names of its contributors
+    * Neither the name of ml-style-vm nor the names of its contributors
       may be used to endorse or promote products derived from this software
       without specific prior written permission.
 
@@ -29,7 +29,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ===============================================================================
 
-The following terms apply to the portions of ml-style-eval derived from
+The following terms apply to the portions of ml-style-vm derived from
 ml2drender (https://github.com/Kanahiro/ml2drender).
 
 Copyright (c) 2026, ml2drender contributors
@@ -62,7 +62,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ===============================================================================
 
-The following terms apply to the portions of ml-style-eval derived from
+The following terms apply to the portions of ml-style-vm derived from
 MapLibre GL JS and the MapLibre Style Spec, including the style reference
 data and expression test fixtures.
 

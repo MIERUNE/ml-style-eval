@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, Properties, Value, compile_expression, convert_token_string, style::resolve_tokens,
 };
 use serde_json::{Value as Json, json};
@@ -26,7 +26,7 @@ fn number_spec() -> Json {
 
 #[test]
 fn conflicting_stops_stay_on_the_direct_evaluator() {
-    use ml_style_eval::{
+    use ml_style_vm::{
         compile_property_expression, convert_function,
         style::{Document, migrate},
     };
@@ -52,7 +52,7 @@ fn conflicting_stops_stay_on_the_direct_evaluator() {
 
 #[test]
 fn conversion_rejects_invalid_parameters_and_invalid_generated_expressions() {
-    use ml_style_eval::convert_function;
+    use ml_style_vm::convert_function;
     for (f, path) in [
         (json!({}), "stops"),
         (json!({"stops":[]}), "stops"),

@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     analysis::ExecutionPath,
     analysis::PropertyKeys,
     compile_expression,
@@ -232,7 +232,7 @@ fn overzoom_keeps_tile_filter_inputs_in_visible_layers() {
 #[cfg(feature = "internal-testing")]
 #[test]
 fn public_execution_paths_group_internal_backends() {
-    use ml_style_eval::internal_testing::{Backend, VM_ENABLED, backend};
+    use ml_style_vm::internal_testing::{Backend, VM_ENABLED, backend};
 
     let compile = |input: J, ty: &str| compile_expression(&input, &json!({"type":ty}), None).unwrap();
     let literal = compile(json!(2), "number");

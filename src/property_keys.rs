@@ -13,7 +13,7 @@ use core::ops::Range;
 /// `let` bindings. It does not include feature IDs, geometry or feature state.
 ///
 /// ```
-/// use ml_style_eval::{analysis::PropertyKeys, compile_filter};
+/// use ml_style_vm::{analysis::PropertyKeys, compile_filter};
 /// use serde_json::json;
 ///
 /// let filter = compile_filter(&json!(["==", "class", "primary"]), None).unwrap();

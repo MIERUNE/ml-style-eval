@@ -5,7 +5,7 @@
 //! **Only load trusted archives.** CRC32 detects accidental corruption. Limit the input size before decoding. Restoration has a separate 64 MiB accounting budget and a nesting limit of 192 decoder frames.
 //!
 //! ```
-//! use ml_style_eval::{archive::Archive, style::Document};
+//! use ml_style_vm::{archive::Archive, style::Document};
 //! let doc = Document::parse_lenient(serde_json::json!({"version":8,"sources":{},"layers":[]}));
 //! let data = doc.to_archive()?.to_bytes()?;
 //! let archive = Archive::from_bytes(&data)?;
@@ -198,7 +198,7 @@ impl ArchiveBuilder {
     /// The caller chooses which layers to analyze and keeps the mapping from groups to IDs.
     ///
     /// ```
-    /// use ml_style_eval::{analysis::PropertyKeys, archive::ArchiveBuilder, style::Document};
+    /// use ml_style_vm::{analysis::PropertyKeys, archive::ArchiveBuilder, style::Document};
     /// let doc = Document::parse_lenient(serde_json::json!({"layers":[
     ///     {"id":"roads","type":"line","filter":["has","class"]}
     /// ]}));
@@ -207,7 +207,7 @@ impl ArchiveBuilder {
     /// let id = builder.property_keys(&PropertyKeys::for_layers(doc.layers()))?;
     /// let restored = builder.finish().restore()?;
     /// assert!(restored.property_keys[id as usize].contains("class"));
-    /// # Ok::<(), ml_style_eval::archive::ArchiveError>(())
+    /// # Ok::<(), ml_style_vm::archive::ArchiveError>(())
     /// ```
     pub fn property_keys(&mut self, keys: &PropertyKeys) -> Result<u32> {
         self.writer.intern(Tag::PropertyKeys, keys)

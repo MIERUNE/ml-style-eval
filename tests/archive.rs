@@ -1,5 +1,5 @@
 #![cfg(feature = "archive")]
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, GeometryType, Properties, Value,
     analysis::PropertyKeys,
     archive::{Archive, ArchiveBuilder, ArchiveError},
@@ -43,7 +43,7 @@ fn shared_plans() {
     fn shared<T: Send + Sync>() {}
     shared::<Archive>();
     shared::<ArchiveBuilder>();
-    shared::<ml_style_eval::archive::Restored>();
+    shared::<ml_style_vm::archive::Restored>();
     let out = round_trip(snapshot()).restore().unwrap();
     let doc = out.document.unwrap();
     let e = doc.layers()[0].filter().unwrap();
@@ -103,7 +103,7 @@ fn binary_envelope_checks_lengths_version_and_checksum() {
 fn string_match_rebuilds_its_index_after_restore() {
     let labels: Vec<_> = (0..96).map(|i| format!("key-{i}")).collect();
     let input = json!(["match", ["get", "class"], labels, 1, "other", 2, 3]);
-    let expr = Arc::new(ml_style_eval::compile_expression(&input, &json!({"type":"number"}), None).unwrap());
+    let expr = Arc::new(ml_style_vm::compile_expression(&input, &json!({"type":"number"}), None).unwrap());
     let mut builder = ArchiveBuilder::default();
     let id = builder.expression(&expr).unwrap();
     let restored = round_trip(builder.finish()).restore().unwrap();

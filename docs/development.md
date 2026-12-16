@@ -63,7 +63,7 @@ Run `cargo package --locked` followed by `node scripts/test-package.ts` to test 
 
 Run `node scripts/test-wasm.ts` with Node 26 and the Rust `wasm32-unknown-unknown` target installed. CI runs this command on Ubuntu. It uses the same fixture loop, expected results, six-significant-digit comparison and known failure list as the native test.
 
-The `internal-testing` feature exposes evaluator controls, inspection methods and counters for tests and comparative benchmarks. The hidden `ml_style_eval::internal_testing` module also exposes counters with `internal-verify-vm` alone. Only `internal-verify-vm` enables automatic cross-checks. Leave it off when measuring performance.
+The `internal-testing` feature exposes evaluator controls, inspection methods and counters for tests and comparative benchmarks. The hidden `ml_style_vm::internal_testing` module also exposes counters with `internal-verify-vm` alone. Only `internal-verify-vm` enables automatic cross-checks. Leave it off when measuring performance.
 
 With `internal-testing`, `internal_testing::backend(&expression)` reports the compile-time backend. Only `Backend::Vm` includes an instruction count.
 

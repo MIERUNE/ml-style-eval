@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx,
     plan::LayerPlan,
     style::{Paint, StyleCompiler},
@@ -17,7 +17,7 @@ fn tile_filter_and_display_paint_use_independent_zooms() {
     let plan = LayerPlan::new(&layers, [Paint::LineWidth], 12.).unwrap();
     let mut display_scan = plan.scan(11.);
     let mut scan = plan.scan(11.);
-    let feature = ml_style_eval::Feature::default();
+    let feature = ml_style_vm::Feature::default();
     let mut ctx = EvalCtx::default().with_feature(&feature);
     for (display, tile, expected) in
         [(11., 12., Some(4.)), (13., 11., None), (13., 12., Some(8.)), (11., 12., Some(4.))]
@@ -45,7 +45,7 @@ fn tile_filter_and_display_paint_use_independent_zooms() {
 
 #[test]
 fn mixed_selection_preserves_order_and_rebinds_tags_with_or_without_sharing() {
-    use ml_style_eval::{
+    use ml_style_vm::{
         Feature, Properties, TagTable, Value,
         style::{Document, Layout, Property},
     };
@@ -83,7 +83,7 @@ fn mixed_selection_preserves_order_and_rebinds_tags_with_or_without_sharing() {
 
 #[test]
 fn bulk_indices_survive_chunk_boundaries_and_switches_to_single_evaluation() {
-    use ml_style_eval::{Feature, Properties, TagTable, Value};
+    use ml_style_vm::{Feature, Properties, TagTable, Value};
     use std::sync::Arc;
     let style = json!({"layers":[
         {"id":"a","type":"line","filter":["==",["get","k"],1],"paint":{"line-width":3}},
@@ -117,7 +117,7 @@ fn bulk_indices_survive_chunk_boundaries_and_switches_to_single_evaluation() {
 
 #[test]
 fn bulk_after_clearing_feature_state() {
-    use ml_style_eval::{Feature, Object, Value};
+    use ml_style_vm::{Feature, Object, Value};
     let style =
         json!({"layers":[{"id":"a","type":"line","paint":{"line-width":["number",["feature-state","width"],2]}}]});
     let layers = StyleCompiler::new(&style).compile_filtered();
@@ -136,7 +136,7 @@ fn bulk_after_clearing_feature_state() {
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "LayerScan::evaluate_many ignores feature state"))]
 fn bulk_flags_stale_feature_state_in_debug_and_ignores_it_in_release() {
-    use ml_style_eval::{Feature, Object, Value};
+    use ml_style_vm::{Feature, Object, Value};
     let style =
         json!({"layers":[{"id":"a","type":"line","paint":{"line-width":["number",["feature-state","width"],2]}}]});
     let layers = StyleCompiler::new(&style).compile_filtered();
@@ -150,7 +150,7 @@ fn bulk_flags_stale_feature_state_in_debug_and_ignores_it_in_release() {
 
 #[test]
 fn wide_scan_keeps_shared_and_unfiltered_layers_in_input_order() {
-    use ml_style_eval::{Feature, Properties, TagTable, Value};
+    use ml_style_vm::{Feature, Properties, TagTable, Value};
     use std::sync::Arc;
     let layers: Vec<_> = (0..137)
         .map(|i| {

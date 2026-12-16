@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Value,
     color::{Color, ColorSpace},
     compile_expression,
@@ -17,7 +17,7 @@ fn prepared_ramps_match_direct_interpolation_and_keep_endpoints() {
         for curve in [json!(["linear"]), json!(["exponential", 1.7]), json!(["cubic-bezier", 0.2, 0.3, 0.8, 0.7])] {
             let stops = ["#ff000000", "#00ff0080", "#808080", "#0000ff"];
             let colors = stops.map(|s| Color::parse(s).unwrap());
-            let expr = ml_style_eval::compile_property_expression(
+            let expr = ml_style_vm::compile_property_expression(
                 &json!([op, curve, ["zoom"], 0, stops[0], 1, stops[1], 2, stops[2], 3, stops[3]]),
                 &json!({"type":"color","expression":{"parameters":["zoom"],"interpolated":true}}),
                 None,

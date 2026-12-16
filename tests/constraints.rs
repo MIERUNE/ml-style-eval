@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, Properties, Value, analysis::FilterConstraints, analysis::PropertyKeys, compile_filter,
     style::Document,
 };

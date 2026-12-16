@@ -1,5 +1,5 @@
 //! The native and wasm32 runners use the same expressions, features and timing loop.
-use ml_style_eval::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
+use ml_style_vm::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::{hint::black_box, sync::Arc};
 
@@ -211,7 +211,7 @@ impl Backend {
     fn select(self) {
         #[cfg(feature = "internal-testing")]
         {
-            use ml_style_eval::internal_testing::{MODE, STRATEGY, VM_ENABLED};
+            use ml_style_vm::internal_testing::{MODE, STRATEGY, VM_ENABLED};
             MODE.set(u8::from(!matches!(self, Self::Ast)));
             VM_ENABLED.set(matches!(self, Self::Vm(_)));
             STRATEGY.set(if let Self::Vm(n) = self { n } else { 3 });
@@ -263,18 +263,18 @@ fn measure(input: &str, name: &str, ty: &str, expr: &Json, data: &[Feature], dic
             let i = (j + round) % modes.len();
             modes[i].select();
             let start = now();
-            let bound = state.map(ml_style_eval::GlobalState::from_values).transpose().unwrap();
+            let bound = state.map(ml_style_vm::GlobalState::from_values).transpose().unwrap();
             let e = compile_expression(expr, &spec, bound.as_ref()).unwrap();
             let init = now() - start;
             #[cfg(feature = "internal-testing")]
-            ml_style_eval::internal_testing::counts();
+            ml_style_vm::internal_testing::counts();
             let start = now();
             for k in 0..CALLS {
                 black_box(e.evaluate(black_box(&context(data, k))));
             }
             let elapsed = now() - start;
             #[cfg(feature = "internal-testing")]
-            assert_eq!(ml_style_eval::internal_testing::counts()[3], if matches!(modes[i], Ast) { 0 } else { CALLS });
+            assert_eq!(ml_style_vm::internal_testing::counts()[3], if matches!(modes[i], Ast) { 0 } else { CALLS });
             if round == 0 {
                 check(&e, data, dictionary);
             } else {

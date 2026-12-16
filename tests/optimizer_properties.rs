@@ -1,5 +1,5 @@
 //! Check the JSON rewriter through the public compiler and evaluator.
-use ml_style_eval::{
+use ml_style_vm::{
     Feature, Properties, Value,
     style::{Document, optimize},
 };
@@ -68,8 +68,8 @@ fn check(labels: &[u8], string_keys: bool, negative: bool, n: u16) -> Result<(),
         );
         for (name, _) in a.paint_properties().declarations() {
             for f in &features {
-                let x = a.paint(name).evaluate(&ml_style_eval::EvalCtx::at_zoom(12.5).with_feature(f));
-                let y = b.paint(name).evaluate(&ml_style_eval::EvalCtx::at_zoom(12.5).with_feature(f));
+                let x = a.paint(name).evaluate(&ml_style_vm::EvalCtx::at_zoom(12.5).with_feature(f));
+                let y = b.paint(name).evaluate(&ml_style_vm::EvalCtx::at_zoom(12.5).with_feature(f));
                 prop_assert_eq!(x.as_f64().map(f64::to_bits), y.as_f64().map(f64::to_bits));
                 prop_assert_eq!(x.to_json(), y.to_json());
             }

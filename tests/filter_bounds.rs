@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, Properties, TagTable, Value, analysis::FilterConstraints, analysis::PropertyKeys,
     compile_expression, compile_filter, style::Document,
 };
@@ -89,8 +89,7 @@ fn steps_cases_matches_let_and_bound_state() {
             ["match", ["get", "kind"], ["a", "b"], true, "c", ["has", "other"], false]
         ]
     ]);
-    let filter =
-        compile_filter(&e, Some(&ml_style_eval::GlobalState::from_values(&json!({"min":8})).unwrap())).unwrap();
+    let filter = compile_filter(&e, Some(&ml_style_vm::GlobalState::from_values(&json!({"min":8})).unwrap())).unwrap();
     assert!(filter.filter_constraints(0.0..8.0).is_impossible());
     let a = filter.filter_constraints(8.0..10.0);
     assert!(a.property_allows("kind", Some(&Value::from("b"))));
@@ -193,7 +192,7 @@ fn successful_evaluations_are_never_pruned() {
 
 #[test]
 fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
-    use ml_style_eval::plan::{FilterBatch, FilterPlan};
+    use ml_style_vm::plan::{FilterBatch, FilterPlan};
     let predicate = Arc::new(
         compile_expression(
             &json!(["all", [">", ["number", ["get", "n"]], 0], ["==", ["get", "k"], 1]]),

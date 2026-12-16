@@ -72,7 +72,7 @@ fn inherited<'a>(layer: &'a J, parent: Option<&'a J>, key: &str) -> Option<&'a J
 /// Consume the collection to transfer layers in order to a renderer.
 ///
 /// ```compile_fail
-/// fn reorder(mut layers: ml_style_eval::style::CompiledLayers) {
+/// fn reorder(mut layers: ml_style_vm::style::CompiledLayers) {
 ///     layers.reverse();
 /// }
 /// ```
@@ -113,13 +113,13 @@ impl CompiledLayers {
 /// [`IncrementalCompiler::update`] to recompute dependency and sharing metadata.
 ///
 /// ```compile_fail
-/// fn reorder(doc: &mut ml_style_eval::style::Document) {
+/// fn reorder(doc: &mut ml_style_vm::style::Document) {
 ///     doc.layers.remove(0);
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// fn replace_state(doc: &mut ml_style_eval::style::Document) {
+/// fn replace_state(doc: &mut ml_style_vm::style::Document) {
 ///     doc.global_state = Default::default();
 /// }
 /// ```
@@ -351,7 +351,7 @@ impl Sprite {
 /// Compiled layer declaration after reference resolution.
 ///
 /// ```compile_fail
-/// fn change_filter(layer: &mut ml_style_eval::style::Layer) {
+/// fn change_filter(layer: &mut ml_style_vm::style::Layer) {
 ///     layer.filter = None;
 /// }
 /// ```

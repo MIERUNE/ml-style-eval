@@ -1,4 +1,4 @@
-use ml_style_eval::{
+use ml_style_vm::{
     EvalCtx, Feature, GlobalState, Properties, Value,
     analysis::Dependencies,
     plan::{FilterPlan, LineProgram},
@@ -81,7 +81,7 @@ fn standalone_compilers_distinguish_declarations_from_object_values() {
     let spec = json!({});
     let ctx = EvalCtx::at_zoom(0.).with_global_state(values.clone());
     let read =
-        |state| ml_style_eval::compile_expression(&expr, &spec, state).unwrap().try_evaluate(&ctx).unwrap().to_json();
+        |state| ml_style_vm::compile_expression(&expr, &spec, state).unwrap().try_evaluate(&ctx).unwrap().to_json();
     assert_eq!(read(Some(&declarations)), json!("none"));
     assert_eq!(read(Some(&values)), input["vis"]);
     assert_eq!(read(None), input["vis"]);
@@ -89,7 +89,7 @@ fn standalone_compilers_distinguish_declarations_from_object_values() {
 
 #[test]
 fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
-    use ml_style_eval::TagTable;
+    use ml_style_vm::TagTable;
     use std::sync::Arc;
 
     let filters = ["road", "rail"].map(|kind| {
@@ -137,7 +137,7 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
 
 #[test]
 fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
-    use ml_style_eval::style::{Document, Severity, lint, validate};
+    use ml_style_vm::style::{Document, Severity, lint, validate};
     let state = json!({"a":5, "b\"c":null, "empty":{}, "ok":{"default":7}});
     let style = json!({"version":8, "sources":{}, "layers":[], "state":state});
     let errors = GlobalState::from_declarations(&state).unwrap_err();
@@ -164,11 +164,11 @@ fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
 
 #[test]
 fn document_snapshot_can_bind_an_independent_filter() {
-    let doc = ml_style_eval::style::Document::parse(json!({
+    let doc = ml_style_vm::style::Document::parse(json!({
         "version": 8, "sources": {}, "layers": [], "state": {"enabled":{"default": true}}
     }))
     .unwrap();
-    let filter = ml_style_eval::compile_filter_expression(
+    let filter = ml_style_vm::compile_filter_expression(
         &json!(["==", ["global-state", "enabled"], true]),
         Some(doc.global_state()),
     )

@@ -1,4 +1,4 @@
-use ml_style_eval::style::{Document, StyleCompiler, optimize};
+use ml_style_vm::style::{Document, StyleCompiler, optimize};
 use serde_json::{Value, json};
 use std::{hint::black_box, time::Instant};
 #[path = "ci.rs"]

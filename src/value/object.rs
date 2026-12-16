@@ -9,7 +9,7 @@ use core::fmt;
 /// observe that order when converting an object to a string.
 ///
 /// ```
-/// use ml_style_eval::{Object, Value};
+/// use ml_style_vm::{Object, Value};
 ///
 /// let mut props = Object::new();
 /// props.insert("width".into(), Value::Number(4.0));

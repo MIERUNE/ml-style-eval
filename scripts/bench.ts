@@ -13,6 +13,8 @@ const headRoot = resolve(import.meta.dirname, '..');
 function prepare(root: string, dir: string) {
     mkdirSync(dir);
     for (const file of ['Cargo.toml', 'Cargo.lock']) copyFileSync(join(root, file), join(dir, file));
+    // The head benchmarks import ml_style_vm even when the base package predates the rename.
+    if (root !== headRoot) appendFileSync(join(dir, 'Cargo.toml'), '\n[lib]\nname = "ml_style_vm"\n');
     symlinkSync(join(root, 'src'), join(dir, 'src'), 'dir');
     symlinkSync(join(headRoot, 'benches'), join(dir, 'benches'), 'dir');
 }

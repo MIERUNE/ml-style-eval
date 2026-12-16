@@ -1,5 +1,5 @@
-use ml_style_eval::GeometryType;
-use ml_style_eval::{CanonicalTileId, EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
+use ml_style_vm::GeometryType;
+use ml_style_vm::{CanonicalTileId, EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -83,7 +83,7 @@ fn shared_expressions_match_sequential_results() {
 }
 #[test]
 fn traits() {
-    use ml_style_eval::{
+    use ml_style_vm::{
         GlobalState, NumberEvaluator, ParseErrors, PreparedExpression, PropValue,
         plan::{FilterBatch, FilterPlan, LayerPlan, LineProgram, PropertyPlan},
         source::Source,
@@ -114,7 +114,7 @@ fn traits() {
 
 #[test]
 fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
-    use ml_style_eval::style::{Document, Paint};
+    use ml_style_vm::style::{Document, Paint};
     let width = json!([
         "interpolate",
         ["linear"],

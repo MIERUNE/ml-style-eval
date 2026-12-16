@@ -38,7 +38,7 @@ impl Layer {
 /// The built-in reference supplies property types and defaults for supported layers.
 ///
 /// ```
-/// use ml_style_eval::{Value, style::{Paint, StyleCompiler}};
+/// use ml_style_vm::{Value, style::{Paint, StyleCompiler}};
 /// use serde_json::json;
 ///
 /// let style = json!({
@@ -47,7 +47,7 @@ impl Layer {
 /// });
 /// let compiled = StyleCompiler::new(&style);
 /// let water = &compiled.compile()[0];
-/// let opacity = water.paint(Paint::FillOpacity).evaluate(&ml_style_eval::EvalCtx::at_zoom(8.));
+/// let opacity = water.paint(Paint::FillOpacity).evaluate(&ml_style_vm::EvalCtx::at_zoom(8.));
 /// assert!(matches!(opacity, Value::Number(value) if value == 0.6));
 /// ```
 pub struct StyleCompiler<'a> {
