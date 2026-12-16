@@ -132,18 +132,26 @@ impl Lowering<'_> {
                 let InputSource::Field(InputField::Property(key)) = get(input)? else { return None };
                 self.arena.data(self.inputs.transform(key, InputTransform::Length)?)
             }
-            Node::IndexOf { needle, haystack, from: None, index: None, .. } if k == Number => {
+            Node::IndexOf { needle, haystack, from: None, index, .. } if k == Number => {
                 let Value::Array(items) = literal(haystack)? else { return None };
                 // Mixed literal arrays have no hash index even when large.
                 if items.len() > MAX_INLINE_ITEMS {
                     return None;
                 }
-                // Reverse construction keeps the first position for duplicates.
                 let (ty, x) = self.read(get(needle)?)?;
-                let mut result = self.arena.lit(-1.);
-                for (i, item) in items.iter().enumerate().rev() {
-                    result = self.arena.branch(self.equal_value(ty, x, item)?, self.arena.lit(i as f64), result);
-                }
+                let result = if let Some(lookup) = self.string_array_lookup(ty, x, items, Number) {
+                    lookup
+                } else {
+                    if index.is_some() {
+                        return None;
+                    }
+                    // Reverse construction keeps the first position for duplicates.
+                    let mut result = self.arena.lit(-1.);
+                    for (i, item) in items.iter().enumerate().rev() {
+                        result = self.arena.branch(self.equal_value(ty, x, item)?, self.arena.lit(i as f64), result);
+                    }
+                    result
+                };
                 self.arena.guard(self.arena.cmp(CmpOp::Le, ty, self.arena.lit(STR)), result)
             }
             Node::In { needle, haystack, .. } if k == Boolean => {

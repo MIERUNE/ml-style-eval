@@ -348,6 +348,10 @@ Its `layer_index` counts from zero in the supplied group, which may be a subset
 of the document. Use `layer_id` and `property` to identify the failing request.
 
 Bulk calls visit features in slice order and matching layers in plan order. The slice replaces the context's feature. Clear any feature state with `ctx.set_feature_state(None)` before calling `evaluate_many`. Debug builds flag leftover state with an assertion, and release builds ignore it. For per-feature state, use `ctx.set_feature_with_state` and `scan.evaluate` in a loop.
+
+For batches of line features, `LayerScan::evaluate_many` can reuse matching layers and paint values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
+
+Use `plan.scan(zoom).with_cache_budget(512 * 1024)` for a larger budget or `.with_cache_budget(0)` to disable cross-tile reuse. Reuse within a single batch remains enabled.
 An image lookup callback preserves the single-feature evaluation order.
 
 The plan accepts one set of keys common to every selected layer. Build separate groups

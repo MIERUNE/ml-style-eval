@@ -113,7 +113,7 @@ pub(super) enum Op {
     Const(f64),
     Load(usize, usize),
     Truthy { slot: usize, empty: f64 },
-    Lookup(NodeId, Arc<NumberLookup>),
+    Lookup(NodeId, Arc<MatchLookup>),
     Binary(Bin, NodeId, NodeId),
     Lerp { from: NodeId, factor: NodeId, to: NodeId },
     Unary(Unary, NodeId),
@@ -121,20 +121,49 @@ pub(super) enum Op {
     Guard(NodeId, NodeId),
 }
 #[derive(Debug)]
-pub(super) struct NumberLookup {
-    pub(super) cases: Arc<[(f64, u32)]>,
+pub(super) enum LookupKeys {
+    Numbers(Arc<[(f64, u32)]>),
+    // Program-local string IDs directly index the encoded outputs.
+    StringIds,
+}
+
+#[derive(Debug)]
+pub(super) struct MatchLookup {
+    pub(super) keys: LookupKeys,
     // Encoded VM values. Color and string choices index the program's literals.
     pub(super) outputs: Box<[f64]>,
     pub(super) fallback: f64,
 }
 
-impl NumberLookup {
+impl MatchLookup {
+    #[cfg(feature = "archive")]
+    pub(super) fn is_valid(&self) -> bool {
+        match &self.keys {
+            LookupKeys::Numbers(cases) => cases.iter().all(|&(_, i)| (i as usize) < self.outputs.len()),
+            LookupKeys::StringIds => self.outputs.len() <= super::MAX_STRING_IDS,
+        }
+    }
+
     pub(super) fn get(&self, number: f64) -> f64 {
-        crate::expr::number_case(&self.cases, number).map_or(self.fallback, |index| self.outputs[index])
+        match &self.keys {
+            LookupKeys::Numbers(cases) => {
+                crate::expr::number_case(cases, number).map_or(self.fallback, |i| self.outputs[i])
+            }
+            // Unknown strings have ID -1, which would saturate to zero as usize.
+            LookupKeys::StringIds if number >= 0. => {
+                self.outputs.get(number as usize).copied().unwrap_or(self.fallback)
+            }
+            LookupKeys::StringIds => self.fallback,
+        }
     }
 
     pub(super) fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.cases, &other.cases)
+        let same_keys = match (&self.keys, &other.keys) {
+            (LookupKeys::Numbers(a), LookupKeys::Numbers(b)) => Arc::ptr_eq(a, b),
+            (LookupKeys::StringIds, LookupKeys::StringIds) => true,
+            _ => false,
+        };
+        same_keys
             && self.fallback.to_bits() == other.fallback.to_bits()
             && self.outputs.iter().map(|v| v.to_bits()).eq(other.outputs.iter().map(|v| v.to_bits()))
     }
@@ -340,10 +369,16 @@ variants!(Bin {
 });
 
 #[cfg(feature = "archive")]
-record!(NumberLookup { cases, outputs, fallback });
+variants!(LookupKeys {
+    0 => Numbers(a),
+    1 => StringIds,
+});
 
 #[cfg(feature = "archive")]
-impl crate::archive::Wire for alloc::sync::Arc<NumberLookup> {
+record!(MatchLookup { keys, outputs, fallback });
+
+#[cfg(feature = "archive")]
+impl crate::archive::Wire for alloc::sync::Arc<MatchLookup> {
     fn put(&self, w: &mut crate::archive::Writer) -> crate::archive::Result<()> {
         w.put(self.as_ref())
     }

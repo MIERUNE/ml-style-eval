@@ -1,5 +1,8 @@
 //! Batch evaluation for caller-selected properties. The plan shares compiled
 //! programs. A scan owns the bindings and result storage for one worker.
+mod grouped;
+mod tiles;
+
 use super::{FilteredLayer, Key, Layer, Layout, Paint};
 use crate::{
     Dependencies as D, EvalCtx, Feature, PreparedBindings, PreparedExpression, PropValue, Properties, PropertyKeys,
@@ -368,6 +371,7 @@ impl core::error::Error for LayerPlanError {}
 /// The plan retains the selected programs and can outlive the source layers.
 /// Keep the input order to associate each match with your own layer data.
 pub struct LayerPlan {
+    group_keys: Option<grouped::GroupKeys>,
     filters: FilterPlan,
     selection: LayerSelection,
     properties: PropertyPlan,
@@ -443,11 +447,13 @@ impl LayerPlan {
                 properties.push(selected);
             }
         }
+        let properties = PropertyPlan::new(properties);
         Ok(Self {
+            group_keys: grouped::GroupKeys::collect(slots.len(), &keys, &filters, &properties),
             filters: FilterPlan::compile(&filters, zoom),
             selection: LayerSelection::new(slots, filters.len()),
             originals,
-            properties: PropertyPlan::new(properties),
+            properties,
             width: keys.len(),
         })
     }
@@ -457,6 +463,7 @@ impl LayerPlan {
     pub fn scan(&self, zoom: f64) -> LayerScan<'_> {
         LayerScan {
             plan: self,
+            tiles: tiles::TileCache::new(256 * 1024),
             filter_zoom: None,
             filters: self.filters.scan(),
             matches: vec![false; self.filters.filter_count()],
@@ -469,6 +476,7 @@ impl LayerPlan {
 /// One worker's filter and output buffers.
 pub struct LayerScan<'a> {
     plan: &'a LayerPlan,
+    tiles: tiles::TileCache,
     filter_zoom: Option<f64>,
     filters: FilterScan<'a>,
     matches: Vec<bool>,
@@ -476,6 +484,19 @@ pub struct LayerScan<'a> {
     properties: PropertyScan<'a>,
 }
 impl LayerScan<'_> {
+    /// Set the per-scan byte budget for line paint reused across calls to
+    /// [Self::evaluate_many]. Defaults to 256 KiB. Zero disables cross-tile
+    /// reuse without affecting reuse within a call.
+    ///
+    /// This clears previous entries. Storage grows on demand. The budget covers
+    /// retained table, key and result allocations, excluding allocator overhead
+    /// and temporary working memory.
+    #[must_use]
+    pub fn with_cache_budget(mut self, bytes: usize) -> Self {
+        self.tiles = tiles::TileCache::new(bytes);
+        self
+    }
+
     /// Evaluate filters at a fixed tile zoom while properties follow the context's
     /// display zoom. This applies to both [Self::evaluate] and [Self::evaluate_many].
     /// For best reuse, prepare [LayerPlan::new] at the same tile zoom.
@@ -501,6 +522,8 @@ impl LayerScan<'_> {
 
     /// Visit matching layers in feature order, then plan order. The callback receives
     /// the feature index, layer index and values in requested property order.
+    /// For line paint, features may reuse matching layers and values when all
+    /// relevant inputs agree. See [Self::with_cache_budget] for cross-tile reuse.
     /// The slice replaces the context's feature. Bulk evaluation ignores feature state.
     /// For per-feature state use [Self::evaluate] with [EvalCtx::set_feature_with_state].
     ///
@@ -528,6 +551,8 @@ impl LayerScan<'_> {
             }
             return;
         }
+        let offset = self.grouped_prefix(&mut local, features, &mut visit);
+        let features = &features[offset..];
         // Reuse the single-feature buffer. Bound the matrix to 32 KiB or one wider row.
         let rows = (32 * 1024 / width).max(1);
         for (chunk, batch) in features.chunks(rows).enumerate() {
@@ -544,7 +569,7 @@ impl LayerScan<'_> {
                     &local,
                     filter_zoom,
                     |layer, row| {
-                        visit(chunk * rows + i, layer, row);
+                        visit(offset + chunk * rows + i, layer, row);
                     },
                 );
             }

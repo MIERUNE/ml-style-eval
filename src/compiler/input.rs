@@ -1,7 +1,10 @@
 //! Frame layout, slot allocation and encoding of feature inputs.
 use super::*;
-use alloc::vec::Vec;
+use crate::{hash::HashMap, sync::OnceLock};
+use alloc::{boxed::Box, vec::Vec};
 
+// Bound the dense tables used for match outputs and cached string results.
+pub(super) const MAX_STRING_IDS: usize = 256;
 pub(super) const CAP: usize = 16;
 pub(super) type InputFrame = [[f64; 2]; CAP];
 pub(super) const MISSING: f64 = 0.;
@@ -45,6 +48,8 @@ pub(super) enum ContextInput {
 #[derive(Default, Debug)]
 pub(super) struct InputLayout {
     pub(super) fields: Vec<InputField>,
+    // Runtime only. Lowering assigns IDs before the first input is encoded.
+    string_index: OnceLock<Box<HashMap<Arc<str>, usize>>>,
     pub(super) strings: Vec<Arc<str>>,
     pub(super) literals: Vec<Value>,
     pub(super) nodes: usize,
@@ -94,6 +99,7 @@ impl InputLayout {
             geometry_slot,
             uses_globals,
             binding: _,
+            string_index: _,
         } = self;
         let lengths = (fields.len(), strings.len(), literals.len(), context_inputs.len());
         let state = (*nodes, *properties, *zoom_slot, *geometry_slot, *uses_globals);
@@ -248,6 +254,13 @@ impl InputLayout {
         Some(())
     }
     pub(super) fn string_id(&self, s: &str) -> f64 {
+        // Small pools are faster to scan and need no extra allocation.
+        if self.strings.len() >= 12 {
+            let index = self
+                .string_index
+                .get_or_init(|| Box::new(self.strings.iter().cloned().enumerate().map(|(i, k)| (k, i)).collect()));
+            return index.get(s).map_or(-1., |&i| i as f64);
+        }
         self.strings.iter().position(|k| &**k == s).map_or(-1., |i| i as f64)
     }
 }
@@ -328,4 +341,4 @@ record!(InputLayout {
     geometry_slot,
     uses_globals,
     context_inputs,
-} skip { binding });
+} skip { binding, string_index });

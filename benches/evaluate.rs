@@ -169,8 +169,8 @@ fn shared_features() -> Vec<Feature> {
     (0..4096).map(|i| Feature::new(Properties::tags(table.clone(), i * stride..(i + 1) * stride))).collect()
 }
 
-fn string_match() -> (Json, Vec<Feature>) {
-    let names: Vec<_> = (0..24).map(|i| format!("road-class-{i}")).collect();
+fn string_match(count: u32) -> (Json, Vec<Feature>) {
+    let names: Vec<_> = (0..count).map(|i| format!("road-class-{i}")).collect();
     let mut args = vec![json!("match"), json!(["get", "class"])];
     for (i, name) in names.iter().enumerate() {
         args.extend([json!(name), json!(i)]);
@@ -179,9 +179,9 @@ fn string_match() -> (Json, Vec<Feature>) {
     let table = Arc::new(TagTable::new(
         vec!["class".into()],
         names.iter().map(|s| Value::from(s.as_str())).collect(),
-        (0..384).flat_map(|i| [0, i % 24]).collect(),
+        (0..count).flat_map(|i| [0, i]).collect(),
     ));
-    let data = (0..384).map(|i| Feature::new(Properties::tags(table.clone(), 2 * i..2 * i + 2))).collect();
+    let data = (0..count).map(|i| Feature::new(Properties::tags(table.clone(), 2 * i..2 * i + 2))).collect();
     (Json::Array(args), data)
 }
 
@@ -228,7 +228,7 @@ fn check(e: &Expression, data: &[Feature], dictionary: bool) {
         let ctx = context(data, i);
         let actual = e.try_evaluate(&ctx).unwrap();
         if dictionary {
-            assert_eq!(actual.as_f64(), Some((i % 24) as f64));
+            assert_eq!(actual.as_f64(), Some(i as f64));
         }
         #[cfg(feature = "internal-testing")]
         {
@@ -331,8 +331,25 @@ pub extern "C" fn run_benchmarks() {
             measure("shared", "bound_step", ty, &bound, &data, false, Some(&state));
         }
     }
-    let (expr, data) = string_match();
-    measure("dictionary", "match_24", "number", &expr, &data, true, None);
+    for (count, name) in [(24, "match_24"), (96, "match_96")] {
+        let (expr, data) = string_match(count);
+        let objects: Vec<_> = data.iter().map(|f| Feature::new(Properties::Object(f.properties.to_object()))).collect();
+        measure("object", name, "number", &expr, &objects, false, None);
+        measure("dictionary", name, "number", &expr, &data, true, None);
+        // Vary zoom to exercise the bytecode even when string IDs repeat.
+        if count == 24 {
+            let labels: Vec<_> = (0..count).map(|i| format!("road-class-{i}")).collect();
+            let member = json!(["in", ["get", "class"], ["literal", labels]]);
+            let position = json!(["index-of", ["get", "class"], ["literal", labels]]);
+            for (name, term) in
+                [("match_zoom_24", expr), ("in_zoom_24", json!(["case", member, 1, 0])), ("index_zoom_24", position)]
+            {
+                let combined = json!(["+", ["zoom"], term]);
+                measure("object", name, "number", &combined, &objects, false, None);
+                measure("shared", name, "number", &combined, &data, false, None);
+            }
+        }
+    }
 }
 
 fn main() {

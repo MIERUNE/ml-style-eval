@@ -152,7 +152,8 @@ impl<const N: usize> StringResultCache<N> {
         let enabled = schema.binding.strategy >= 3;
         #[cfg(not(any(test, feature = "internal-testing")))]
         let enabled = true;
-        let len = if enabled && schema.single_property() && (1..=256).contains(&schema.strings.len()) {
+        let len = if enabled && schema.single_property() && (1..=super::MAX_STRING_IDS).contains(&schema.strings.len())
+        {
             schema.strings.len() + 1
         } else {
             0
