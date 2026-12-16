@@ -191,3 +191,81 @@ fn wide_scan_keeps_shared_and_unfiltered_layers_in_input_order() {
         assert!(one.into_iter().eq(expected.iter().filter(|e| e.0 == i).map(|e| e.1)));
     }
 }
+
+#[test]
+fn short_filters_reuse_only_decisions_and_resume_at_dictionary_changes() {
+    use ml_style_vm::{Feature, Properties, TagTable, Value};
+    use std::sync::Arc;
+
+    // More distinct pairs than the cache has slots. Repeat in reverse order
+    // with varying paint inputs, then reuse the same indices in a new table.
+    let mut batch = Vec::new();
+    for reverse in [false, true] {
+        let mut tags = Vec::new();
+        for i in (0..2048).chain((0..2048).rev()) {
+            let w = tags.len() as u32 / 12 % 7;
+            tags.extend([0, 0, 1, i % 64, 2, i / 64, 1, u32::MAX, u32::MAX, 1, 3, w]);
+        }
+        let table = Arc::new(TagTable::new(
+            vec!["a".into(), "a".into(), "b".into(), "w".into()],
+            (0..64).map(|i| Value::Number(if reverse { 63. - i as f64 } else { i as f64 })).collect(),
+            tags,
+        ));
+        for i in 0..4096 {
+            batch.push(Feature::new(Properties::tags(table.clone(), 12 * i..12 * i + 12)));
+        }
+        batch.push(Feature::default());
+    }
+
+    let filters = [
+        json!(["step", ["zoom"], ["<", ["get", "a"], 24], 11, ["==", ["get", "a"], 7]]),
+        json!(["==", ["get", "b"], 23]),
+        json!(["!", ["has", "a"]]),
+        json!([">", ["get", "a"], 40]),
+    ];
+    for n in 1..=4 {
+        let definitions: Vec<_> = filters[..n]
+            .iter()
+            .enumerate()
+            .map(|(i, filter)| {
+                json!({
+                    "id":i.to_string(), "type":"line","source":"s","filter":filter,
+                    "paint":{"line-width":["step",["zoom"],0,12,["number",["get","w"],9]]}
+                })
+            })
+            .collect();
+        let style = json!({"layers":definitions});
+        let layers = StyleCompiler::new(&style).compile_filtered();
+        assert!(layers.iter().all(|l| l.layer().filter().is_some()));
+        let plan = LayerPlan::new(&layers, [Paint::LineWidth], 10.).unwrap();
+        let mut scan = plan.scan(12.);
+        for zoom in [10., 11.] {
+            scan = scan.with_filter_zoom(zoom);
+            let mut expected = Vec::new();
+            for (i, f) in batch.iter().enumerate() {
+                scan.evaluate(&EvalCtx::at_zoom(12.).with_feature(f), |l, v| expected.push((i, l, v[0].as_f64())));
+            }
+            let mut actual = Vec::new();
+            scan.evaluate_many(&EvalCtx::at_zoom(12.), &batch, |i, l, v| actual.push((i, l, v[0].as_f64())));
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn single_filter_visits_hits_in_order_across_words_and_chunks() {
+    use ml_style_vm::{Feature, Value};
+    let style = json!({"layers":[{"id":"a","type":"line","filter":["==",["id"],1]}]});
+    let layers = StyleCompiler::new(&style).compile_filtered();
+    let plan = LayerPlan::new(&layers, [Paint::LineWidth], 0.).unwrap();
+    let mut scan = plan.scan(0.);
+    let mut features = vec![Feature::default(); 32779];
+    for hits in [vec![], vec![0, 1, 7, 8, 15, 16, 32767, 32768, 32778], (0..features.len()).collect()] {
+        for &i in &hits {
+            features[i].id = Some(Value::Number(1.));
+        }
+        let mut actual = Vec::new();
+        scan.evaluate_many(&EvalCtx::default(), &features, |i, _, _| actual.push(i));
+        assert_eq!(actual, hits);
+    }
+}

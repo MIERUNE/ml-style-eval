@@ -13,6 +13,8 @@ const MAX_ROWS: usize = 1024;
 const SAMPLE: usize = 32;
 const EARLY_SAMPLE: usize = 8;
 const MAX_DENSE_VALUES: usize = 8192;
+const SHORT_ROW: usize = 4;
+type Decisions = [bool; SHORT_ROW];
 
 #[derive(Debug)]
 pub(super) struct Inputs {
@@ -54,6 +56,10 @@ pub(super) struct Scratch<'a> {
     // Unseen, known miss, or a group borrowed from the immutable plan.
     groups: Vec<Option<Option<&'a super::Group>>>,
     dense: Vec<usize>,
+    // Short plans can visit passing features immediately. These rows hold
+    // filter decisions, independent of any caller-provided output matrix.
+    single: Vec<Option<Decisions>>,
+    pairs: Vec<(u32, Decisions)>,
     packed: HashMap<u64, usize>,
     wide: HashMap<WideKey, usize>,
 }
@@ -76,6 +82,17 @@ impl Scratch<'_> {
 
 fn stop_sampling(i: usize, unique: usize, width: usize) -> bool {
     (i == EARLY_SAMPLE && width <= 16 && unique == i) || (i == SAMPLE && unique > 3 * SAMPLE / 4)
+}
+
+// The last valid pair wins. Use the dictionary length for a missing value.
+fn value_index(tags: &[[u32; 2]], slots: &[Option<usize>], missing: usize) -> usize {
+    tags.iter()
+        .rev()
+        .find_map(|&[k, v]| {
+            let value = v as usize;
+            (slots.get(k as usize) == Some(&Some(0)) && value < missing).then_some(value)
+        })
+        .unwrap_or(missing)
 }
 
 // Keep the dictionary-indexed loop separate from the general hash lookup.
@@ -101,14 +118,7 @@ fn one_key<'a>(
         }
         let Properties::Tags(crate::TagRange { start, end, .. }) = feature.properties else { unreachable!() };
         let Some(tags) = table.pairs(start, end) else { break };
-        let index = tags
-            .iter()
-            .rev()
-            .find_map(|[key, value]| {
-                let value = *value as usize;
-                (slots.get(*key as usize) == Some(&Some(0)) && value < missing).then_some(value)
-            })
-            .unwrap_or(missing);
+        let index = value_index(tags, slots, missing);
         let previous = &mut seen[index];
         if *previous == usize::MAX {
             evaluate(feature, &mut rows[done..done + width]);
@@ -196,6 +206,85 @@ impl FilterPlan {
 }
 
 impl FilterScan<'_> {
+    // Stream hits from the first dictionary without writing a feature-by-filter
+    // matrix. The caller resumes ordinary evaluation at the returned index.
+    pub(crate) fn visit_matching_prefix(
+        &mut self,
+        ctx: &EvalCtx,
+        features: &[Feature],
+        visit: &mut impl FnMut(usize, &[bool]),
+    ) -> usize {
+        let plan = self.plan;
+        let width = plan.filter_count();
+        if features.len() < SAMPLE || width > SHORT_ROW {
+            return 0;
+        }
+        let Properties::Tags(first) = &features[0].properties else { return 0 };
+        let table = first.table();
+        let missing = table.values.len();
+        let Some(inputs) = plan.batch_inputs.get_or_init(|| Inputs::collect(plan)) else { return 0 };
+        if inputs.geometry
+            || !(1..=2).contains(&inputs.keys.len())
+            || table.keys.len() > 1024
+            || missing >= u16::MAX as usize
+        {
+            return 0;
+        }
+        let scratch = self.many.get_or_insert_with(Box::default);
+        scratch.bind(table, inputs, (usize::BITS - missing.leading_zeros()) as usize, 0);
+        let direct = missing < MAX_DENSE_VALUES
+            && missing <= features.len().saturating_mul(4)
+            && !scratch.slots.contains(&Some(1));
+        if direct {
+            scratch.single.clear();
+            scratch.single.resize(missing + 1, None);
+        } else {
+            // The two 16-bit indices include zero for absent tags. The size
+            // check above reserves u32::MAX as an impossible pair.
+            scratch.pairs.clear();
+            scratch.pairs.resize(MAX_ROWS, (u32::MAX, [false; SHORT_ROW]));
+        }
+        let mut current = EvalCtx { globals: ctx.globals.clone(), feature: None, ..*ctx };
+        for (i, feature) in features.iter().enumerate() {
+            let Properties::Tags(range) = &feature.properties else { return i };
+            if !Arc::ptr_eq(range.table(), table) {
+                return i;
+            }
+            let Some(tags) = table.pairs(range.start, range.end) else { return i };
+            let mut evaluate = || {
+                current.set_feature(feature);
+                let mut row = [false; SHORT_ROW];
+                plan.evaluate_local(&current, &mut row[..width], Some(&mut self.cache));
+                row
+            };
+            let row = if direct {
+                let index = value_index(tags, &scratch.slots, missing);
+                *scratch.single[index].get_or_insert_with(evaluate)
+            } else {
+                let mut ids = [0u16; 2];
+                for &[k, v] in tags {
+                    if let Some(&Some(slot)) = scratch.slots.get(k as usize)
+                        && (v as usize) < missing
+                    {
+                        ids[slot] = v as u16 + 1;
+                    }
+                }
+                let key = u32::from(ids[0]) | (u32::from(ids[1]) << 16);
+                // Direct-mapped cache. Collisions evict a row, never alias it.
+                let index = key.wrapping_mul(0x9e37_79b9) >> (32 - MAX_ROWS.ilog2());
+                let entry = &mut scratch.pairs[index as usize];
+                if entry.0 != key {
+                    *entry = (key, evaluate());
+                }
+                entry.1
+            };
+            if row != [false; SHORT_ROW] {
+                visit(i, &row[..width]);
+            }
+        }
+        features.len()
+    }
+
     /// Like [FilterPlan::evaluate_many], retaining worker-local dictionary bindings
     /// across chunks. Copied rows always come from the current call.
     ///
