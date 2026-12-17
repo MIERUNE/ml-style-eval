@@ -109,7 +109,7 @@ For literal arrays containing only strings or only numbers, `index-of` without a
 
 `cargo bench --bench global_state` or `node benches/wasm.ts --global_state` times layer scans whose expressions read global state. Each row compares equivalent literal values with two ways of reading global state during evaluation. One uses declared defaults and the other supplies matching overrides. Rows differ in what reads the state: the filter, a color that depends on state alone, a number that also reads the feature, all three or none. The row without state reads is a control in which all columns should agree. The 4,096 synthetic features share one dictionary and take 30 attribute combinations in three orders: contiguous runs, a fixed shuffle and a cycle in which every combination appears before any repeats. The benchmark reports distinct combinations in the first 32 features. For batches of at least 512 features the scan checks 64 features. If some combinations repeat but fewer than a quarter of the rows are cache hits, it checks again at 128 features before deciding whether to keep sharing rows. Further rows use four line layers and ten fill layers, which take other paths through a scan. Before timing, every path must match individual evaluation. A separate scan uses changed overrides, and the original scans must still return their original results. Times are medians of nine rounds in nanoseconds per feature. Under WebAssembly each row first runs untimed for 200 ms, because an engine can still be optimizing a path when it first becomes hot.
 
-`cargo bench --bench line_paint` or `node benches/wasm.ts --line_paint` evaluates six line paint properties for ten synthetic layers at zoom 14.5. It compares individual evaluation with property scans and with layer scans over individual features and whole batches. The first two rows start from the features each layer's filter accepted. Rows named `filters` also evaluate the filters, so the two groups are not comparable with each other. The width reads two attributes and the zoom. Preparation is timed separately in microseconds for all ten layers. The layer plan timing includes the first scan, which compiles the filters. Repeated builds can reuse programs cached on the expressions. A new scan is created once per layer and pass, or once per pass for a layer scan, and a reused scan is kept across passes. The cases use 16 and 4,096 features in a fixed shuffle and in a cycle over all attribute combinations. Before timing, every method and both kinds of scan must return the same bits for the five numbers and the same color as individual evaluation. Times are medians of nine rounds in nanoseconds per feature, after a 400 ms warm-up under WebAssembly.
+`cargo bench --bench line_paint` or `node benches/wasm.ts --line_paint` evaluates six line paint properties for ten synthetic layers at zoom 14.5. It compares individual evaluation with property scans and with layer scans over individual features and whole batches. The first two rows start from the features each layer's filter accepted. Rows named `filters` also evaluate the filters, so the two groups are not comparable with each other. The width reads two attributes and the zoom. Preparation is timed separately in microseconds for all ten layers. The layer plan timing includes the first scan, which compiles the filters. Repeated builds can reuse programs cached on the expressions. A new scan is created once per layer and pass, or once per pass for a layer scan, and a reused scan is kept across passes. The cases use 16 and 4,096 features. The shuffled and cycled inputs repeat attribute combinations. The unique case gives every feature a distinct ramp value to measure the cost of probing a cache with no row hits. Before timing, every method and both kinds of scan must return the same bits for the five numbers and the same color as individual evaluation. Times are medians of nine rounds in nanoseconds per feature, after a 400 ms warm-up under WebAssembly.
 
 `cargo bench --bench spatial` times `within` for a point and a line, and `distance` for a polygon. Each case uses a 256-edge polygon and reports the median of nine rounds of 10,000 evaluations after one warm-up. The expression and tile stay fixed. Each `within` expression caches one projected polygon set at the most recent canonical zoom. Bounds on groups of up to 16 consecutive edges let repeated point and line queries skip edges outside the test ray or segment.
 
@@ -183,3 +183,27 @@ The small timing differences do not establish a speedup. The renderer
 module grew from 3,274,692 to 3,379,030 bytes before compression and from
 1,191,518 to 1,226,692 bytes with gzip level 9. This comparison includes
 the full migration. Neither build used wasm-opt.
+
+### Property scan trade-offs
+
+On an Americana z14 tile with 7,063 features, the native six-property
+benchmark took 138.5 ns per row at 203d2a9 and 45.4 ns with row caching.
+The Tokyo rendering comparison over 235 views showed no clear change in
+total rendering time.
+
+The 16-feature case above distributes work across ten layers. To measure
+short scans that populate the cache, a separate native probe used one layer
+and distinct ramp values within each dictionary. Each pass evaluated 65,536
+features. The table shows medians in ns per feature over four alternating
+runs of nine rounds each.
+
+| Workload | 203d2a9 | Row cache |
+| --- | ---: | ---: |
+| Fresh scan per 8 features | 159.3 | 220.0 |
+| Fresh scan per 16 features | 136.3 | 197.8 |
+| Reused scan, new dictionary every 8 features | 109.7 | 135.6 |
+| Reused scan, new dictionary every 32 features | 98.5 | 116.2 |
+
+Short scans can pay for inserting rows without getting a hit. A single early
+hit also keeps lookups enabled for the rest of that dictionary, even if
+all subsequent keys are unique.

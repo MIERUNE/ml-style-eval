@@ -71,6 +71,7 @@ pub struct PropertyPlan {
     outputs: Vec<Output>,
     shared_count: usize,
     keys: HashMap<String, usize>,
+    reuse_rows: bool,
 }
 
 impl Layer {
@@ -119,6 +120,12 @@ impl PropertyPlan {
 
     /// Compile a selection from properties that will share one evaluation context.
     pub fn new<'a>(properties: impl IntoIterator<Item = &'a PropValue>) -> Self {
+        let mut plan = Self::build(properties);
+        plan.reuse_rows = plan.enable_row_reuse();
+        plan
+    }
+
+    fn build<'a>(properties: impl IntoIterator<Item = &'a PropValue>) -> Self {
         let mut shared = HashMap::default();
         let mut keys = HashMap::default();
         let mut direct = Vec::new();
@@ -161,7 +168,44 @@ impl PropertyPlan {
             outputs.push(Output::Expression(programs.len()));
             programs.push(Program { expr: expr.clone(), memo, shared: None });
         }
-        Self { direct, programs, outputs, keys, shared_count }
+        Self { direct, programs, outputs, keys, shared_count, reuse_rows: false }
+    }
+
+    // Only cache complete scalar rows with a small, statically known input set.
+    // Single-key expressions already have a per-expression dictionary cache.
+    fn enable_row_reuse(&mut self) -> bool {
+        if self.keys.len() > ROW_KEYS
+            || self.outputs.len() > 8
+            || self.programs.len() < 2
+            || !self.programs.iter().any(|p| matches!(p.memo, Memo::None))
+            || self.direct.iter().any(|p| p.as_literal().is_none())
+        {
+            return false;
+        }
+        let mut extra = Vec::new();
+        for p in &self.programs {
+            if !matches!(p.expr.expr.ty, Type::Number | Type::Boolean | Type::String | Type::Color)
+                || !(D::FEATURE_PROPERTIES | D::ZOOM | D::GLOBAL_STATE).contains(p.expr.dependencies())
+            {
+                return false;
+            }
+            if !matches!(p.memo, Memo::None) {
+                continue;
+            }
+            let PropertyKeys::Known(names) = p.expr.property_keys() else { return false };
+            for name in names {
+                if !self.keys.contains_key(&name) && !extra.contains(&name) {
+                    extra.push(name);
+                    if self.keys.len() + extra.len() > ROW_KEYS {
+                        return false;
+                    }
+                }
+            }
+        }
+        for name in extra {
+            self.keys.insert(name, self.keys.len());
+        }
+        !self.keys.is_empty()
     }
 
     /// Number of values returned per feature, including repeated selections.
@@ -173,6 +217,7 @@ impl PropertyPlan {
     pub fn scan<'a>(&'a self, env: &Environment<'a>) -> PropertyScan<'a> {
         PropertyScan {
             environment: env.clone(),
+            cache: RowCache::default(),
             rows: self.scan_with_width(env.globals.zoom, self.outputs.len()),
             tile: None,
             heatmap_density: None,
@@ -206,10 +251,51 @@ struct State {
     dictionary: HashMap<Option<u32>, Value>,
 }
 
+const ROW_KEYS: usize = 6;
+const MAX_ROWS: usize = 64;
+type RowKey = [u32; ROW_KEYS];
+
+// Offsets index complete rows in one flat buffer. Each scan binds its own
+// environment and may reuse a row only within the same tag dictionary.
+#[derive(Default)]
+struct RowCache {
+    offsets: HashMap<RowKey, usize>,
+    values: Vec<Value>,
+    seen: u8,
+    reused: bool,
+}
+
+impl RowCache {
+    fn key(&mut self, changed: bool, tags: &[Option<u32>]) -> Option<RowKey> {
+        if changed {
+            self.offsets.clear();
+            self.values.clear();
+            self.seen = 0;
+            self.reused = false;
+        }
+        // Avoid allocations for very short scans and stop probing if the
+        // first 16 cached rows had no repeats.
+        if self.seen < 2 {
+            self.seen += 1;
+            return None;
+        }
+        if !self.reused && self.offsets.len() >= 16 {
+            return None;
+        }
+        // bind checks the table size, leaving zero for a missing property.
+        let mut key = [0; ROW_KEYS];
+        for (slot, tag) in key.iter_mut().zip(tags) {
+            *slot = tag.map_or(0, |v| v + 1);
+        }
+        Some(key)
+    }
+}
+
 /// Reusable scratch space for a property selection.
 pub struct PropertyScan<'a> {
     environment: Environment<'a>,
     rows: PropertyRows<'a>,
+    cache: RowCache,
     tile: Option<CanonicalTileId>,
     /// Current heatmap sample.
     pub heatmap_density: Option<f64>,
@@ -238,15 +324,38 @@ impl PropertyScan<'_> {
         feature: impl Into<Option<&'f Feature>>,
         state: impl Into<Option<&'f crate::Object>>,
     ) -> &[Value] {
+        let feature = feature.into();
+        let rows = &mut self.rows;
+        let previous = rows.table.as_ptr();
+        let bound = rows.bind(feature);
+        let cache = &mut self.cache;
+        let mut insert = None;
+        if bound
+            && rows.plan.reuse_rows
+            && let Some(key) = cache.key(previous != rows.table.as_ptr(), &rows.tags)
+        {
+            if let Some(&start) = cache.offsets.get(&key) {
+                cache.reused = true;
+                return &cache.values[start..start + rows.plan.outputs.len()];
+            }
+            if cache.offsets.len() < MAX_ROWS {
+                insert = Some(key);
+            }
+        }
         let mut ctx = EvalContext::from(&self.environment);
-        ctx.set_feature(feature.into());
+        ctx.set_feature(feature);
         ctx.set_feature_state(state.into());
         ctx.canonical = self.tile;
         ctx.heatmap_density = self.heatmap_density;
         ctx.elevation = self.elevation;
         ctx.line_progress = self.line_progress;
         ctx.accumulated = self.accumulated.clone();
-        self.rows.evaluate(&ctx)
+        rows.row(&ctx, bound, 0..rows.plan.outputs.len());
+        if let Some(key) = insert {
+            cache.offsets.insert(key, cache.values.len());
+            cache.values.extend_from_slice(&rows.output);
+        }
+        &rows.output
     }
 }
 
@@ -264,19 +373,19 @@ struct PropertyRows<'a> {
 }
 
 impl PropertyRows<'_> {
-    fn bind(&mut self, ctx: &EvalContext) -> bool {
+    fn bind(&mut self, feature: Option<&Feature>) -> bool {
         for i in self.touched.drain(..) {
             self.shared[i] = None;
         }
         if self.tags.is_empty() {
             return false;
         }
-        let Some(Properties::Tags(crate::TagRange { table, start, end })) = ctx.feature.map(|f| &f.properties) else {
+        let Some(Properties::Tags(crate::TagRange { table, start, end })) = feature.map(|f| &f.properties) else {
             return false;
         };
         let Some(pairs) = table.pairs(*start, *end) else { return false };
         if self.table.as_ptr() != Arc::as_ptr(table) {
-            if table.keys.len() > 1024 {
+            if table.keys.len() > 1024 || table.values.len() > u32::MAX as usize {
                 return false;
             }
             self.table = Arc::downgrade(table);
@@ -338,13 +447,6 @@ impl PropertyRows<'_> {
             }
             self.output.push(value);
         }
-    }
-
-    /// Return the values in request order, valid until the next call.
-    pub fn evaluate(&mut self, ctx: &EvalContext) -> &[Value] {
-        let bound = self.bind(ctx);
-        self.row(ctx, bound, 0..self.plan.outputs.len());
-        &self.output
     }
 }
 
@@ -554,7 +656,7 @@ impl LayerPlan {
                 properties.push(original);
             }
         }
-        let properties = PropertyPlan::new(properties);
+        let properties = PropertyPlan::build(properties);
         Ok(Self {
             inputs,
             group_keys: grouped::GroupKeys::collect(slots.len(), &keys, &filters, &properties),
@@ -796,7 +898,7 @@ impl LayerPlan {
         let mut bound = None;
         self.selection.visit(matches, accepted, |row| {
             if filter_zoom.is_finite() && ctx.environment.globals.zoom.is_finite() {
-                let ready = *bound.get_or_insert_with(|| properties.bind(ctx));
+                let ready = *bound.get_or_insert_with(|| properties.bind(ctx.feature));
                 properties.row(ctx, ready, row * width..(row + 1) * width);
             } else {
                 properties.output.clear();
@@ -902,4 +1004,49 @@ fn exact_zooms_are_bounded_and_eviction_preserves_live_scans() {
     let mut hits = Vec::new();
     first.evaluate(&Feature::default(), |layer, _| hits.push(layer)).unwrap();
     assert_eq!(hits, [0]);
+}
+
+#[test]
+fn property_rows_follow_dictionary_changes_and_skip_feature_state() {
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
+        {"id":"a","type":"line","paint":{
+            "line-width":["+",["number",["get","w"],0],["number",["get","d"],0]],
+            "line-offset":["number",["get","d"],0],
+            "line-blur":["number",["feature-state","blur"],0]}}
+    ]}));
+    let layer = &doc.layers()[0];
+    let plan = layer.prepare_properties([Paint::LineWidth, Paint::LineOffset]).unwrap();
+    let mut scan = plan.scan(&Environment::at_zoom(3.));
+    let table = |w| {
+        Arc::new(TagTable::new(
+            vec!["w".into(), "d".into()],
+            vec![Value::Number(w), Value::Number(2.)],
+            vec![0, 0, 1, 1, 0, 1],
+        ))
+    };
+    let first = table(5.);
+    for (dict, width) in [(first.clone(), 7.), (table(10.), 12.), (first, 7.)] {
+        let f = Feature::new(Properties::tags(dict.clone(), 0..4));
+        for _ in 0..4 {
+            assert_eq!(scan.evaluate(&f)[0].as_f64(), Some(width));
+        }
+        assert!(scan.cache.reused);
+        assert_eq!(scan.cache.offsets.len(), 1);
+        let missing = Feature::new(Properties::tags(dict.clone(), 0..2));
+        let duplicate = Feature::new(Properties::tags(dict, 0..6));
+        for _ in 0..2 {
+            assert_eq!(scan.evaluate(&missing)[0].as_f64(), Some(width - 2.));
+            assert_eq!(scan.evaluate(&duplicate)[0].as_f64(), Some(4.));
+            assert_eq!(scan.evaluate(None)[0].as_f64(), Some(0.));
+            assert_eq!(scan.evaluate(&f)[0].as_f64(), Some(width));
+        }
+    }
+    let plan = layer.prepare_properties([Paint::LineWidth, Paint::LineBlur]).unwrap();
+    let mut scan = plan.scan(&Environment::at_zoom(3.));
+    let f = Feature::new(Properties::tags(table(5.), 0..4));
+    for blur in [1., 2., 1., 3., 2.] {
+        let state = crate::Object::from_iter([("blur".into(), Value::Number(blur))]);
+        assert_eq!(scan.evaluate_with_state(&f, &state)[1].as_f64(), Some(blur));
+    }
+    assert!(scan.cache.values.is_empty());
 }

@@ -290,8 +290,11 @@ assert_eq!(row[1].as_f64(), Some(0.8));
 Output order follows the request, including duplicate keys. Consume the returned
 slice before the next call. Keep one scan per worker. It shares identical scalar
 program results within a row and caches zoom-only results at the prepared zoom.
-For MVT features it can also reuse a result for the same dictionary value of a
-single attribute. A table change resets those entries. Create a new scan for a different
+For MVT features it can reuse single-attribute results and entire rows when
+the same combination of attributes recurs. Each scan keeps a bounded cache
+and clears it when the tag dictionary changes. Expressions that read
+feature state, geometry or image availability prevent whole-row reuse.
+Create a new scan for a different
 zoom, global state or image lookup. Use `scan.evaluate_with_state(&feature, &state)`
 for per-feature state and `scan.set_tile(tile)` for unbound geometry. Set sample
 inputs such as `scan.line_progress` before evaluating a gradient.

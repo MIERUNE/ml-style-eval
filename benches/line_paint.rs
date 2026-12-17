@@ -50,9 +50,21 @@ fn features(count: u32, order: &str) -> (Vec<Feature>, Vec<u32>) {
         .map(|i| Value::from(format!("c{i}").as_str()))
         .chain(["bridge", "tunnel", "road"].map(Value::from))
         .chain([0., 1.].map(Value::Number))
+        .chain((0..if order == "unique" { count } else { 0 }).map(|i| Value::Number((i + 2) as f64)))
         .collect();
-    let tags =
-        ids.iter().flat_map(|i| [0, i % LAYERS, 1, LAYERS + i / LAYERS % 3, 2, LAYERS + 3 + i / 30 % 2]).collect();
+    let tags = ids
+        .iter()
+        .flat_map(|i| {
+            [
+                0,
+                i % LAYERS,
+                1,
+                LAYERS + i / LAYERS % 3,
+                2,
+                if order == "unique" { LAYERS + 5 + i } else { LAYERS + 3 + i / 30 % 2 },
+            ]
+        })
+        .collect();
     let table = Arc::new(TagTable::new(vec!["class".into(), "brunnel".into(), "ramp".into()], values, tags));
     let features = (0..count).map(|i| Feature::new(Properties::tags(table.clone(), i * 6..i * 6 + 6))).collect();
     (features, ids.iter().map(|i| i % LAYERS).collect())
@@ -267,7 +279,7 @@ fn section(count: u32, order: &str) {
 pub extern "C" fn run_benchmarks() {
     report("ns per feature for six line paint properties. Rows named `filters` also select the layer");
     for count in [16, 4096] {
-        for order in ["shuffled", "cycled"] {
+        for order in ["shuffled", "cycled", "unique"] {
             section(count, order);
         }
     }
