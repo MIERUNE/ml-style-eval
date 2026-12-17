@@ -21,7 +21,7 @@ fn zoom_math_matches_libm() {
     for (op, reference) in [("sin", libm::sin as fn(f64) -> f64), ("cos", libm::cos), ("ln", libm::log)] {
         let expr = ex::compile_expression(&json!([op, ["zoom"]]), &json!({"type":"number"}), None).unwrap();
         for zoom in [0.125, 0.247, 1.0, 3.25, 7.75, 12.5, 16.3, 22.0] {
-            let actual = expr.try_evaluate(&ex::EvalCtx::at_zoom(zoom)).unwrap().as_f64().unwrap();
+            let actual = expr.try_evaluate(&ex::EvalContext::at_zoom(zoom)).unwrap().as_f64().unwrap();
             assert_eq!(actual.to_bits(), reference(zoom).to_bits(), "{op}({zoom})");
         }
     }
@@ -130,7 +130,7 @@ fn evaluate_input(expr: &ex::Expression, input: &Value, root_key: &str, is_color
     })
 }
 
-fn with_input<T>(input: &Value, evaluate: impl FnOnce(ex::EvalCtx) -> T) -> T {
+fn with_input<T>(input: &Value, evaluate: impl FnOnce(ex::EvalContext) -> T) -> T {
     let (globals, data) = (&input[0], &input[1]);
     let canonical = globals["canonicalID"].as_object().map(|tile| ex::CanonicalTileId {
         z: tile["z"].as_u64().unwrap_or_default() as u8,
@@ -143,54 +143,50 @@ fn with_input<T>(input: &Value, evaluate: impl FnOnce(ex::EvalCtx) -> T) -> T {
         .as_array()
         .map(|names| names.iter().filter_map(Value::as_str).map(String::from).collect());
 
-    let mut ctx = ex::EvalCtx::default().with_feature(&feature);
-    ctx.globals.zoom = globals["zoom"].as_f64().unwrap_or(f64::NAN);
-    ctx.globals.pitch = globals["pitch"].as_f64().unwrap_or_default();
-    ctx.globals.bearing = globals["bearing"].as_f64().unwrap_or_default();
-    ctx.globals.heatmap_density = globals["heatmapDensity"].as_f64();
-    ctx.globals.elevation = globals["elevation"].as_f64();
-    ctx.globals.line_progress = globals["lineProgress"].as_f64();
+    let mut ctx = ex::EvalContext::default().with_feature(&feature);
+    ctx.set_zoom(globals["zoom"].as_f64().unwrap_or(f64::NAN));
+    ctx.set_globals(ctx.globals().clone().with_pitch(globals["pitch"].as_f64().unwrap_or_default()));
+    ctx.set_globals(ctx.globals().clone().with_bearing(globals["bearing"].as_f64().unwrap_or_default()));
+    ctx.heatmap_density = globals["heatmapDensity"].as_f64();
+    ctx.elevation = globals["elevation"].as_f64();
+    ctx.line_progress = globals["lineProgress"].as_f64();
 
     ctx.set_feature_state(feature_state.as_deref());
     ctx.canonical = canonical;
-    ctx.available_images = images.as_deref();
-    ctx.image_lookup = None;
+    if let Some(images) = images.as_deref() {
+        ctx = ctx.with_available_images(images);
+    }
 
     evaluate(ctx)
 }
 
 #[test]
 fn fixture_programs_agree_when_inputs_change() {
-    use ex::{plan::PropertyPlan, style::PreparedProperty};
+    use ex::plan::PropertyPlan;
     let fixtures: Value = serde_json::from_str(include_str!("expressions.json")).unwrap();
     let changed = fixture_object(&json!({"active":true,"offset":7})).unwrap();
     let images = ["default".to_owned()];
     let table = ex::TagTable::new(vec!["x".into()], vec![ex::Value::Number(3.)], vec![0, 0]);
     let tagged = ex::Feature::new(ex::Properties::tags(table.into(), 0..2)).with_geometry_type(GeometryType::Point);
-    let plain = ex::EvalCtx::at_zoom(8.).with_feature(&tagged);
+    let plain = ex::EvalContext::at_zoom(8.).with_feature(&tagged);
     for (id, fixture) in fixtures.as_object().unwrap() {
         let (Ok(expr), _) = compile_fixture(fixture) else { continue };
         let property = ex::PropValue::from(expr);
         let expr = property.as_expression().unwrap();
         let mut scan = expr.scan();
-        let prepared = expr.prepare_zoom(8.);
-        let mut prepared_scan = prepared.scan();
-        let fixed = PreparedProperty::from(expr.prepare_zoom(8.));
-        let mut fixed_scan = fixed.scan();
+        let mut fixed_scan = property.scan();
         let plan = PropertyPlan::new([&property]);
-        let mut batch = plan.scan(8.);
-        let mut numbers = property.number_evaluator_at_zoom(8.);
         for input in items(&fixture["inputs"]) {
             with_input(input, |original| {
-                let mut altered = ex::EvalCtx::at_zoom(8.);
+                let mut altered = ex::EvalContext::at_zoom(8.);
                 altered.set_feature(original.feature());
                 altered.set_feature_state(changed.as_ref());
-                altered.available_images = Some(&images);
+                altered = altered.with_available_images(&images);
                 altered.canonical = original.canonical;
-                altered.globals.line_progress = Some(0.75);
+                altered.line_progress = Some(0.75);
                 // Revisit identical tags at the prepared zoom after changing only
                 // context inputs. A cache keyed solely by the tags would miss this.
-                let other = ex::EvalCtx::at_zoom(8.)
+                let other = ex::EvalContext::at_zoom(8.)
                     .with_feature(&tagged)
                     .with_feature_state(&changed)
                     .with_image_lookup(&|_| true);
@@ -198,15 +194,22 @@ fn fixture_programs_agree_when_inputs_change() {
                     let raw = expr.try_evaluate(ctx).map(|v| v.to_json());
                     #[cfg(feature = "internal-testing")]
                     assert_eq!(expr.evaluate_tree(ctx).map(|v| v.to_json()), raw, "{id}");
-                    for result in [scan.try_evaluate(ctx), prepared.try_evaluate(ctx), prepared_scan.try_evaluate(ctx)]
-                    {
+                    for result in [scan.try_evaluate(ctx), fixed_scan.try_evaluate(ctx)] {
                         assert_eq!(result.map(|v| v.to_json()), raw, "{id}");
                     }
                     let expected = property.evaluate(ctx);
-                    for value in [fixed.evaluate(ctx), fixed_scan.evaluate(ctx), batch.evaluate(ctx)[0].clone()] {
+                    let mut batch = plan.scan(ctx.environment());
+                    batch.set_tile(ctx.canonical);
+                    batch.heatmap_density = ctx.heatmap_density;
+                    batch.line_progress = ctx.line_progress;
+                    batch.elevation = ctx.elevation;
+                    batch.accumulated = ctx.accumulated.clone();
+                    for value in [
+                        fixed_scan.evaluate(ctx),
+                        batch.evaluate_with_state(ctx.feature(), ctx.feature_state())[0].clone(),
+                    ] {
                         assert_eq!(value.to_json(), expected.to_json(), "{id}");
                     }
-                    assert_eq!(numbers.evaluate(ctx).map(f64::to_bits), expected.as_f64().map(f64::to_bits), "{id}");
                 }
             });
         }
@@ -337,7 +340,7 @@ mod tests {
         {
             let ex::Value::Object(props) = ex::Value::from_json(&json!({"a":a,"b":b})) else { unreachable!() };
             let feature = ex::Feature::new(ex::Properties::Object(props));
-            let ctx = ex::EvalCtx::default().with_feature(&feature);
+            let ctx = ex::EvalContext::default().with_feature(&feature);
             assert!(matches!(expression.try_evaluate(&ctx), Ok(ex::Value::Bool(result)) if result == expected));
         }
     }

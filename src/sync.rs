@@ -1,4 +1,4 @@
-//! Short-lived caches never wait for a contended mutex.
+//! Synchronization primitives and nonblocking cache access.
 #[cfg(not(feature = "std"))]
 pub(crate) use spin::{Lazy as LazyLock, Mutex};
 #[cfg(feature = "std")]

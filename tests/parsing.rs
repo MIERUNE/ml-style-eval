@@ -1,4 +1,4 @@
-use ml_style_vm::{EvalCtx, compile_expression};
+use ml_style_vm::{EvalContext, compile_expression};
 use serde_json::json;
 
 #[test]
@@ -14,7 +14,7 @@ fn scalar_shorthand_preserves_literal_coercions_and_errors() {
         let spec = json!({"type":ty});
         let parse = |input| {
             compile_expression(input, &spec, None).map(|expr| {
-                let result = expr.try_evaluate(&EvalCtx::default()).unwrap();
+                let result = expr.try_evaluate(&EvalContext::default()).unwrap();
                 (expr.type_name(), result.to_json().to_string())
             })
         };
@@ -65,7 +65,7 @@ fn curve_diagnostics_keep_source_indices_and_validate_the_method_first() {
 fn formatted_sections_consume_only_their_own_options() {
     let input = json!(["format", "A", {"font-scale":2}, "B", "C", {"vertical-align":"top"}]);
     let expr = compile_expression(&input, &json!({"type":"formatted"}), None).unwrap();
-    let result = expr.try_evaluate(&EvalCtx::default()).unwrap().to_json();
+    let result = expr.try_evaluate(&EvalContext::default()).unwrap().to_json();
     let sections = result["sections"].as_array().unwrap();
     assert_eq!(sections.len(), 3);
     assert_eq!(sections[0]["scale"], 2.0);
@@ -191,12 +191,12 @@ fn assertion_diagnostics_preserve_operand_indices_and_last_candidate_type() {
         assert_eq!(errors[0].message, message);
     }
     let expr = compile_expression(&json!(["+", 1, ["number", ["get", "x"], false]]), &spec, None).unwrap();
-    let error = expr.try_evaluate(&EvalCtx::default()).unwrap_err();
+    let error = expr.try_evaluate(&EvalContext::default()).unwrap_err();
     assert_eq!(error.path, "[2]");
     assert_eq!(error.message, "Expected value to be of type number, but found boolean instead.");
     let input = json!(["array", "number", null, ["get", "x"], ["literal", [1, 2]]]);
     let expr = compile_expression(&input, &spec, None).unwrap();
-    assert_eq!(expr.try_evaluate(&EvalCtx::default()).unwrap().to_js_string(), "[1,2]");
+    assert_eq!(expr.try_evaluate(&EvalContext::default()).unwrap().to_js_string(), "[1,2]");
 }
 
 #[test]
@@ -204,13 +204,13 @@ fn scans_preserve_raw_errors_and_property_defaults() {
     let expr =
         compile_expression(&json!(["number", ["get", "width"]]), &json!({"type":"number", "default":7}), None).unwrap();
     let feature = ml_style_vm::Feature::default();
-    let ctx = EvalCtx::at_zoom(12.).with_feature(&feature);
+    let ctx = EvalContext::at_zoom(12.).with_feature(&feature);
     let mut scan = expr.scan();
-    let prepared = expr.prepare_zoom(12.);
-    let mut fixed = prepared.scan();
+    let property = ml_style_vm::PropValue::from(expr.clone());
+    let mut fixed = property.scan();
     let error = expr.try_evaluate(&ctx).unwrap_err();
     assert_eq!(scan.try_evaluate(&ctx).unwrap_err(), error);
-    assert_eq!(prepared.try_evaluate(&ctx).unwrap_err(), error);
+    assert_eq!(property.try_evaluate(&ctx).unwrap_err(), error);
     assert_eq!(fixed.try_evaluate(&ctx).unwrap_err(), error);
     assert_eq!(scan.evaluate(&ctx).as_f64(), Some(7.));
     assert_eq!(fixed.evaluate(&ctx).as_f64(), Some(7.));

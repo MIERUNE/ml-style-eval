@@ -1,4 +1,4 @@
-use super::Document;
+use super::Style;
 use crate::{
     FilterConstraints, PropertyKeys,
     source::{PromoteId, Source},
@@ -47,7 +47,7 @@ impl PropertyKeys {
     }
 }
 
-impl Document {
+impl Style {
     /// Group potential layer reads by source. The same half-open range is used
     /// for display and filter zoom. Includes `promoteId` so that
     /// trimming attributes preserves feature IDs. Retain inputs to GeoJSON
@@ -71,9 +71,9 @@ impl Document {
             return groups;
         }
         for layer in &self.layers {
-            let Some(source) = &layer.source else { continue };
+            let Some(source) = &layer.data.source else { continue };
             let constraints = if let Some(domain) = &filters {
-                if layer.min_zoom.max(zooms.start) >= layer.max_zoom.min(zooms.end) {
+                if layer.data.min_zoom.max(zooms.start) >= layer.data.max_zoom.min(zooms.end) {
                     continue;
                 }
                 layer.constraints_at_filter_zooms(domain.clone())
@@ -83,19 +83,19 @@ impl Document {
             if constraints.is_impossible() {
                 continue;
             }
-            let needs_geometry = layer.needs_geometry || layer.has_uncompiled_inputs;
-            match groups.entry((source.clone(), layer.source_layer.clone())) {
+            let needs_geometry = layer.data.needs_geometry || layer.data.has_uncompiled_inputs;
+            match groups.entry((source.clone(), layer.data.source_layer.clone())) {
                 Entry::Vacant(slot) => {
                     slot.insert(SourceRequirements {
                         properties: layer.property_keys(),
                         constraints,
-                        layers: vec![layer.id.clone()],
+                        layers: vec![layer.data.id.clone()],
                         needs_geometry,
                     });
                 }
                 Entry::Occupied(mut slot) => {
                     let group = slot.get_mut();
-                    group.layers.push(layer.id.clone());
+                    group.layers.push(layer.data.id.clone());
                     group.needs_geometry |= needs_geometry;
                     if let PropertyKeys::Known(keys) = &mut group.properties {
                         match layer.property_keys() {

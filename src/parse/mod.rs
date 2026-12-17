@@ -233,9 +233,10 @@ impl ParseCtx<'_> {
             && parsed.ty != Type::ResolvedImage
             && can_fold_at_parse_time(&parsed)
         {
-            match parsed
-                .evaluate(&EvalCtx { globals: Globals { zoom: f64::NAN, ..Default::default() }, ..Default::default() })
-            {
+            match parsed.evaluate(&EvalContext {
+                environment: crate::Environment::new(Globals { zoom: f64::NAN, ..Default::default() }),
+                ..Default::default()
+            }) {
                 Ok(v) => parsed = Expr::literal(parsed.ty, v),
                 Err(e) => return self.fail(e.message, &[]),
             }

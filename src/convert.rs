@@ -239,7 +239,7 @@ impl<'a> StopGroup<'a> {
             {
                 return Err(invalid(
                     path(),
-                    "Duplicate stop has a different output. Use distinct labels or evaluate the original function with Document::parse.",
+                    "Duplicate stop has a different output. Use distinct labels or evaluate the original function with Style::parse.",
                 ));
             }
         } else {

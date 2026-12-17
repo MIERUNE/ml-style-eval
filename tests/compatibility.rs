@@ -1,4 +1,4 @@
-use ml_style_vm::style::{StyleCompiler, optimize};
+use ml_style_vm::style::{CompiledLayers, optimize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -17,8 +17,8 @@ fn optimizer_compatibility_cases() {
         assert_eq!(optimize(&mut optimized), 0, "{name} is not idempotent");
 
         let compile = |def: &Value| {
-            StyleCompiler::new(def)
-                .compile()
+            CompiledLayers::compile(def)
+                .0
                 .into_iter()
                 .map(|layer| (layer.id().to_owned(), layer.layout_group_index(), layer.layout_zoom_group_index()))
                 .collect::<Vec<_>>()
@@ -45,7 +45,7 @@ fn outline_follows_fill_only_when_absent() {
         {"id":"c","type":"fill","paint":{"fill-outline-color":"red"}},
         {"id":"d","type":"line"}
     ]});
-    let layers = StyleCompiler::new(&style).compile();
+    let layers = CompiledLayers::compile(&style).0;
     let outline = Paint::FillOutlineColor;
     assert_eq!(layers[0].paint_properties().fallback_key(outline), Some(Paint::FillColor));
     assert_eq!(layers[0].paint_properties().fallback_key(Paint::FillColor), None);
@@ -56,7 +56,7 @@ fn outline_follows_fill_only_when_absent() {
 
 #[test]
 fn explicit_overlap_takes_precedence_over_legacy_flags() {
-    use ml_style_vm::{EvalCtx, style::Layout};
+    use ml_style_vm::{EvalContext, style::Layout};
     let style = json!({"layers":[
         {"id":"a","type":"symbol","layout":{"icon-allow-overlap":true}},
         {"id":"b","type":"symbol","layout":{"icon-allow-overlap":true,"icon-overlap":"never",
@@ -64,14 +64,14 @@ fn explicit_overlap_takes_precedence_over_legacy_flags() {
         {"id":"c","type":"symbol","layout":{"icon-overlap":null,"text-overlap":null,"text-allow-overlap":true}},
         {"id":"d","type":"line"}
     ]});
-    let layers = StyleCompiler::new(&style).compile();
+    let layers = CompiledLayers::compile(&style).0;
     let modes = |i: usize| {
         [Layout::IconOverlap, Layout::TextOverlap]
-            .map(|key| layers[i].layout_properties().overlap_mode(key, &EvalCtx::default()))
+            .map(|key| layers[i].layout_properties().overlap_mode(key, &EvalContext::default()))
     };
     assert_eq!(modes(0), [Some("always"), Some("never")]);
     assert_eq!(modes(1), [Some("never"), Some("cooperative")]);
     assert_eq!(modes(2), [Some("never"), Some("always")]);
     assert_eq!(modes(3), [None, None]);
-    assert_eq!(layers[0].layout_properties().overlap_mode(Layout::IconImage, &EvalCtx::default()), None);
+    assert_eq!(layers[0].layout_properties().overlap_mode(Layout::IconImage, &EvalContext::default()), None);
 }

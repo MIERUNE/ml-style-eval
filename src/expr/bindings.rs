@@ -1,7 +1,7 @@
 //! Lazy values for active `let` scopes. Keep the cache off the compiled
 //! expression and the caller's context so neither retains feature data.
 
-use super::{Binding, EvalCtx, EvalResult, Expr, MAX_BOUND_BYTES, Value, bound_too_large};
+use super::{Binding, EvalContext, EvalResult, Expr, MAX_BOUND_BYTES, Value, bound_too_large};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -23,18 +23,18 @@ struct Bindings {
 /// One tree evaluation, including the lazy bindings of its active let scopes.
 /// Callback re-entry gets a fresh stack, even on the same thread.
 pub(crate) struct TreeContext<'a> {
-    input: &'a EvalCtx<'a>,
+    input: &'a EvalContext<'a>,
     active: RefCell<Bindings>,
 }
 
 impl<'a> TreeContext<'a> {
-    pub(super) fn new(input: &'a EvalCtx<'a>) -> Self {
+    pub(super) fn new(input: &'a EvalContext<'a>) -> Self {
         Self { input, active: RefCell::default() }
     }
 }
 
 impl<'a> core::ops::Deref for TreeContext<'a> {
-    type Target = EvalCtx<'a>;
+    type Target = EvalContext<'a>;
 
     fn deref(&self) -> &Self::Target {
         self.input

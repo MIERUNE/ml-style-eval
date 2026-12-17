@@ -1,7 +1,7 @@
 use ml_style_vm::{
-    EvalCtx, Feature, GeometryType, GlobalState, Value, compile_expression, compile_filter,
-    plan::FilterBatch,
-    style::{DiagnosticCode, Document, Severity, validate},
+    EvalContext, Feature, GeometryType, GlobalState, Value, compile_expression, compile_filter,
+    plan::FilterPlan,
+    style::{DiagnosticCode, Style, Severity, validate},
 };
 use serde_json::{Value as Json, json};
 
@@ -33,11 +33,10 @@ fn prepared_scan_uses_the_callers_zoom_and_preserves_errors() {
     .unwrap();
     let info: ExpressionInfo = expr.explain();
     assert_eq!(info.result_type, "number");
-    let prepared = expr.prepare_zoom(12.);
-    let mut scan = prepared.scan();
+    let mut scan = expr.scan();
     let missing = Feature::default();
     for zoom in [12., 9., 12.] {
-        let ctx = EvalCtx::at_zoom(zoom).with_feature(&missing);
+        let ctx = EvalContext::at_zoom(zoom).with_feature(&missing);
         let result = expr.try_evaluate(&ctx).map(|v| v.as_f64());
         assert_eq!(result.is_err(), zoom >= 10.);
         assert_eq!(scan.try_evaluate(&ctx).map(|v| v.as_f64()), result);
@@ -61,15 +60,15 @@ fn legacy_conversion_checks_numeric_labels_before_building_the_expression() {
 
 #[test]
 fn document_state_can_be_bound_or_supplied_at_evaluation_time() {
-    let doc = Document::parse(json!({
+    let doc = Style::parse(json!({
         "version":8, "sources":{}, "layers":[], "state":{"visible":{"default":true}}
     }))
     .unwrap();
     let input = json!(["==", ["global-state", "visible"], true]);
     let bound = compile_filter(&input, Some(doc.global_state())).unwrap();
     let dynamic = compile_filter(&input, None).unwrap();
-    let defaults = EvalCtx::default().with_global_state(doc.global_state().clone());
-    let hidden = EvalCtx::default().with_global_state(GlobalState::from_values(&json!({"visible":false})).unwrap());
+    let defaults = EvalContext::default().with_global_state(doc.global_state().clone());
+    let hidden = EvalContext::default().with_global_state(GlobalState::from_values(&json!({"visible":false})).unwrap());
     assert!(dynamic.try_evaluate(&defaults).unwrap().is_truthy());
     assert!(!dynamic.try_evaluate(&hidden).unwrap().is_truthy());
     assert!(bound.try_evaluate(&hidden).unwrap().is_truthy());
@@ -79,21 +78,19 @@ fn document_state_can_be_bound_or_supplied_at_evaluation_time() {
 fn typed_geometry_filters_agree_across_individual_and_batch_evaluation() {
     let unknown = compile_filter(&json!(["==", ["geometry-type"], "Unknown"]), None).unwrap();
     let line = compile_filter(&json!(["==", "$type", "LineString"]), None).unwrap();
-    let filters = [&unknown, &line];
-    let batches = FilterBatch::compile(&filters);
-    assert_eq!(batches.len(), 1);
-    let (range, batch) = &batches[0];
-    assert_eq!(range, &(0..2));
-    assert_eq!(batch.slots().count(), filters.len());
+    let filters = [std::sync::Arc::new(unknown),std::sync::Arc::new(line)];
+    let plan = FilterPlan::new(&filters);
+    let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(0.));
+    let mut matches = [false; 2];
     let missing = Feature::default();
-    assert!(!unknown.try_evaluate(&EvalCtx::new(&missing)).unwrap().is_truthy());
+    assert!(!filters[0].try_evaluate(&EvalContext::new(&missing)).unwrap().is_truthy());
     for code in 0..=3 {
         let ty = GeometryType::from_mvt(code).unwrap();
         let feature = Feature::default().with_geometry_type(ty);
-        let result = batch.evaluate(0., ty, &feature.properties);
-        for ((slot, filter), expected) in batch.slots().zip(filters).zip([code == 0, code == 2]) {
-            assert_eq!(filter.try_evaluate(&EvalCtx::new(&feature)).unwrap().is_truthy(), expected);
-            assert_eq!(result.get(slot), Some(expected));
+        scan.evaluate(&feature,&mut matches);
+        for ((hit, filter), expected) in matches.into_iter().zip(&filters).zip([code == 0, code == 2]) {
+            assert_eq!(filter.try_evaluate(&EvalContext::new(&feature)).unwrap().is_truthy(), expected);
+            assert_eq!(hit, expected);
         }
     }
 }
@@ -111,7 +108,7 @@ fn out_of_range_document_numbers_have_paths() {
             "{diagnostics:?}"
         );
     }
-    assert!(Document::parse(style).is_err());
+    assert!(Style::parse(style).is_err());
 }
 
 #[test]
@@ -127,10 +124,10 @@ fn out_of_range_match_labels_keep_the_safe_integer_diagnostic() {
 #[test]
 fn packaged_crate_evaluates_valid_numbers() {
     let style = json!({"version":8,"sources":{},"layers":[],"zoom":0.25,"center":[0,0]});
-    Document::parse(style).unwrap();
+    Style::parse(style).unwrap();
     let input = json!(["match", ["zoom"], 2, 1, 0]);
     let expr = compile_expression(&input, &json!({"type":"number"}), None).unwrap();
-    assert!(matches!(expr.evaluate(&EvalCtx::at_zoom(2.)), Value::Number(1.)));
+    assert!(matches!(expr.evaluate(&EvalContext::at_zoom(2.)), Value::Number(1.)));
 }
 
 #[test]
@@ -157,14 +154,14 @@ fn invalid_opacity_uses_the_default_only_in_lenient_documents() {
         let mut style = json!({"version":8,"sources":{},"layers":[{"id":"bg","type":"background","paint":{}}]});
         style["layers"][0]["paint"]["background-opacity"] = serde_json::from_str(raw).unwrap();
         let path = format!(r#"layers[0].paint["background-opacity"]{suffix}"#);
-        let (doc, diagnostics) = Document::parse_with_diagnostics(style.clone());
-        let opacity = doc.layers()[0].paint(Paint::BackgroundOpacity).evaluate(&EvalCtx::default());
+        let (doc, diagnostics) = ml_style_vm::style::StyleCompiler::new().compile(&style).into_parts();
+        let opacity = doc.layers()[0].paint(Paint::BackgroundOpacity).evaluate(&EvalContext::default());
         assert!(
             diagnostics.iter().any(|d| d.path == path && d.severity == Severity::Error && d.message.contains("finite")),
             "{raw}: {opacity:?}, {diagnostics:?}"
         );
         assert_eq!(opacity.as_f64(), Some(1.0));
-        assert!(Document::parse(style).is_err());
+        assert!(Style::parse(style).is_err());
     }
 }
 
@@ -181,8 +178,8 @@ fn invalid_root_and_state_numbers_fall_back_without_affecting_valid_siblings() {
     .unwrap();
     assert!(GlobalState::from_declarations(&style["state"]).is_err());
     assert!(GlobalState::from_values(&style["state"]["bad"]).is_err());
-    assert!(Document::parse(style.clone()).is_err());
-    let (doc, diagnostics) = Document::parse_with_diagnostics(style);
+    assert!(Style::parse(style.clone()).is_err());
+    let (doc, diagnostics) = ml_style_vm::style::StyleCompiler::new().compile(&style).into_parts();
     for path in ["light.intensity", r#"state["bad"].default"#] {
         assert!(diagnostics.iter().any(|d| d.path == path && d.severity == Severity::Error), "{diagnostics:?}");
     }
@@ -203,7 +200,7 @@ fn source_zooms_and_coordinates_require_finite_numbers() {
     ] {
         source["type"] = json!(kind);
         let mut style = json!({"version":8,"layers":[],"sources":{"s":source}});
-        Document::parse(style.clone()).unwrap();
+        Style::parse(style.clone()).unwrap();
         let src = &mut style["sources"]["s"];
         let paths = if matches!(kind, "image" | "video") {
             src["coordinates"][0][1] = serde_json::from_str("1e400").unwrap();
@@ -224,8 +221,8 @@ fn source_zooms_and_coordinates_require_finite_numbers() {
                 "{kind}: {diagnostics:?}"
             );
         }
-        assert!(Document::parse(style.clone()).is_err());
-        let (doc, issues) = Document::parse_with_diagnostics(style);
+        assert!(Style::parse(style.clone()).is_err());
+        let (doc, issues) = ml_style_vm::style::StyleCompiler::new().compile(&style).into_parts();
         assert_eq!(issues, diagnostics);
         assert_eq!(doc.sources().len(), 1);
     }
@@ -248,7 +245,7 @@ fn mixed_dependencies_keep_libm_for_folded_and_dynamic_math() {
     let x = 0.247_f64;
     for input in [json!(x), json!(["zoom"])] {
         let expr = compile_expression(&json!(["sin", input]), &json!({"type":"number"}), None).unwrap();
-        let actual = expr.try_evaluate(&EvalCtx::at_zoom(x)).unwrap().as_f64().unwrap();
+        let actual = expr.try_evaluate(&EvalContext::at_zoom(x)).unwrap().as_f64().unwrap();
         assert_eq!(actual.to_bits(), libm::sin(x).to_bits());
     }
 }
@@ -268,9 +265,9 @@ fn archived_geojson_preserves_depth_and_reserved_property_names() {
         let mut style = json!({"version":8,"sources":{"s":{"type":"geojson",
             "data":{"type":"Feature","geometry":null}}},"layers":[]});
         style["sources"]["s"]["data"]["properties"] = properties.clone();
-        let doc = Document::parse(style).unwrap();
+        let doc = Style::parse(style).unwrap();
         let bytes = doc.to_archive().unwrap().to_bytes().unwrap();
-        let restored = Document::from_archive(Archive::from_bytes(&bytes).unwrap()).unwrap();
+        let restored = Style::from_archive(Archive::from_bytes(&bytes).unwrap()).unwrap();
         let Source::GeoJson(source) = &restored.sources()[0].1 else { panic!("expected GeoJSON") };
         assert_eq!(source.data["properties"], properties);
     }

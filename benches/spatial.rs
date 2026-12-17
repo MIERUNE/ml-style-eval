@@ -1,5 +1,5 @@
 use ml_style_vm::GeometryType;
-use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalContext, Feature, compile_expression};
 use serde_json::{Value, json};
 use std::{f64::consts::TAU, hint::black_box, time::Instant};
 #[path = "support/ci.rs"]
@@ -22,7 +22,7 @@ fn measure(input: &Value, ty: GeometryType, geometry: Vec<Vec<[f64; 2]>>) {
     feature.geometry_type = Some(ty);
     feature = feature.with_geometry(geometry);
 
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(CanonicalTileId { z: 0, x: 0, y: 0 });
 
     let expected = expr.try_evaluate(&ctx).unwrap();

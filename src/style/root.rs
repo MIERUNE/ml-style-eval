@@ -88,7 +88,7 @@ impl<K: RootKey> RootProperties<K> {
 
     /// Evaluate at a fractional zoom. An unknown or missing required property returns None.
     pub fn evaluate<'a>(&self, name: impl PropertyName<'a, K>, zoom: f64) -> Option<Value> {
-        Some(self.get(name)?.evaluate(&crate::EvalCtx::at_zoom(zoom)))
+        Some(self.get(name)?.evaluate(&crate::EvalContext::at_zoom(zoom)))
     }
 
     fn compile(style: &J, state: &Arc<Object>, report: Report<'_>) -> Option<Self> {
@@ -151,7 +151,9 @@ impl Field {
                 report(PropertyType, path.into(), "Expected a literal value.".into());
                 return None;
             }
-            let expr = match crate::compile_with_spec(input, spec, Some(state.clone()), true) {
+            let expr = match crate::compile_with_spec(input, spec, None, true)
+                .map(|e| super::programs::ExpressionState::Shared(state).apply(e))
+            {
                 Ok(e) => e,
                 Err(errors) => {
                     for e in errors {
@@ -160,7 +162,7 @@ impl Field {
                     return None;
                 }
             };
-            if !Dependencies::ZOOM.contains(expr.dependencies()) {
+            if !(Dependencies::ZOOM | Dependencies::GLOBAL_STATE).contains(expr.dependencies()) {
                 report(Compilation, path.into(), "Only zoom may vary in this expression.".into());
                 return None;
             }

@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Feature, GeometryType, Properties, Value, compile_filter, compile_property_expression,
+    EvalContext, Feature, GeometryType, Properties, Value, compile_filter, compile_property_expression,
     style::{DiagnosticCode, Severity, migrate},
 };
 use serde_json::{Value as J, json};
@@ -22,16 +22,16 @@ fn functions_keep_zoom_values_and_missing_property_defaults() {
     ] {
         let mut style =
             json!({"layers":[{"id":"child","ref":"base","paint":{"line-width":function}},{"id":"base","type":"line"}]});
-        let original = ml_style_vm::style::StyleCompiler::new(&style).compile();
+        let original = ml_style_vm::style::CompiledLayers::compile(&style).0;
         let report = migrate(&mut style);
         assert_eq!(report.converted_functions, 1, "{report:?}");
         let old = original[0].paint("line-width");
         let new = compile_property_expression(&style["layers"][0]["paint"]["line-width"], &spec, None).unwrap();
         for props in [json!({}), json!({"k":"road"}), json!({"k":2}), json!({"k":true}), json!({"k":null})] {
             let f = feature(props);
-            let mut ctx = EvalCtx::default().with_feature(&f);
+            let mut ctx = EvalContext::default().with_feature(&f);
             for z in [0., 2., 5.5, 9., 16.] {
-                ctx.globals.zoom = z;
+                ctx.set_zoom(z);
                 assert_eq!(old.evaluate(&ctx).to_json(), new.evaluate(&ctx).to_json(), "{style}");
             }
         }
@@ -61,7 +61,7 @@ fn filter_groups_preserve_missing_mistyped_and_metadata_inputs() {
             for id in [None, Some(Value::Number(7.))] {
                 f.geometry_type = Some(if id.is_some() { GeometryType::Point } else { GeometryType::Polygon });
                 f.id = id;
-                let ctx = EvalCtx::default().with_feature(&f);
+                let ctx = EvalContext::default().with_feature(&f);
                 assert_eq!(old.evaluate(&ctx).to_json(), new.try_evaluate(&ctx).unwrap().to_json(), "{style}");
             }
         }

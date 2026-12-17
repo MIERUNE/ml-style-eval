@@ -3,12 +3,11 @@
 mod grouped;
 mod tiles;
 
-use super::{FilteredLayer, Key, Layer, Layout, Paint};
+use super::{Key, Layer, Layout, Paint};
 use crate::{
-    Dependencies as D, EvalCtx, Feature, PreparedBindings, PreparedExpression, PropValue, Properties, PropertyKeys,
-    TagTable, Type, Value,
-    hash::HashMap,
-    plan::{FilterPlan, FilterScan},
+    CanonicalTileId, Dependencies as D, Environment, EvalContext, Feature, PreparedBindings, PreparedExpression,
+    PropValue, Properties, PropertyKeys, TagTable, Type, Value, compiler::fused::FilterWorker, hash::HashMap,
+    plan::FilterPlan,
 };
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -37,8 +36,8 @@ impl From<Layout> for Property {
 impl Property {
     fn get(self, layer: &Layer) -> Option<&PropValue> {
         match self {
-            Self::Paint(k) => layer.paint.get(k),
-            Self::Layout(k) => layer.layout.get(k),
+            Self::Paint(k) => layer.data.paint.get(k),
+            Self::Layout(k) => layer.data.layout.get(k),
         }
     }
 }
@@ -72,6 +71,7 @@ pub struct PropertyPlan {
     outputs: Vec<Output>,
     shared_count: usize,
     keys: HashMap<String, usize>,
+    reuse_rows: bool,
 }
 
 impl Layer {
@@ -81,9 +81,51 @@ impl Layer {
     }
 }
 
+impl core::fmt::Debug for PropertyPlan {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PropertyPlan").field("outputs", &self.output_count()).finish_non_exhaustive()
+    }
+}
+
 impl PropertyPlan {
+    fn matches_output(&self, output: Output, value: &PropValue) -> bool {
+        use crate::property::PropertyRepr::*;
+        match output {
+            Output::Expression(i) => matches!(&value.0, Expr(e) if Arc::ptr_eq(e, &self.programs[i].expr)),
+            Output::Direct(i) => match (&self.direct[i].0, &value.0) {
+                (Function(a), Function(b)) => Arc::ptr_eq(a, b),
+                (Constant(a), Constant(b)) => match (a, b) {
+                    (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                    (Value::Color(a), Value::Color(b)) => {
+                        a == b
+                            && a.premultiplied_rgba().map(f64::to_bits) == b.premultiplied_rgba().map(f64::to_bits)
+                            && a.rgba().map(f64::to_bits) == b.rgba().map(f64::to_bits)
+                    }
+                    (Value::Padding(a), Value::Padding(b)) => a.map(f64::to_bits) == b.map(f64::to_bits),
+                    (Value::Formatted(a), Value::Formatted(b)) => Arc::ptr_eq(a, b),
+                    (Value::NumberArray(a), Value::NumberArray(b)) => Arc::ptr_eq(a, b),
+                    (Value::ColorArray(a), Value::ColorArray(b)) => Arc::ptr_eq(a, b),
+                    (Value::VariableAnchorOffsetCollection(a), Value::VariableAnchorOffsetCollection(b)) => {
+                        Arc::ptr_eq(a, b)
+                    }
+                    (Value::ResolvedImage(a), Value::ResolvedImage(b)) => Arc::ptr_eq(a, b),
+                    (Value::ProjectionDefinition(a), Value::ProjectionDefinition(b)) => Arc::ptr_eq(a, b),
+                    (Value::Collator(a), Value::Collator(b)) => Arc::ptr_eq(a, b),
+                    _ => a.strict_eq(b),
+                },
+                _ => false,
+            },
+        }
+    }
+
     /// Compile a selection from properties that will share one evaluation context.
     pub fn new<'a>(properties: impl IntoIterator<Item = &'a PropValue>) -> Self {
+        let mut plan = Self::build(properties);
+        plan.reuse_rows = plan.enable_row_reuse();
+        plan
+    }
+
+    fn build<'a>(properties: impl IntoIterator<Item = &'a PropValue>) -> Self {
         let mut shared = HashMap::default();
         let mut keys = HashMap::default();
         let mut direct = Vec::new();
@@ -113,7 +155,7 @@ impl PropertyPlan {
                     continue;
                 }
                 let deps = expr.dependencies();
-                if D::ZOOM.contains(deps) {
+                if (D::ZOOM | D::GLOBAL_STATE).contains(deps) {
                     memo = Memo::Camera;
                 } else if (D::FEATURE_PROPERTIES | D::ZOOM).contains(deps)
                     && let PropertyKeys::Known(names) = p.property_keys()
@@ -126,7 +168,44 @@ impl PropertyPlan {
             outputs.push(Output::Expression(programs.len()));
             programs.push(Program { expr: expr.clone(), memo, shared: None });
         }
-        Self { direct, programs, outputs, keys, shared_count }
+        Self { direct, programs, outputs, keys, shared_count, reuse_rows: false }
+    }
+
+    // Only cache complete scalar rows with a small, statically known input set.
+    // Single-key expressions already have a per-expression dictionary cache.
+    fn enable_row_reuse(&mut self) -> bool {
+        if self.keys.len() > ROW_KEYS
+            || self.outputs.len() > 8
+            || self.programs.len() < 2
+            || !self.programs.iter().any(|p| matches!(p.memo, Memo::None))
+            || self.direct.iter().any(|p| p.as_literal().is_none())
+        {
+            return false;
+        }
+        let mut extra = Vec::new();
+        for p in &self.programs {
+            if !matches!(p.expr.expr.ty, Type::Number | Type::Boolean | Type::String | Type::Color)
+                || !(D::FEATURE_PROPERTIES | D::ZOOM | D::GLOBAL_STATE).contains(p.expr.dependencies())
+            {
+                return false;
+            }
+            if !matches!(p.memo, Memo::None) {
+                continue;
+            }
+            let PropertyKeys::Known(names) = p.expr.property_keys() else { return false };
+            for name in names {
+                if !self.keys.contains_key(&name) && !extra.contains(&name) {
+                    extra.push(name);
+                    if self.keys.len() + extra.len() > ROW_KEYS {
+                        return false;
+                    }
+                }
+            }
+        }
+        for name in extra {
+            self.keys.insert(name, self.keys.len());
+        }
+        !self.keys.is_empty()
     }
 
     /// Number of values returned per feature, including repeated selections.
@@ -134,17 +213,24 @@ impl PropertyPlan {
         self.outputs.len()
     }
 
-    /// Prepare the selected expressions for a zoom. Evaluation still uses
-    /// the actual context zoom, bypassing result caches at other zooms.
-    pub fn scan(&self, zoom: f64) -> PropertyScan<'_> {
-        self.scan_with_width(zoom, self.outputs.len())
+    /// Bind display zoom, global state and images for this scan.
+    pub fn scan<'a>(&'a self, env: &Environment<'a>) -> PropertyScan<'a> {
+        PropertyScan {
+            environment: env.clone(),
+            cache: RowCache::default(),
+            rows: self.scan_with_width(env.globals.zoom, self.outputs.len()),
+            tile: None,
+            heatmap_density: None,
+            elevation: None,
+            line_progress: None,
+            accumulated: None,
+        }
     }
 
-    fn scan_with_width(&self, zoom: f64, width: usize) -> PropertyScan<'_> {
+    fn scan_with_width(&self, zoom: f64, width: usize) -> PropertyRows<'_> {
         let programs = self.programs.iter().map(|p| p.expr.prepare_zoom(zoom)).collect();
-        PropertyScan {
+        PropertyRows {
             plan: self,
-            zoom,
             programs,
             states: (0..self.programs.len()).map(|_| State::default()).collect(),
             table: Weak::new(),
@@ -165,10 +251,117 @@ struct State {
     dictionary: HashMap<Option<u32>, Value>,
 }
 
+const ROW_KEYS: usize = 6;
+const MAX_ROWS: usize = 64;
+type RowKey = [u32; ROW_KEYS];
+
+// Offsets index complete rows in one flat buffer. Each scan binds its own
+// environment and may reuse a row only within the same tag dictionary.
+#[derive(Default)]
+struct RowCache {
+    offsets: HashMap<RowKey, usize>,
+    values: Vec<Value>,
+    seen: u8,
+    reused: bool,
+}
+
+impl RowCache {
+    fn key(&mut self, changed: bool, tags: &[Option<u32>]) -> Option<RowKey> {
+        if changed {
+            self.offsets.clear();
+            self.values.clear();
+            self.seen = 0;
+            self.reused = false;
+        }
+        // Avoid allocations for very short scans and stop probing if the
+        // first 16 cached rows had no repeats.
+        if self.seen < 2 {
+            self.seen += 1;
+            return None;
+        }
+        if !self.reused && self.offsets.len() >= 16 {
+            return None;
+        }
+        // bind checks the table size, leaving zero for a missing property.
+        let mut key = [0; ROW_KEYS];
+        for (slot, tag) in key.iter_mut().zip(tags) {
+            *slot = tag.map_or(0, |v| v + 1);
+        }
+        Some(key)
+    }
+}
+
 /// Reusable scratch space for a property selection.
 pub struct PropertyScan<'a> {
+    environment: Environment<'a>,
+    rows: PropertyRows<'a>,
+    cache: RowCache,
+    tile: Option<CanonicalTileId>,
+    /// Current heatmap sample.
+    pub heatmap_density: Option<f64>,
+    /// Current elevation sample.
+    pub elevation: Option<f64>,
+    /// Current position along a line gradient.
+    pub line_progress: Option<f64>,
+    /// Accumulator for the current cluster reduction.
+    pub accumulated: Option<Value>,
+}
+
+impl PropertyScan<'_> {
+    /// Set or clear the fallback tile for features with unbound geometry.
+    pub fn set_tile(&mut self, tile: impl Into<Option<CanonicalTileId>>) {
+        self.tile = tile.into();
+    }
+
+    /// Return values in request order. Pass None for a featureless evaluation.
+    pub fn evaluate<'f>(&mut self, feature: impl Into<Option<&'f Feature>>) -> &[Value] {
+        self.evaluate_with_state(feature, None)
+    }
+
+    /// Evaluate one feature with its current state.
+    pub fn evaluate_with_state<'f>(
+        &mut self,
+        feature: impl Into<Option<&'f Feature>>,
+        state: impl Into<Option<&'f crate::Object>>,
+    ) -> &[Value] {
+        let feature = feature.into();
+        let rows = &mut self.rows;
+        let previous = rows.table.as_ptr();
+        let bound = rows.bind(feature);
+        let cache = &mut self.cache;
+        let mut insert = None;
+        if bound
+            && rows.plan.reuse_rows
+            && let Some(key) = cache.key(previous != rows.table.as_ptr(), &rows.tags)
+        {
+            if let Some(&start) = cache.offsets.get(&key) {
+                cache.reused = true;
+                return &cache.values[start..start + rows.plan.outputs.len()];
+            }
+            if cache.offsets.len() < MAX_ROWS {
+                insert = Some(key);
+            }
+        }
+        let mut ctx = EvalContext::from(&self.environment);
+        ctx.set_feature(feature);
+        ctx.set_feature_state(state.into());
+        ctx.canonical = self.tile;
+        ctx.heatmap_density = self.heatmap_density;
+        ctx.elevation = self.elevation;
+        ctx.line_progress = self.line_progress;
+        ctx.accumulated = self.accumulated.clone();
+        rows.row(&ctx, bound, 0..rows.plan.outputs.len());
+        if let Some(key) = insert {
+            cache.offsets.insert(key, cache.values.len());
+            cache.values.extend_from_slice(&rows.output);
+        }
+        &rows.output
+    }
+}
+
+// Both owners bind one immutable environment for the lifetime of these rows.
+struct PropertyRows<'a> {
     plan: &'a PropertyPlan,
-    zoom: f64,
     programs: Vec<PreparedExpression<'a>>,
     states: Vec<State>,
     table: Weak<TagTable>,
@@ -179,20 +372,20 @@ pub struct PropertyScan<'a> {
     touched: Vec<usize>,
 }
 
-impl PropertyScan<'_> {
-    fn bind(&mut self, ctx: &EvalCtx) -> bool {
+impl PropertyRows<'_> {
+    fn bind(&mut self, feature: Option<&Feature>) -> bool {
         for i in self.touched.drain(..) {
             self.shared[i] = None;
         }
-        if self.tags.is_empty() || ctx.globals.zoom.to_bits() != self.zoom.to_bits() {
+        if self.tags.is_empty() {
             return false;
         }
-        let Some(Properties::Tags(crate::TagRange { table, start, end })) = ctx.feature.map(|f| &f.properties) else {
+        let Some(Properties::Tags(crate::TagRange { table, start, end })) = feature.map(|f| &f.properties) else {
             return false;
         };
         let Some(pairs) = table.pairs(*start, *end) else { return false };
         if self.table.as_ptr() != Arc::as_ptr(table) {
-            if table.keys.len() > 1024 {
+            if table.keys.len() > 1024 || table.values.len() > u32::MAX as usize {
                 return false;
             }
             self.table = Arc::downgrade(table);
@@ -213,9 +406,8 @@ impl PropertyScan<'_> {
         true
     }
 
-    fn row(&mut self, ctx: &EvalCtx, bound: bool, range: core::ops::Range<usize>) {
+    fn row(&mut self, ctx: &EvalContext, bound: bool, range: core::ops::Range<usize>) {
         self.output.clear();
-        let same_zoom = ctx.globals.zoom.to_bits() == self.zoom.to_bits();
         for &output in &self.plan.outputs[range] {
             let i = match output {
                 Output::Direct(id) => {
@@ -234,7 +426,7 @@ impl PropertyScan<'_> {
             let state = &mut self.states[i];
             let eval = |bindings: &mut PreparedBindings| self.programs[i].evaluate_with_defaults(ctx, Some(bindings));
             let value = match program.memo {
-                Memo::Camera if same_zoom => state.camera.get_or_insert_with(|| eval(&mut state.bindings)).clone(),
+                Memo::Camera => state.camera.get_or_insert_with(|| eval(&mut state.bindings)).clone(),
                 Memo::Tag(slot) if bound => {
                     let key = self.tags[slot];
                     if let Some(value) = state.dictionary.get(&key) {
@@ -255,13 +447,6 @@ impl PropertyScan<'_> {
             }
             self.output.push(value);
         }
-    }
-
-    /// Return the values in request order, valid until the next call.
-    pub fn evaluate(&mut self, ctx: &EvalCtx) -> &[Value] {
-        let bound = self.bind(ctx);
-        self.row(ctx, bound, 0..self.plan.outputs.len());
-        &self.output
     }
 }
 
@@ -346,10 +531,22 @@ impl LayerSelection {
     }
 }
 
+/// Reason a layer cannot supply a requested output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LayerPlanErrorKind {
+    /// The layer type does not provide this property.
+    Unavailable,
+    /// This property requires samples within a feature or a cluster reduction.
+    SampleInput,
+}
+
 /// A requested output is unavailable on a layer in a [LayerPlan].
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct LayerPlanError {
+    /// Why the output cannot be evaluated per feature.
+    pub kind: LayerPlanErrorKind,
     /// Zero-based index in the input to the constructor.
     pub layer_index: usize,
     /// ID of the layer that lacks the property.
@@ -364,69 +561,73 @@ impl core::fmt::Display for LayerPlanError {
             Property::Paint(key) => key.name(),
             Property::Layout(key) => key.name(),
         };
-        write!(f, "layer {} ({:?}) does not support {name}", self.layer_index, self.layer_id)
+        write!(f, "layer {} ({:?}) ", self.layer_index, self.layer_id)?;
+        match self.kind {
+            LayerPlanErrorKind::Unavailable => write!(f, "does not support {name}"),
+            LayerPlanErrorKind::SampleInput => write!(f, "requires sample inputs for {name}"),
+        }
     }
 }
 
 impl core::error::Error for LayerPlanError {}
+
+/// Missing inputs detected before a layer scan invokes the visitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LayerScanError {
+    /// Bulk evaluation cannot supply state for individual features.
+    FeatureStateRequired,
+    /// The feature has no embedded tile ID and the scan has no fallback tile.
+    MissingTile,
+}
+
+impl core::fmt::Display for LayerScanError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::FeatureStateRequired => "feature state required, use evaluate_with_state",
+            Self::MissingTile => "spatial evaluation requires a feature tile or set_tile",
+        })
+    }
+}
+
+impl core::error::Error for LayerScanError {}
 
 /// A group of layers for the same feature stream. The caller selects source,
 /// source-layer and display visibility. A group evaluates filters before paint.
 /// The plan retains the selected programs and can outlive the source layers.
 /// Keep the input order to associate each match with your own layer data.
 pub struct LayerPlan {
+    inputs: D,
     group_keys: Option<grouped::GroupKeys>,
     filters: FilterPlan,
     selection: LayerSelection,
     properties: PropertyPlan,
-    width: usize,
-    // Filter-based simplifications require finite zooms. Store originals only
-    // for the outputs where specialization actually replaced the program.
-    originals: HashMap<usize, PropValue>,
+    keys: Vec<Property>,
+    bindings: Vec<(String, Option<usize>)>,
 }
 
 impl LayerPlan {
-    /// Build from [`super::StyleCompiler::compile_filtered`] results. Keys are shared by all layers.
-    /// `zoom` prepares the filter plan. To fix the evaluation zoom for filters,
-    /// use [LayerScan::with_filter_zoom].
-    ///
-    /// # Errors
-    /// Returns the first unavailable property in layer order, then key order.
-    pub fn new<'a, K: Into<Property>>(
-        layers: impl IntoIterator<Item = &'a FilteredLayer>,
-        keys: impl IntoIterator<Item = K>,
-        zoom: f64,
-    ) -> Result<Self, LayerPlanError> {
-        Self::build(layers.into_iter().map(|l| (l.layer(), Some(l))), keys, zoom)
-    }
-
-    /// Select existing layers from a [`super::Document`], including incremental
+    /// Select existing layers from a [`super::Style`], including incremental
     /// revisions. This shares their original programs without recompiling paint.
-    /// As in [Self::new], `zoom` prepares filters without fixing their evaluation zoom.
     ///
     /// # Errors
-    /// Returns the first unavailable property in layer order, then key order.
-    pub fn from_layers<'a, K: Into<Property>>(
+    /// Returns the first unavailable or sample-dependent property in layer order, then key order.
+    pub fn new<'a, K: Into<Property>>(
         layers: impl IntoIterator<Item = &'a Layer>,
         keys: impl IntoIterator<Item = K>,
-        zoom: f64,
-    ) -> Result<Self, LayerPlanError> {
-        Self::build(layers.into_iter().map(|l| (l, None)), keys, zoom)
-    }
-
-    fn build<'a, K: Into<Property>>(
-        layers: impl Iterator<Item = (&'a Layer, Option<&'a FilteredLayer>)>,
-        keys: impl IntoIterator<Item = K>,
-        zoom: f64,
     ) -> Result<Self, LayerPlanError> {
         let keys = keys.into_iter().map(Into::into).collect::<Vec<_>>();
         let mut filters = Vec::new();
         let mut ids = HashMap::default();
         let mut slots = Vec::new();
-        let mut originals = HashMap::default();
+        let mut bindings = Vec::new();
         let mut properties = Vec::new();
-        for (layer_index, (layer, filtered)) in layers.enumerate() {
-            let slot = layer.filter.as_ref().map(|f| {
+        let mut inputs = D::default();
+        for (layer_index, layer) in layers.into_iter().enumerate() {
+            if let Some(filter) = &layer.data.filter {
+                inputs = inputs | filter.dependencies();
+            }
+            let slot = layer.data.filter.as_ref().map(|f| {
                 // Each layer must observe its own image lookup, even for a shared filter.
                 if f.dependencies().contains(D::AVAILABLE_IMAGES) {
                     filters.push(f.clone());
@@ -438,54 +639,97 @@ impl LayerPlan {
                 })
             });
             slots.push(slot);
+            bindings.push((layer.id().into(), slot));
             for &key in &keys {
-                let unavailable = || LayerPlanError { layer_index, layer_id: layer.id().into(), property: key };
-                let original = key.get(layer).ok_or_else(unavailable)?;
-                let selected = match (key, filtered) {
-                    (Property::Paint(k), Some(filtered)) => filtered.specialized(k).ok_or_else(unavailable)?,
-                    _ => original,
+                let unavailable = || LayerPlanError {
+                    kind: LayerPlanErrorKind::Unavailable,
+                    layer_index,
+                    layer_id: layer.id().into(),
+                    property: key,
                 };
-                if !core::ptr::eq(selected, original) {
-                    originals.insert(properties.len(), original.clone());
+                let original = key.get(layer).ok_or_else(unavailable)?;
+                let deps = original.dependencies();
+                if deps.intersects(D::LINE_PROGRESS | D::HEATMAP_DENSITY | D::ELEVATION | D::ACCUMULATED) {
+                    return Err(LayerPlanError { kind: LayerPlanErrorKind::SampleInput, ..unavailable() });
                 }
-                properties.push(selected);
+                inputs = inputs | deps;
+                properties.push(original);
             }
         }
-        let properties = PropertyPlan::new(properties);
+        let properties = PropertyPlan::build(properties);
         Ok(Self {
+            inputs,
             group_keys: grouped::GroupKeys::collect(slots.len(), &keys, &filters, &properties),
-            filters: FilterPlan::compile(&filters, zoom),
             selection: LayerSelection::new(slots, filters.len()),
-            originals,
+            filters: FilterPlan::from_vec(filters),
+
             properties,
-            width: keys.len(),
+            keys,
+            bindings,
         })
     }
 
-    /// Prepare properties for the expected display zoom. Each worker needs its own scan.
-    /// Both filters and properties follow the context zoom by default.
-    pub fn scan(&self, zoom: f64) -> LayerScan<'_> {
+    /// Can this plan still evaluate the same keys for these layers, in this order?
+    /// Reapply source and visibility selection first. Changed layer IDs, filters or
+    /// selected outputs require a rebuild. Unselected properties are ignored.
+    /// Independently compiled programs can conservatively return false.
+    pub fn is_compatible_with<'a>(&self, layers: impl IntoIterator<Item = &'a Layer>) -> bool {
+        let mut layers = layers.into_iter();
+        let mut outputs = self.properties.outputs.iter();
+        for (id, slot) in &self.bindings {
+            let Some(layer) = layers.next() else { return false };
+            if layer.id() != id {
+                return false;
+            }
+            match (slot, &layer.data.filter) {
+                (None, None) => {}
+                (Some(i), Some(filter)) if Arc::ptr_eq(&self.filters.filters[*i], filter) => {}
+                _ => return false,
+            }
+            for &key in &self.keys {
+                let Some(value) = key.get(layer) else { return false };
+                if !self.properties.matches_output(*outputs.next().unwrap(), value) {
+                    return false;
+                }
+            }
+        }
+        layers.next().is_none()
+    }
+
+    // Direct zoom reads can create a new interval at every fractional zoom.
+    /// Bind a snapshot of the environment. Create a new scan for a new display zoom
+    /// or global state. Each worker keeps its own buffers across tiles.
+    /// Scans in the same zoom interval can share a filter plan. Cache eviction
+    /// or concurrent construction can cause a rebuild without affecting live scans.
+    /// [Environment::with_filter_zoom] overrides the display zoom for filters only.
+    pub fn scan<'a>(&'a self, env: &Environment<'a>) -> LayerScan<'a> {
+        let zoom = env.globals.zoom;
+        let filter_zoom = env.filter_zoom.unwrap_or(zoom);
         LayerScan {
+            environment: env.clone(),
+            tile: None,
             plan: self,
             tiles: tiles::TileCache::new(256 * 1024),
-            filter_zoom: None,
-            filters: self.filters.scan(),
+            filter_zoom,
+            filters: self.filters.worker(filter_zoom),
             matches: vec![false; self.filters.filter_count()],
             accepted: Vec::new(),
-            properties: self.properties.scan_with_width(zoom, self.width),
+            properties: self.properties.scan_with_width(zoom, self.keys.len()),
         }
     }
 }
 
 /// One worker's filter and output buffers.
 pub struct LayerScan<'a> {
+    environment: Environment<'a>,
+    tile: Option<CanonicalTileId>,
     plan: &'a LayerPlan,
     tiles: tiles::TileCache,
-    filter_zoom: Option<f64>,
-    filters: FilterScan<'a>,
+    filter_zoom: f64,
+    filters: FilterWorker,
     matches: Vec<bool>,
     accepted: Vec<u64>,
-    properties: PropertyScan<'a>,
+    properties: PropertyRows<'a>,
 }
 impl LayerScan<'_> {
     /// Set the per-scan byte budget for line paint reused across calls to
@@ -501,24 +745,57 @@ impl LayerScan<'_> {
         self
     }
 
-    /// Evaluate filters at a fixed tile zoom while properties follow the context's
-    /// display zoom. This applies to both [Self::evaluate] and [Self::evaluate_many].
-    /// For best reuse, prepare [LayerPlan::new] at the same tile zoom.
-    #[must_use]
-    pub fn with_filter_zoom(mut self, zoom: f64) -> Self {
-        self.filter_zoom = Some(zoom);
-        self
+    /// Set or clear the fallback tile for features with unbound geometry.
+    /// A tile carried by the feature takes precedence.
+    pub fn set_tile(&mut self, tile: impl Into<Option<CanonicalTileId>>) {
+        self.tile = tile.into();
     }
 
-    /// Visit accepted layers in input order. The callback receives the zero-based
-    /// index in the plan's input (including rejected layers) and values in request order.
-    pub fn evaluate(&mut self, ctx: &EvalCtx, visit: impl FnMut(usize, &[Value])) {
-        let filter_zoom = self.filter_zoom.unwrap_or(ctx.globals.zoom);
+    fn check_tile(&self, feature: &Feature) -> Result<(), LayerScanError> {
+        if self.plan.inputs.contains(D::GEOMETRY) && self.tile.is_none() && feature.geometry_tile().is_none() {
+            return Err(LayerScanError::MissingTile);
+        }
+        Ok(())
+    }
+
+    /// Visit accepted layers in input order with no feature state.
+    /// Each row contains values in the requested order.
+    pub fn evaluate(&mut self, feature: &Feature, visit: impl FnMut(usize, &[Value])) -> Result<(), LayerScanError> {
+        self.run(feature, None, visit)
+    }
+
+    /// Visit accepted layers with state supplied for this feature only.
+    pub fn evaluate_with_state(
+        &mut self,
+        feature: &Feature,
+        state: &crate::Object,
+        visit: impl FnMut(usize, &[Value]),
+    ) -> Result<(), LayerScanError> {
+        self.run(feature, Some(state), visit)
+    }
+
+    fn run(
+        &mut self,
+        feature: &Feature,
+        state: Option<&crate::Object>,
+        visit: impl FnMut(usize, &[Value]),
+    ) -> Result<(), LayerScanError> {
+        self.check_tile(feature)?;
+        let mut ctx = EvalContext::from(&self.environment).with_feature(feature);
+        ctx.feature_state = state;
+        ctx.canonical = self.tile;
+        self.evaluate_context(&ctx, visit);
+        Ok(())
+    }
+
+    fn evaluate_context(&mut self, ctx: &EvalContext, visit: impl FnMut(usize, &[Value])) {
+        let filter_zoom = self.filter_zoom;
         self.matches.truncate(self.plan.filters.filter_count());
-        if filter_zoom.to_bits() == ctx.globals.zoom.to_bits() {
+        if filter_zoom.to_bits() == ctx.environment.globals.zoom.to_bits() {
             self.filters.evaluate(ctx, &mut self.matches);
         } else {
-            let tile = EvalCtx { globals: crate::Globals { zoom: filter_zoom, ..ctx.globals.clone() }, ..*ctx };
+            let mut tile = ctx.clone();
+            tile.set_zoom(filter_zoom);
             self.filters.evaluate(&tile, &mut self.matches);
         }
         self.plan.visit(&mut self.properties, &mut self.accepted, &self.matches, ctx, filter_zoom, visit);
@@ -528,30 +805,42 @@ impl LayerScan<'_> {
     /// the feature index, layer index and values in requested property order.
     /// For line paint, features may reuse matching layers and values when all
     /// relevant inputs agree. See [Self::with_cache_budget] for cross-tile reuse.
-    /// The slice replaces the context's feature. Bulk evaluation ignores feature state.
-    /// For per-feature state use [Self::evaluate] with [EvalCtx::set_feature_with_state].
     ///
-    /// # Panics
-    /// With debug assertions enabled, panics if the context still has feature state.
-    /// Clear it with `ctx.set_feature_state(None)` before a bulk call.
+    /// # Errors
+    /// Rejects plans that read feature state and spatial inputs missing a tile
+    /// before emitting any rows. Use [Self::evaluate_with_state] for stateful paint.
     pub fn evaluate_many(
         &mut self,
-        ctx: &EvalCtx,
         features: &[Feature],
+        visit: impl FnMut(usize, usize, &[Value]),
+    ) -> Result<(), LayerScanError> {
+        if self.plan.inputs.contains(D::FEATURE_STATE) {
+            return Err(LayerScanError::FeatureStateRequired);
+        }
+        if self.plan.inputs.contains(D::GEOMETRY) && self.tile.is_none() {
+            for feature in features {
+                self.check_tile(feature)?;
+            }
+        }
+        let mut ctx = EvalContext::from(&self.environment);
+        ctx.canonical = self.tile;
+        self.evaluate_batch(ctx, features, visit);
+        Ok(())
+    }
+
+    fn evaluate_batch<'a>(
+        &mut self,
+        mut local: EvalContext<'a>,
+        features: &'a [Feature],
         mut visit: impl FnMut(usize, usize, &[Value]),
     ) {
-        debug_assert!(
-            ctx.feature_state().is_none(),
-            "LayerScan::evaluate_many ignores feature state. Clear it with ctx.set_feature_state(None) or use evaluate"
-        );
-        let filter_zoom = self.filter_zoom.unwrap_or(ctx.globals.zoom);
+        let filter_zoom = self.filter_zoom;
         let width = self.plan.filters.filter_count();
-        let mut local = EvalCtx { globals: ctx.globals.clone(), feature: None, feature_state: None, ..*ctx };
         // A lookup can observe the order of filter, property and visitor calls.
-        if width == 0 || ctx.image_lookup.is_some() {
+        if width == 0 || local.environment.image_lookup.is_some() {
             for (i, feature) in features.iter().enumerate() {
                 local.set_feature(feature);
-                self.evaluate(&local, |layer, row| visit(i, layer, row));
+                self.evaluate_context(&local, |layer, row| visit(i, layer, row));
             }
             return;
         }
@@ -562,8 +851,9 @@ impl LayerScan<'_> {
         // A row of misses still produces output if any layer is unfiltered.
         let filtered =
             matches!(&self.plan.selection, LayerSelection::Direct(slots) if slots.iter().all(Option::is_some));
-        let tile =
-            EvalCtx { globals: crate::Globals { zoom: filter_zoom, ..ctx.globals.clone() }, feature: None, ..*ctx };
+        let mut tile = local.clone();
+        tile.set_feature(None);
+        tile.set_zoom(filter_zoom);
         let mut apply = |i: usize, matches: &[bool]| {
             local.set_feature(&features[i]);
             self.plan.visit(&mut self.properties, &mut self.accepted, matches, &local, filter_zoom, |layer, row| {
@@ -597,29 +887,24 @@ impl LayerScan<'_> {
 impl LayerPlan {
     fn visit(
         &self,
-        properties: &mut PropertyScan<'_>,
+        properties: &mut PropertyRows<'_>,
         accepted: &mut Vec<u64>,
         matches: &[bool],
-        ctx: &EvalCtx,
+        ctx: &EvalContext,
         filter_zoom: f64,
         mut visit: impl FnMut(usize, &[Value]),
     ) {
-        let width = self.width;
+        let width = self.keys.len();
         let mut bound = None;
         self.selection.visit(matches, accepted, |row| {
-            if filter_zoom.is_finite() && ctx.globals.zoom.is_finite() {
-                let ready = *bound.get_or_insert_with(|| properties.bind(ctx));
+            if filter_zoom.is_finite() && ctx.environment.globals.zoom.is_finite() {
+                let ready = *bound.get_or_insert_with(|| properties.bind(ctx.feature));
                 properties.row(ctx, ready, row * width..(row + 1) * width);
             } else {
                 properties.output.clear();
-                properties.output.extend((row * width..(row + 1) * width).map(|i| {
-                    if let Some(original) = self.originals.get(&i) {
-                        return original.evaluate(ctx);
-                    }
-                    match self.properties.outputs[i] {
-                        Output::Direct(id) => self.properties.direct[id].evaluate(ctx),
-                        Output::Expression(id) => self.properties.programs[id].expr.evaluate(ctx),
-                    }
+                properties.output.extend((row * width..(row + 1) * width).map(|i| match self.properties.outputs[i] {
+                    Output::Direct(id) => self.properties.direct[id].evaluate(ctx),
+                    Output::Expression(id) => self.properties.programs[id].expr.evaluate(ctx),
                 }));
             }
             visit(row, &properties.output);
@@ -630,14 +915,14 @@ impl LayerPlan {
 #[test]
 fn scan_allocates_only_for_expressions_and_reuses_only_repeated_scalars() {
     use serde_json::json;
-    let doc = super::Document::parse_lenient(json!({"layers":[
+    let doc = super::Style::parse_lenient(json!({"layers":[
         {"id":"a","type":"line","filter":["has","a"],"paint":{
             "line-width":["number",["get","w"],1],"line-offset":["number",["get","d"],0]}},
         {"id":"b","type":"line","paint":{"line-width":["number",["get","w"],1]}}
     ]}));
     let keys = [Paint::LineWidth, Paint::LineBlur, Paint::LineOffset];
-    let plan = LayerPlan::from_layers(doc.layers(), keys, 3.).unwrap();
-    let mut scan = plan.scan(3.);
+    let plan = LayerPlan::new(doc.layers(), keys).unwrap();
+    let mut scan = plan.scan(&Environment::at_zoom(3.));
     assert_eq!(scan.properties.states.len(), 2);
     assert_eq!(scan.properties.shared.len(), 1);
     for (w, first) in [(2., true), (4., false), (6., true)] {
@@ -647,13 +932,121 @@ fn scan_allocates_only_for_expressions_and_reuses_only_repeated_scalars() {
         }
         let feature = crate::Feature::new(Properties::Object(Arc::new(props)));
         let mut rows = Vec::new();
-        scan.evaluate(&EvalCtx::at_zoom(3.).with_feature(&feature), |i, values| {
+        scan.evaluate(&feature, |i, values| {
             rows.push(i);
             assert_eq!(values[0].as_f64(), Some(w));
             assert_eq!(values[1].as_f64(), Some(0.));
             assert_eq!(values[2].as_f64(), Some(if i == 0 { 3. } else { 0. }));
-        });
+        })
+        .unwrap();
         assert_eq!(rows, if first { vec![0, 1] } else { vec![1] });
         assert_eq!(scan.properties.touched.len(), 1);
     }
+}
+
+#[test]
+fn scans_select_filter_intervals_at_the_filter_zoom() {
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
+        {"id":"roads","type":"line","filter":["step",["zoom"],false,10,true,12,false]}
+    ]}));
+    let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
+    assert!(plan.filters.cached_count() == 0);
+    let first = plan.scan(&Environment::at_zoom(10.));
+    let adjacent = plan.scan(&Environment::at_zoom(12.));
+    let overzoom = plan.scan(&Environment::at_zoom(15.).with_filter_zoom(11.75));
+    assert_eq!(first.filters.filter_plan().zoom_range(), 10.0..12.0);
+    assert!(core::ptr::eq(first.filters.filter_plan(), overzoom.filters.filter_plan()));
+    assert!(!core::ptr::eq(first.filters.filter_plan(), adjacent.filters.filter_plan()));
+    let mut nonfinite = plan.scan(&Environment::at_zoom(f64::NAN));
+    assert!(nonfinite.filters.filter_plan().zoom_range().is_empty());
+    nonfinite.evaluate(&Feature::default(), |_, _| {}).unwrap();
+    assert_eq!(plan.filters.cached_count(), 2);
+}
+
+#[test]
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+fn concurrent_scans_share_warm_filter_intervals() {
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
+        {"id":"roads","type":"line","filter":["step",["zoom"],false,10,true]}
+    ]}));
+    let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
+    let warm = [9., 10.].map(|z| plan.filters.at(z));
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                start.wait();
+                for i in 0..256 {
+                    let scan = plan.scan(&Environment::at_zoom(9.5 + (i % 2) as f64));
+                    assert!(core::ptr::eq(scan.filters.filter_plan(), warm[i % 2].as_ref()));
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn exact_zooms_are_bounded_and_eviction_preserves_live_scans() {
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
+        {"id":"roads","type":"line","filter":["<",["zoom"],10]}
+    ]}));
+    let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
+    let mut first = plan.scan(&Environment::at_zoom(9.5));
+    for i in 0..10 {
+        let zoom = 10. + i as f64 / 10.;
+        let mut scan = plan.scan(&Environment::at_zoom(zoom));
+        assert!(scan.filters.filter_plan().zoom_range().contains(&zoom));
+        scan.evaluate(&Feature::default(), |_, _| panic!()).unwrap();
+    }
+    assert_eq!(plan.filters.cached_count(), 4);
+    let again = plan.scan(&Environment::at_zoom(9.5));
+    assert!(!core::ptr::eq(first.filters.filter_plan(), again.filters.filter_plan()));
+    let mut hits = Vec::new();
+    first.evaluate(&Feature::default(), |layer, _| hits.push(layer)).unwrap();
+    assert_eq!(hits, [0]);
+}
+
+#[test]
+fn property_rows_follow_dictionary_changes_and_skip_feature_state() {
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
+        {"id":"a","type":"line","paint":{
+            "line-width":["+",["number",["get","w"],0],["number",["get","d"],0]],
+            "line-offset":["number",["get","d"],0],
+            "line-blur":["number",["feature-state","blur"],0]}}
+    ]}));
+    let layer = &doc.layers()[0];
+    let plan = layer.prepare_properties([Paint::LineWidth, Paint::LineOffset]).unwrap();
+    let mut scan = plan.scan(&Environment::at_zoom(3.));
+    let table = |w| {
+        Arc::new(TagTable::new(
+            vec!["w".into(), "d".into()],
+            vec![Value::Number(w), Value::Number(2.)],
+            vec![0, 0, 1, 1, 0, 1],
+        ))
+    };
+    let first = table(5.);
+    for (dict, width) in [(first.clone(), 7.), (table(10.), 12.), (first, 7.)] {
+        let f = Feature::new(Properties::tags(dict.clone(), 0..4));
+        for _ in 0..4 {
+            assert_eq!(scan.evaluate(&f)[0].as_f64(), Some(width));
+        }
+        assert!(scan.cache.reused);
+        assert_eq!(scan.cache.offsets.len(), 1);
+        let missing = Feature::new(Properties::tags(dict.clone(), 0..2));
+        let duplicate = Feature::new(Properties::tags(dict, 0..6));
+        for _ in 0..2 {
+            assert_eq!(scan.evaluate(&missing)[0].as_f64(), Some(width - 2.));
+            assert_eq!(scan.evaluate(&duplicate)[0].as_f64(), Some(4.));
+            assert_eq!(scan.evaluate(None)[0].as_f64(), Some(0.));
+            assert_eq!(scan.evaluate(&f)[0].as_f64(), Some(width));
+        }
+    }
+    let plan = layer.prepare_properties([Paint::LineWidth, Paint::LineBlur]).unwrap();
+    let mut scan = plan.scan(&Environment::at_zoom(3.));
+    let f = Feature::new(Properties::tags(table(5.), 0..4));
+    for blur in [1., 2., 1., 3., 2.] {
+        let state = crate::Object::from_iter([("blur".into(), Value::Number(blur))]);
+        assert_eq!(scan.evaluate_with_state(&f, &state)[1].as_f64(), Some(blur));
+    }
+    assert!(scan.cache.values.is_empty());
 }

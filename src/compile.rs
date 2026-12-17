@@ -1,6 +1,5 @@
 //! Parse and type-check expressions, check zoom curves and prepare defaults.
 use super::*;
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -123,7 +122,7 @@ fn find_zoom_curve(expr: &Expr) -> ZoomCurve<'_> {
 ///
 /// Legacy functions follow MapLibre conversion rules, including first-wins
 /// duplicate thresholds. Use [`convert_function`] to reject conflicting outputs,
-/// or [`style::Document`] to evaluate the original curves directly.
+/// or [`style::Style`] to evaluate the original curves directly.
 ///
 /// Pass a [`GlobalState`] to bind a snapshot or `None` to read the evaluation context.
 pub fn compile_property_expression(
@@ -151,11 +150,11 @@ pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState
 /// and `bearing`. [`style::StyleCompiler`] restricts those to symbol filters.
 ///
 /// ```
-/// use ml_style_vm::{EvalCtx, Feature, compile_filter, compile_filter_expression};
+/// use ml_style_vm::{EvalContext, Feature, compile_filter, compile_filter_expression};
 /// use serde_json::json;
 ///
 /// let feature = Feature::default();
-/// let ctx = EvalCtx::new(&feature);
+/// let ctx = EvalContext::new(&feature);
 /// let input = json!(["==", "class", "class"]);
 /// // Legacy syntax reads the missing property named "class".
 /// assert!(!compile_filter(&input, None)?.evaluate(&ctx).is_truthy());
@@ -370,9 +369,8 @@ fn compile_with_default(
         (false, false) => Kind::Composite,
     };
     let enum_values = (property && spec.ty == "enum").then(|| spec.enum_values());
-    let mut expression = Expression {
+    let expression = Expression {
         zoom_programs: Default::default(),
-        number_input: None,
         compiled: compiler::Program::build(&parsed, global_state.as_ref()),
         label: compiler::label::Label::build(&parsed),
         expr: parsed,
@@ -386,7 +384,6 @@ fn compile_with_default(
         global_state,
         dynamic_defaults: None,
     };
-    expression.number_input = property::NumberInput::new(&expression).map(Box::new);
     Ok(expression)
 }
 

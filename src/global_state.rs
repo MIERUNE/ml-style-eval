@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use serde_json::Value as Json;
 
-/// A shared snapshot of global state. Pass it to [`crate::EvalCtx::with_global_state`].
+/// A shared snapshot of global state. Pass it to [`crate::EvalContext::with_global_state`].
 /// Missing keys and keys explicitly set to null are distinct.
 #[derive(Debug, Clone, Default)]
 pub struct GlobalState(pub(crate) Arc<Object>);
@@ -74,19 +74,19 @@ impl From<Arc<Object>> for GlobalState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::style::IncrementalCompiler;
+    use crate::style::StyleCompiler;
     use serde_json::json;
 
     #[test]
     fn reusing_a_filter_without_state_releases_the_old_snapshot() {
-        let mut compiler = IncrementalCompiler::default();
+        let mut compiler = StyleCompiler::default();
         let mut style = json!({"version":8,"state":{"unused":{"default":"old"}},
             "sources":{"s":{"type":"geojson","data":"points.json"}},
             "layers":[{"type":"line","id":"a","source":"s","filter":["==",["get","x"],1]}]});
-        let (first, _) = compiler.update(style.clone());
+        let (first, _) = compiler.compile(&style).into_parts();
         let old = Arc::downgrade(&first.global_state().0);
         style["state"]["unused"]["default"] = json!("new");
-        let (second, _) = compiler.update(style);
+        let (second, _) = compiler.compile(&style).into_parts();
         assert!(Arc::ptr_eq(first.layers()[0].filter().unwrap(), second.layers()[0].filter().unwrap()));
         drop(first);
         assert!(old.upgrade().is_none());

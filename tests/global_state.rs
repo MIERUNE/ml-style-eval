@@ -1,8 +1,8 @@
 use ml_style_vm::{
-    EvalCtx, Feature, GlobalState, Properties, Value,
+    EvalContext, Feature, GlobalState, Properties, Value,
     analysis::Dependencies,
-    plan::{FilterPlan, LineProgram},
-    style::{Paint, StyleCompiler},
+    plan::FilterPlan,
+    style::{CompiledLayers, Paint},
 };
 use serde_json::json;
 
@@ -19,6 +19,88 @@ fn declarations_and_overrides_have_different_shapes() {
 }
 
 #[test]
+fn prepared_properties_follow_actual_inputs_and_preserve_raw_errors() {
+    let style = json!({"state":{"x":{"default":3}},"layers":[{
+        "id":"road","type":"line","paint":{
+            "line-offset":["step",["zoom"],7,10,["number",["global-state","x"]]]
+        }
+    }]});
+    let layers = CompiledLayers::compile(&style).0;
+    let offset = layers[0].paint(Paint::LineOffset);
+    let mut ctx = EvalContext::at_zoom(12.);
+    let mut original = offset.scan();
+    for state in [Some(json!({"x":0})), Some(json!({"x":-0.0})), Some(json!({"x":null})), None] {
+        let mut globals_input = ctx.globals().clone();
+        globals_input.global_state = state.map(|v| GlobalState::from_values(&v).unwrap());
+        ctx.set_globals(globals_input);
+        let mut scan = offset.scan();
+        for z in [12., 9., 12.] {
+            ctx.set_zoom(z);
+            let raw = |r: Result<Value, ml_style_vm::RuntimeError>| r.map(|v| v.as_f64().unwrap().to_bits());
+            let expected = raw(offset.try_evaluate(&ctx));
+            assert_eq!(raw(original.try_evaluate(&ctx)), expected);
+            assert_eq!(raw(scan.try_evaluate(&ctx)), expected);
+            assert!(scan.evaluate(&ctx).strict_eq(&offset.evaluate(&ctx)));
+        }
+    }
+}
+
+#[test]
+fn style_respects_state_overrides_and_live_image_lookups() {
+    let style = json!({"state":{"icon":{"default":"marker"}},"layers":[{
+        "id":"icons","type":"symbol","layout":{"icon-image":["image",["string",["global-state","icon"]]]}
+    }]});
+    let doc = ml_style_vm::style::Style::parse_lenient(style);
+    let available = std::cell::Cell::new(false);
+    let lookup = |name: &str| {
+        assert_eq!(name, "other");
+        available.get()
+    };
+    let ctx = EvalContext::at_zoom(12.)
+        .with_image_lookup(&lookup)
+        .with_global_state(GlobalState::from_values(&json!({"icon":"other"})).unwrap());
+    let mut icon = doc.layers()[0].layout("icon-image").scan();
+    for expected in [false, true] {
+        available.set(expected);
+        let Value::ResolvedImage(image) = icon.evaluate(&ctx) else { panic!() };
+        assert_eq!(image.available, expected);
+    }
+}
+
+#[test]
+fn property_scan_tracks_state_snapshots_and_zoom_without_feature_tags() {
+    let style = json!({"state":{"size":{"default":3}}, "layers":[{
+        "id":"example","type":"line","paint":{
+            "line-width":["step",["zoom"],0,5,["number",["global-state","size"],1]],
+            "line-offset":["number",["global-state","offset"],2]
+        }
+    }]});
+    let layers = CompiledLayers::compile(&style).0;
+    let plan = layers[0].prepare_properties([Paint::LineWidth, Paint::LineOffset, Paint::LineWidth]).unwrap();
+    let mut ctx = EvalContext::at_zoom(5.);
+    for (state, zoom, width, offset) in [
+        (None, 5., 3., 2.),
+        (Some(json!({"size":9})), 5., 9., 2.),
+        (Some(json!({"offset":4})), 4., 0., 4.),
+        (Some(json!({"offset":4})), 5., 3., 4.),
+        (Some(json!({"size":null})), 5., 1., 2.),
+        (None, 5., 3., 2.),
+    ] {
+        ctx.set_zoom(zoom);
+        let mut globals_input = ctx.globals().clone();
+        globals_input.global_state = state.map(|v| GlobalState::from_values(&v).unwrap());
+        ctx.set_globals(globals_input);
+        let mut scan = plan.scan(ctx.environment());
+        for _ in 0..2 {
+            let row = scan.evaluate(None);
+            assert_eq!(row[0].as_f64(), Some(width));
+            assert_eq!(row[1].as_f64(), Some(offset));
+            assert_eq!(row[2].as_f64(), Some(width));
+        }
+    }
+}
+
+#[test]
 fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
     let style = json!({"state":{"scale":{"default":3},"kind":{"default":"road"}},
     "layers":[{"type":"line","id":"road",
@@ -29,21 +111,16 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
         "line-gap-width":["number",["get","w"]],
         "line-blur":["number",["global-state","missing"],8]
     }}]});
-    let (layers, issues) = StyleCompiler::new(&style).with_dynamic_global_state().compile_with_diagnostics();
+    let (layers, issues) = CompiledLayers::compile(&style);
     assert!(issues.is_empty(), "{issues:?}");
     let layer = &layers[0];
     let filter = layer.filter().unwrap();
     let width = layer.paint(Paint::LineWidth);
     assert!(width.dependencies().contains(Dependencies::GLOBAL_STATE));
     assert!(filter.dependencies().contains(Dependencies::GLOBAL_STATE));
-    let prepared = width.as_expression().unwrap().prepare_zoom(5.);
-    let mut scan = prepared.scan();
+    let mut scan = width.scan();
     let properties = layer.prepare_properties([Paint::LineWidth]).unwrap();
-    let mut props_scan = properties.scan(5.);
-    let mut numbers = width.number_evaluator_at_zoom(5.);
-    let mut partial = LineProgram::build_partial(layer).unwrap();
-    let plan = FilterPlan::compile(std::slice::from_ref(filter), 5.);
-    let mut filters = plan.scan();
+    let plan = FilterPlan::new(std::slice::from_ref(filter));
     let Value::Object(props) = Value::from_json(&json!({"w":7,"kind":"road"})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
     for (state, expected, matches) in [
@@ -53,18 +130,17 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
         (json!({"scale":null,"kind":null}), 4., false),
         (json!({}), 5., true),
     ] {
-        let ctx =
-            EvalCtx::at_zoom(5.).with_feature(&feature).with_global_state(GlobalState::from_values(&state).unwrap());
+        let ctx = EvalContext::at_zoom(5.)
+            .with_feature(&feature)
+            .with_global_state(GlobalState::from_values(&state).unwrap());
+        let mut props_scan = properties.scan(ctx.environment());
+        let mut filters = plan.scan(ctx.environment());
         assert_eq!(width.evaluate(&ctx).as_f64(), Some(expected));
         assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
-        assert_eq!(props_scan.evaluate(&ctx)[0].as_f64(), Some(expected));
-        assert_eq!(numbers.evaluate(&ctx), Some(expected));
-        let line = partial.evaluate(&ctx).unwrap();
-        assert_eq!(line.width, expected);
-        assert_eq!(line.blur, 8.);
+        assert_eq!(props_scan.evaluate(&feature)[0].as_f64(), Some(expected));
         assert!(matches!(filter.evaluate(&ctx), Value::Bool(b) if b == matches));
         let mut out = [!matches];
-        filters.evaluate(&ctx, &mut out);
+        filters.evaluate(&feature, &mut out);
         assert_eq!(out, [matches]);
         out[0] = !matches;
         plan.evaluate_many(&ctx, std::slice::from_ref(&feature), &mut out);
@@ -79,7 +155,7 @@ fn standalone_compilers_distinguish_declarations_from_object_values() {
     let values = GlobalState::from_values(&input).unwrap();
     let expr = json!(["global-state", "vis"]);
     let spec = json!({});
-    let ctx = EvalCtx::at_zoom(0.).with_global_state(values.clone());
+    let ctx = EvalContext::at_zoom(0.).with_global_state(values.clone());
     let read =
         |state| ml_style_vm::compile_expression(&expr, &spec, state).unwrap().try_evaluate(&ctx).unwrap().to_json();
     assert_eq!(read(Some(&declarations)), json!("none"));
@@ -96,10 +172,9 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
         let style = json!({"state":{"kind":{"default":kind}}, "layers":[{
             "id":"transport", "type":"line", "filter":["==",["get","kind"],["global-state","kind"]]
         }]});
-        StyleCompiler::new(&style).with_dynamic_global_state().compile()[0].filter().unwrap().clone()
+        CompiledLayers::compile(&style).0[0].filter().unwrap().clone()
     });
-    let plan = FilterPlan::compile(&filters, 5.);
-    let mut scan = plan.scan();
+    let plan = FilterPlan::new(&filters);
     let table = Arc::new(TagTable::new(
         vec!["kind".into()],
         ["road", "rail"].map(|kind| Value::from_json(&json!(kind))).into(),
@@ -120,12 +195,13 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
         (json!({}), [[true, false], [false, true], [false, false]]),
     ] {
         let state = GlobalState::from_values(&overrides).unwrap();
-        let ctx = EvalCtx::at_zoom(5.).with_global_state(state.clone());
+        let ctx = EvalContext::at_zoom(5.).with_global_state(state.clone());
+        let mut scan = plan.scan(ctx.environment());
         plan.evaluate_many(&ctx, &features, rows.as_flattened_mut());
         for (i, (feature, row)) in features.iter().zip(&rows).enumerate() {
-            let input = EvalCtx::at_zoom(5.).with_global_state(state.clone()).with_feature(feature);
+            let input = EvalContext::at_zoom(5.).with_global_state(state.clone()).with_feature(feature);
             let mut single = [false; 2];
-            scan.evaluate(&input, &mut single);
+            scan.evaluate(feature, &mut single);
             assert_eq!(*row, expected[i % 3]);
             assert_eq!(single, expected[i % 3]);
             for (filter, result) in filters.iter().zip(single) {
@@ -137,7 +213,7 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
 
 #[test]
 fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
-    use ml_style_vm::style::{Document, Severity, lint, validate};
+    use ml_style_vm::style::{Severity, Style, lint, validate};
     let state = json!({"a":5, "b\"c":null, "empty":{}, "ok":{"default":7}});
     let style = json!({"version":8, "sources":{}, "layers":[], "state":state});
     let errors = GlobalState::from_declarations(&state).unwrap_err();
@@ -151,10 +227,10 @@ fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
         assert_eq!(issue.path, format!("state{}", error.path));
         assert_eq!(issue.severity, Severity::Warning);
     }
-    let strict = Document::parse(style.clone()).unwrap();
-    let (doc, issues) = Document::parse_with_diagnostics(style.clone());
+    let strict = Style::parse(style.clone()).unwrap();
+    let (doc, issues) = ml_style_vm::style::StyleCompiler::new().compile(&style).into_parts();
     assert!(issues.is_empty());
-    for loaded in [strict, doc, Document::parse_lenient(style)] {
+    for loaded in [strict, doc, Style::parse_lenient(style)] {
         assert_eq!(loaded.global_state().values().get("ok").unwrap().as_f64(), Some(7.));
         for key in ["a", "b\"c", "empty"] {
             assert!(matches!(loaded.global_state().values().get(key), Some(Value::Null)));
@@ -164,7 +240,7 @@ fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
 
 #[test]
 fn document_snapshot_can_bind_an_independent_filter() {
-    let doc = ml_style_vm::style::Document::parse(json!({
+    let doc = ml_style_vm::style::Style::parse(json!({
         "version": 8, "sources": {}, "layers": [], "state": {"enabled":{"default": true}}
     }))
     .unwrap();
@@ -174,6 +250,40 @@ fn document_snapshot_can_bind_an_independent_filter() {
     )
     .unwrap();
     let state = doc.into_parts().global_state;
-    let ctx = EvalCtx::default().with_global_state(state);
+    let ctx = EvalContext::default().with_global_state(state);
     assert!(matches!(filter.evaluate(&ctx), Value::Bool(true)));
+}
+
+#[test]
+fn filter_and_property_scans_keep_independent_environment_snapshots() {
+    let style = json!({"state":{"scale":{"default":1}},"layers":[
+        {"type":"line","id":"road","filter":["step",["zoom"],false,10,["==",["global-state","scale"],2]],
+         "paint":{"line-width":["interpolate",["linear"],["zoom"],0,0,10,["number",["global-state","scale"]]]}}
+    ]});
+    let layers = CompiledLayers::compile(&style).0;
+    let layer = &layers[0];
+    let filters = FilterPlan::new(std::slice::from_ref(layer.filter().unwrap()));
+    let props = layer.prepare_properties([Paint::LineWidth]).unwrap();
+    let feature = Feature::default();
+    let mut env = ml_style_vm::Environment::at_zoom(5.)
+        .with_filter_zoom(10.)
+        .with_global_state(GlobalState::from_values(&json!({"scale":2})).unwrap());
+    let mut a = (filters.scan(&env), props.scan(&env));
+    env.globals.global_state = None;
+    let mut b = (filters.scan(&env), props.scan(&env));
+    env.globals.zoom = 10.;
+    env.globals.global_state = Some(GlobalState::from_values(&json!({"scale":2})).unwrap());
+    env.filter_zoom = Some(9.);
+    let mut c = (filters.scan(&env), props.scan(&env));
+    for _ in 0..3 {
+        for ((f, p), hit, width) in [(&mut a, true, 1.), (&mut b, false, 0.5), (&mut c, false, 2.)] {
+            let mut out = [!hit];
+            f.evaluate(&feature, &mut out);
+            assert_eq!(out, [hit]);
+            out[0] = !hit;
+            f.evaluate_many(std::slice::from_ref(&feature), &mut out);
+            assert_eq!(out, [hit]);
+            assert_eq!(p.evaluate(&feature)[0].as_f64(), Some(width));
+        }
+    }
 }

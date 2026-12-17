@@ -9,10 +9,12 @@ mod analysis;
 pub(crate) mod batch;
 mod compatibility;
 mod compiler;
+#[cfg(test)]
 mod filtered;
 mod incremental;
 mod migrate;
 mod optimize;
+#[cfg(test)]
 mod prepared;
 mod programs;
 pub(crate) use programs::Syntax;
@@ -26,12 +28,12 @@ mod validation;
 pub use crate::keys::{LayerType, Layout, Light, Paint, Projection, Sky, Terrain, values};
 pub use analysis::{SourceRequirements, StyleRequirements};
 pub use batch::Property;
-pub use compiler::StyleCompiler;
-pub use filtered::{FilteredLayer, MatchedPaint};
-pub use incremental::IncrementalCompiler;
+use compiler::LayerCompiler;
+#[cfg(test)]
+use filtered::FilteredLayer;
+pub use incremental::{Compilation, StyleCompiler};
 pub use migrate::{MigrationReport, migrate};
 pub use optimize::{OptimizationOptions, OptimizationReport, optimize, optimize_with_options};
-pub use prepared::{PreparedDocument, PreparedProperty, PreparedPropertyScan};
 pub use properties::{Declared, Key, PropertyMap, PropertyName};
 pub use root::{RootKey, RootProperties};
 pub use tokens::resolve_tokens;
@@ -77,55 +79,61 @@ fn inherited<'a>(layer: &'a J, parent: Option<&'a J>, key: &str) -> Option<&'a J
 /// }
 /// ```
 #[derive(Debug)]
-pub struct CompiledLayers<T = Layer>(Vec<T>);
+pub struct CompiledLayers(Vec<Layer>);
 
-impl<T> core::ops::Deref for CompiledLayers<T> {
-    type Target = [T];
-    fn deref(&self) -> &[T] {
+impl core::ops::Deref for CompiledLayers {
+    type Target = [Layer];
+    fn deref(&self) -> &[Layer] {
         &self.0
     }
 }
 
-impl<'a, T> IntoIterator for &'a CompiledLayers<T> {
-    type Item = &'a T;
-    type IntoIter = core::slice::Iter<'a, T>;
+impl<'a> IntoIterator for &'a CompiledLayers {
+    type Item = &'a Layer;
+    type IntoIter = core::slice::Iter<'a, Layer>;
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
 }
 
-impl<T> IntoIterator for CompiledLayers<T> {
-    type Item = T;
-    type IntoIter = alloc::vec::IntoIter<T>;
+impl IntoIterator for CompiledLayers {
+    type Item = Layer;
+    type IntoIter = alloc::vec::IntoIter<Layer>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }
 }
 
 impl CompiledLayers {
+    /// Compile just the layer declarations and report dropped properties and filters.
+    /// Use [StyleCompiler::compile] for full source and document validation.
+    pub fn compile(style: &J) -> (Self, Vec<Diagnostic>) {
+        LayerCompiler::new(style).compile_with_diagnostics()
+    }
+
     /// A standalone layer with default properties and both sharing indices set to zero.
     pub fn with_defaults(id: &str, ty: LayerType, source: &str) -> Self {
         Self(vec![Layer::with_defaults(id, ty, source)])
     }
 }
 
-/// A read-only compiled style. Edit the source JSON and use
-/// [`IncrementalCompiler::update`] to recompute dependency and sharing metadata.
+/// A read-only compiled style. Keep the source JSON in the caller and use
+/// [`StyleCompiler::compile`] for successive revisions.
 ///
 /// ```compile_fail
-/// fn reorder(doc: &mut ml_style_vm::style::Document) {
+/// fn reorder(doc: &mut ml_style_vm::style::Style) {
 ///     doc.layers.remove(0);
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// fn replace_state(doc: &mut ml_style_vm::style::Document) {
+/// fn replace_state(doc: &mut ml_style_vm::style::Style) {
 ///     doc.global_state = Default::default();
 /// }
 /// ```
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct Document {
+pub struct Style {
     /// Global lighting, including defaults when the section is present.
     pub(crate) light: Option<RootProperties<Light>>,
     /// Sky colors and atmospheric blending.
@@ -146,11 +154,11 @@ pub struct Document {
     pub(crate) global_state: crate::GlobalState,
 }
 
-/// Owned contents of a consumed [`Document`]. Moving the resources avoids
+/// Owned contents of a consumed [`Style`]. Moving the resources avoids
 /// copying inline source data. Group indices refer to the original layer order.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct DocumentParts {
+pub struct StyleParts {
     /// Global lighting, including defaults when the section is present.
     pub light: Option<RootProperties<Light>>,
     /// Sky colors and atmospheric blending.
@@ -199,7 +207,7 @@ struct CompiledStyle {
     global_state: crate::GlobalState,
 }
 
-impl Document {
+impl Style {
     /// Global lighting, including defaults when the section is present.
     pub fn light(&self) -> Option<&RootProperties<Light>> {
         self.light.as_ref()
@@ -240,14 +248,14 @@ impl Document {
         &self.layers
     }
 
-    /// State bound at compilation. Use [`IncrementalCompiler::update`] to change it.
+    /// Declared defaults. Supply runtime overrides with [`crate::EvalContext::with_global_state`].
     pub fn global_state(&self) -> &crate::GlobalState {
         &self.global_state
     }
 
     /// Transfer ownership of all resources and layer programs without cloning.
-    pub fn into_parts(self) -> DocumentParts {
-        DocumentParts {
+    pub fn into_parts(self) -> StyleParts {
+        StyleParts {
             light: self.light,
             sky: self.sky,
             terrain: self.terrain,
@@ -262,39 +270,34 @@ impl Document {
 
     /// Compile with defaults for invalid properties and no filter for invalid filters.
     /// Skips validation. Use [`Self::parse`] to reject invalid styles.
-    pub fn parse_lenient(style: J) -> Document {
-        let compiler = StyleCompiler::new(&style);
+    pub fn parse_lenient(mut style: J) -> Style {
+        let compiler = LayerCompiler::new(&style);
         let compiled = CompiledStyle {
             geojson: geojson_options(&style, &compiler.global_state().0, |_, _, _| {}),
             sections: root::sections(&style, &compiler.global_state().0, &mut |_, _, _| {}),
             layers: compiler.compile(),
             global_state: compiler.global_state().clone(),
         };
-        Self::assemble(style, compiled)
+        let sources = style.get_mut("sources").map(J::take);
+        Self::assemble(&style, sources, compiled)
     }
 
     /// Validate and compile a complete style using the same checks as [`validate`].
     /// On error, return all diagnostics, including warnings. Warnings alone are accepted.
     ///
-    /// Use [`StyleCompiler::compile`] to compile only the layers without validating the full document.
+    /// Use [`StyleCompiler::compile`] to inspect warnings and reuse programs across edits.
     #[doc(alias = "compile_style")]
-    pub fn parse(style: J) -> Result<Document, crate::Errors<Diagnostic>> {
-        let (compiled, diagnostics) = validation::check(&style, false);
+    pub fn parse(style: impl core::borrow::Borrow<J>) -> Result<Style, crate::Errors<Diagnostic>> {
+        let input = style.borrow();
+        let (compiled, diagnostics) = validation::check(input, false);
         if diagnostics.iter().any(|d| d.severity == Severity::Error) {
             return Err(diagnostics.into());
         }
-        Ok(Self::assemble(style, compiled))
+        Ok(Self::assemble(input, input.get("sources").cloned(), compiled))
     }
 
-    /// Return the same document as [`Self::parse_lenient`] and the same findings as [`validate`]
-    /// in a single compilation. The document uses fallbacks even when errors are present.
-    pub fn parse_with_diagnostics(style: J) -> (Document, Vec<Diagnostic>) {
-        let (compiled, diagnostics) = validation::check(&style, false);
-        (Self::assemble(style, compiled), diagnostics)
-    }
-
-    fn assemble(mut style: J, mut compiled: CompiledStyle) -> Document {
-        let sources = match style.get_mut("sources").map(J::take) {
+    fn assemble(style: &J, sources: Option<J>, mut compiled: CompiledStyle) -> Style {
+        let sources = match sources {
             Some(J::Object(o)) => o
                 .into_iter()
                 .map(|(id, mut src)| {
@@ -311,7 +314,7 @@ impl Document {
             _ => Vec::new(),
         };
         let root::Sections { light, sky, terrain, projection } = compiled.sections;
-        Document {
+        Style {
             light,
             sky,
             terrain,
@@ -358,6 +361,13 @@ impl Sprite {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Layer {
+    pub(crate) data: Arc<LayerData>,
+    pub(crate) layout_group_index: usize,
+    pub(crate) layout_zoom_group_index: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct LayerData {
     pub(crate) id: String,
     /// Layer kind, including names outside the built-in property table.
     pub(crate) ty: LayerType,
@@ -375,69 +385,63 @@ pub struct Layer {
     /// A filter or property failed to compile, or the layer type lacks a reference table.
     /// Static analysis cannot rule out additional feature property reads in this case.
     pub(crate) has_uncompiled_inputs: bool,
-    /// First layer with an equivalent layout declaration and feature selection.
-    /// The comparison uses the original type, source, source layer, filter and layout.
-    pub(crate) layout_group_index: usize,
-    /// First equivalent layout with the same zoom limits. This adds the zoom range
-    /// comparison used for MapLibre layout grouping.
-    pub(crate) layout_zoom_group_index: usize,
 }
 
 impl Layer {
     /// Unique identifier from the style declaration.
     pub fn id(&self) -> &str {
-        &self.id
+        &self.data.id
     }
 
     /// Layer kind, including names outside the built-in property table.
     pub fn layer_type(&self) -> &LayerType {
-        &self.ty
+        &self.data.ty
     }
 
     /// Source identifier, if present.
     pub fn source(&self) -> Option<&str> {
-        self.source.as_deref()
+        self.data.source.as_deref()
     }
 
     /// Source layer within a vector tile.
     pub fn source_layer(&self) -> Option<&str> {
-        self.source_layer.as_deref()
+        self.data.source_layer.as_deref()
     }
 
     /// Inclusive lower zoom bound.
     pub fn min_zoom(&self) -> f64 {
-        self.min_zoom
+        self.data.min_zoom
     }
 
     /// Exclusive upper zoom bound.
     pub fn max_zoom(&self) -> f64 {
-        self.max_zoom
+        self.data.max_zoom
     }
 
     /// `None` when missing or invalid; [`crate::compile_filter`] tells why it is invalid.
     pub fn filter(&self) -> Option<&Arc<Expression>> {
-        self.filter.as_ref()
+        self.data.filter.as_ref()
     }
 
     /// Layout values and their declaration status.
     pub fn layout_properties(&self) -> &PropertyMap<Layout> {
-        &self.layout
+        &self.data.layout
     }
 
     /// Paint values and their declaration status.
     pub fn paint_properties(&self) -> &PropertyMap<Paint> {
-        &self.paint
+        &self.data.paint
     }
 
     /// Whether evaluation requires the coordinates of the current feature.
     pub fn needs_geometry(&self) -> bool {
-        self.needs_geometry
+        self.data.needs_geometry
     }
 
     /// A filter or property failed to compile, or the layer type lacks a reference table.
     /// Static analysis cannot rule out additional feature property reads in this case.
     pub fn has_uncompiled_inputs(&self) -> bool {
-        self.has_uncompiled_inputs
+        self.data.has_uncompiled_inputs
     }
 
     /// Index of the first matching layout in the original compiled layer order.
@@ -456,7 +460,7 @@ impl Layer {
     /// Panics if the property is unavailable. For dynamic keys, call
     /// [`PropertyMap::get`] on [`Self::paint_properties`] instead.
     pub fn paint<'n>(&self, name: impl PropertyName<'n, Paint>) -> &PropValue {
-        &self.paint[name]
+        &self.data.paint[name]
     }
 
     /// Look up a layout property, including its default.
@@ -465,18 +469,17 @@ impl Layer {
     /// Panics if the property is unavailable. For dynamic keys, call
     /// [`PropertyMap::get`] on [`Self::layout_properties`] instead.
     pub fn layout<'n>(&self, name: impl PropertyName<'n, Layout>) -> &PropValue {
-        &self.layout[name]
+        &self.data.layout[name]
     }
 
     /// Check the layer's zoom limits and evaluated visibility setting.
-    /// The context supplies overrides only for layers compiled with
-    /// [`StyleCompiler::with_dynamic_global_state`].
-    pub fn is_hidden(&self, ctx: &crate::EvalCtx) -> bool {
-        let zoom = ctx.globals.zoom;
-        if zoom < self.min_zoom || zoom >= self.max_zoom {
+    /// Context state overrides the declared defaults.
+    pub fn is_hidden(&self, ctx: &crate::EvalContext) -> bool {
+        let zoom = ctx.environment.globals.zoom;
+        if zoom < self.data.min_zoom || zoom >= self.data.max_zoom {
             return true;
         }
-        let Some(visibility) = self.layout.get(Layout::Visibility) else { return false };
+        let Some(visibility) = self.data.layout.get(Layout::Visibility) else { return false };
         matches!(visibility.evaluate(ctx), Value::String(s) if values::Visibility::parse(&s) == Some(values::Visibility::None))
     }
 }
@@ -490,11 +493,11 @@ pub(crate) trait Builtin: Key {
 mod wire_schema {
     use super::*;
     use crate::archive::{Reader, Result, Wire, Writer};
-    record!(Document { light, sky, terrain, projection, sources, sprites, glyphs, layers, global_state });
+    record!(Style { light, sky, terrain, projection, sources, sprites, glyphs, layers, global_state });
 
     record!(Sprite { id, url });
 
-    record!(Layer {
+    record!(LayerData {
         id,
         ty,
         source,
@@ -505,16 +508,28 @@ mod wire_schema {
         layout,
         paint,
         needs_geometry,
-        has_uncompiled_inputs,
-        layout_group_index,
-        layout_zoom_group_index
+        has_uncompiled_inputs
     });
 
-    impl Document {
+    impl Wire for Arc<LayerData> {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            self.as_ref().put(w)
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            Ok(Arc::new(LayerData::get(r)?))
+        }
+    }
+
+    record!(Layer { data, layout_group_index, layout_zoom_group_index });
+
+    impl Style {
         pub(crate) fn valid(&self) -> bool {
             self.layers.iter().enumerate().all(|(i, l)| {
-                let ty = l.ty.index();
-                l.layout_group_index <= i && l.layout_zoom_group_index <= i && l.layout.valid(ty) && l.paint.valid(ty)
+                let ty = l.data.ty.index();
+                l.layout_group_index <= i
+                    && l.layout_zoom_group_index <= i
+                    && l.data.layout.valid(ty)
+                    && l.data.paint.valid(ty)
             })
         }
     }

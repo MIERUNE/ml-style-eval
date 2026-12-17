@@ -1,5 +1,5 @@
 //! Synthetic line features for the optional GSI standard style workload.
-use super::{Document, Feature, FilterPlan, Properties, Value, black_box, compare_filters, json, now, report};
+use super::{Feature, FilterPlan, Properties, Style, Value, black_box, compare_filters, json, now, report};
 use ml_style_vm::GeometryType;
 use ml_style_vm::TagTable;
 use std::sync::Arc;
@@ -39,7 +39,7 @@ fn feature(layer: &str, zoom: f64, i: usize) -> Feature {
         .with_geometry_type(GeometryType::LineString)
 }
 
-pub fn measure(doc: &Document) {
+pub fn measure(doc: &Style) {
     for zoom in [12., 15., 17.] {
         for name in ["RdCL", "RailCL"] {
             let filters: Vec<_> = doc
@@ -56,7 +56,7 @@ pub fn measure(doc: &Document) {
             let mut times = [0.; 9];
             for time in &mut times {
                 let start = now();
-                let plan = FilterPlan::compile(&filters, zoom);
+                let plan = FilterPlan::new(&filters);
                 *time = now() - start;
                 black_box(plan);
             }

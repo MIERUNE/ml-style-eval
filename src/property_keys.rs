@@ -1,7 +1,7 @@
 //! Static analysis of feature property reads on the compiled tree.
 
 use crate::property::PropertyRepr;
-use crate::style::{Document, Layer, Layout, token_ranges};
+use crate::style::{Layer, Layout, Style, token_ranges};
 use crate::{Dependencies, Expr, Expression, Node, PropValue, Value};
 use alloc::borrow::ToOwned;
 use alloc::string::String;
@@ -128,18 +128,18 @@ impl Layer {
     }
 
     fn collect_keys(&self, keys: &mut BTreeSet<String>) -> Option<()> {
-        if self.has_uncompiled_inputs {
+        if self.data.has_uncompiled_inputs {
             return None;
         }
-        if let Some(filter) = &self.filter {
+        if let Some(filter) = &self.data.filter {
             filter.collect_keys(keys)?;
         }
-        for value in self.layout.values().chain(self.paint.values()) {
+        for value in self.data.layout.values().chain(self.data.paint.values()) {
             value.collect_keys(keys)?;
         }
         for key in [Layout::TextField, Layout::IconImage] {
-            if let Some(value) = self.layout.get(key)
-                && self.layout.resolves_tokens(key)
+            if let Some(value) = self.data.layout.get(key)
+                && self.data.layout.resolves_tokens(key)
             {
                 value.collect_tokens(keys)?;
             }
@@ -148,7 +148,7 @@ impl Layer {
     }
 }
 
-impl Document {
+impl Style {
     /// Keys read by layers for this exact source and source layer over a half-open
     /// range of **style** zooms. Pass `None` for layers without `source-layer`.
     /// Includes all branches of intersecting layers regardless of visibility.
@@ -190,9 +190,9 @@ impl Document {
         zooms: Range<f64>,
     ) -> impl Iterator<Item = &'a Layer> {
         self.layers.iter().filter(move |layer| {
-            layer.source.as_deref() == Some(source)
-                && layer.source_layer.as_deref() == source_layer
-                && layer.min_zoom.max(zooms.start) < layer.max_zoom.min(zooms.end)
+            layer.data.source.as_deref() == Some(source)
+                && layer.data.source_layer.as_deref() == source_layer
+                && layer.data.min_zoom.max(zooms.start) < layer.data.max_zoom.min(zooms.end)
         })
     }
 }

@@ -5,14 +5,15 @@
 //! defaults already hold the merged values. Every evaluation object is built once and
 //! reused across state changes to expose stale caches.
 use ml_style_vm::{
-    EvalCtx, Feature, GeometryType, GlobalState, Properties, TagTable, Value,
-    analysis::Dependencies,
-    plan::{FilterBatch, FilterPlan, LayerPlan, LineProgram, PartialLinePlan},
-    style::{Document, IncrementalCompiler, Layer, Paint, StyleCompiler},
+    EvalContext, Feature, GeometryType, GlobalState, Properties, TagTable, Value,
+    plan::{FilterPlan, LayerPlan},
+    style::{CompiledLayers, Layer, Paint, Style, StyleCompiler},
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
 
+#[cfg(feature = "internal-testing")]
+use ml_style_vm::{analysis::Dependencies, plan::FilterBatch};
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -209,13 +210,6 @@ fn key(v: &Value) -> String {
     format!("{}", v.to_json())
 }
 
-fn num(v: Option<f64>) -> String {
-    match v {
-        Some(x) => key(&Value::Number(x)),
-        None => "none".into(),
-    }
-}
-
 fn paint_keys(layer: &Layer) -> Vec<Paint> {
     [
         Paint::LineWidth,
@@ -253,6 +247,7 @@ fn merged_state(
     merged
 }
 
+#[cfg(feature = "internal-testing")]
 fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_vm::Expression {
     oracle.iter().filter_map(|l| l.filter()).nth(i).unwrap()
 }
@@ -260,70 +255,37 @@ fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_vm::Expression {
 #[test]
 fn dynamic_overrides_match_static_recompilation() {
     let mut checked = 0usize;
-    let mut line_used = 0usize;
+    #[cfg(feature = "internal-testing")]
     let mut batch_used = 0usize;
     for seed in 1..=40u64 {
         let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let base = build_style(&mut r, 12);
         let defaults = random_state(&mut r);
         let style = with_state(&base, &defaults);
-        let dynamic = StyleCompiler::new(&style).with_dynamic_global_state();
-        let layers = dynamic.compile();
-        let filtered = dynamic.compile_filtered();
+        let layers = CompiledLayers::compile(&style).0;
         let feats = features(&mut r, 16);
         let zooms = [5.0, 5.5, 12.0];
 
         let filters: Vec<_> = layers.iter().filter_map(|l| l.filter().cloned()).collect();
-        let plans: Vec<_> = zooms.iter().map(|&z| FilterPlan::compile(&filters, z)).collect();
-        let mut filter_scans: Vec<_> = plans.iter().map(|p| p.scan()).collect();
+        let filter_plan = FilterPlan::new(&filters);
         let pkeys: Vec<Vec<Paint>> = layers.iter().map(paint_keys).collect();
         let prop_plans: Vec<_> =
             layers.iter().zip(&pkeys).map(|(l, k)| l.prepare_properties(k.clone()).unwrap()).collect();
-        let mut prop_scans: Vec<Vec<_>> =
-            zooms.iter().map(|&z| prop_plans.iter().map(|p| p.scan(z)).collect()).collect();
-        let prepared: Vec<Vec<Vec<_>>> = zooms
-            .iter()
-            .map(|&z| {
-                layers
-                    .iter()
-                    .zip(&pkeys)
-                    .map(|(l, ks)| ks.iter().map(|k| l.paint(*k).as_expression().map(|e| e.prepare_zoom(z))).collect())
-                    .collect()
-            })
-            .collect();
-        let mut prepared_scans: Vec<Vec<Vec<_>>> = prepared
-            .iter()
-            .map(|z| z.iter().map(|l| l.iter().map(|p| p.as_ref().map(|p| p.scan())).collect()).collect())
-            .collect();
+        let mut property_scans: Vec<Vec<_>> =
+            layers.iter().zip(&pkeys).map(|(l, ks)| ks.iter().map(|k| l.paint(*k).scan()).collect()).collect();
         let mut expr_scans: Vec<Vec<_>> = layers
             .iter()
             .zip(&pkeys)
             .map(|(l, ks)| ks.iter().map(|k| l.paint(*k).as_expression().map(|e| e.scan())).collect())
             .collect();
-        let mut number_evals: Vec<Vec<Vec<_>>> = zooms
-            .iter()
-            .map(|&z| {
-                layers
-                    .iter()
-                    .zip(&pkeys)
-                    .map(|(l, ks)| ks.iter().map(|k| l.paint(*k).number_evaluator_at_zoom(z)).collect())
-                    .collect()
-            })
-            .collect();
-        let line_full: Vec<_> = layers.iter().map(LineProgram::build).collect();
-        let line_at: Vec<Vec<_>> =
-            zooms.iter().map(|&z| layers.iter().map(|l| LineProgram::build_at_zoom(l, z)).collect()).collect();
-        let partial_plans: Vec<_> = layers.iter().map(PartialLinePlan::build).collect();
-        let mut partial_scans: Vec<_> = partial_plans.iter().map(|p| p.as_ref().map(|p| p.scan())).collect();
         let width = vec![Paint::LineWidth];
         let line_layers: Vec<&Layer> =
             layers.iter().filter(|l| l.paint_properties().get(Paint::LineWidth).is_some()).collect();
-        let layer_plan = LayerPlan::from_layers(line_layers.iter().copied(), width.clone(), 5.0).unwrap();
-        let filtered_line: Vec<_> =
-            filtered.iter().filter(|l| l.layer().paint_properties().get(Paint::LineWidth).is_some()).collect();
-        let filtered_plan = LayerPlan::new(filtered_line.iter().copied(), width, 5.0).unwrap();
-        let mut layer_scans = [layer_plan.scan(5.0), filtered_plan.scan(5.0)];
+        let layer_plan = LayerPlan::new(line_layers.iter().copied(), width.clone()).unwrap();
+
+        #[cfg(feature = "internal-testing")]
         let refs: Vec<_> = filters.iter().map(|f| &**f).collect();
+        #[cfg(feature = "internal-testing")]
         let batches = FilterBatch::compile(&refs);
 
         // Include repeats and the empty override to catch values left over from earlier states.
@@ -333,18 +295,29 @@ fn dynamic_overrides_match_static_recompilation() {
         states.push(serde_json::Map::new());
 
         for st in &states {
-            let oracle = StyleCompiler::new(&with_state(&base, &merged_state(&defaults, st))).compile();
+            let oracle = CompiledLayers::compile(&with_state(&base, &merged_state(&defaults, st))).0;
             let state = GlobalState::from_values(&J::Object(st.clone())).unwrap();
-            for (zi, &z) in zooms.iter().enumerate() {
+            let env = ml_style_vm::Environment::at_zoom(5.).with_global_state(state.clone());
+            let mut layer_scans = [layer_plan.scan(&env)];
+            for &z in &zooms {
+                let env = ml_style_vm::Environment::at_zoom(z).with_global_state(state.clone());
+                let mut filter_scan = filter_plan.scan(&env);
+                let mut prop_scans: Vec<_> = prop_plans.iter().map(|p| p.scan(&env)).collect();
                 for (l, o) in layers.iter().zip(&oracle) {
-                    let ctx = EvalCtx::at_zoom(z).with_global_state(state.clone());
-                    assert_eq!(l.is_hidden(&ctx), o.is_hidden(&EvalCtx::at_zoom(z)), "seed {seed} {} {st:?}", l.id());
+                    let ctx = EvalContext::at_zoom(z).with_global_state(state.clone());
+                    assert_eq!(
+                        l.is_hidden(&ctx),
+                        o.is_hidden(&EvalContext::at_zoom(z)),
+                        "seed {seed} {} {st:?}",
+                        l.id()
+                    );
                 }
                 // Batches never take state filters, so they need no state.
+                #[cfg(feature = "internal-testing")]
                 if z == 5.0 {
                     for (range, batch) in &batches {
                         for f in &feats {
-                            let octx = EvalCtx::at_zoom(z).with_feature(f);
+                            let octx = EvalContext::at_zoom(z).with_feature(f);
                             let geometry = f.geometry_type.unwrap_or(GeometryType::Unknown);
                             let result = batch.evaluate(z, geometry, &f.properties);
                             for (slot, i) in batch.slots().zip(range.clone()) {
@@ -361,53 +334,32 @@ fn dynamic_overrides_match_static_recompilation() {
                     }
                 }
                 let mut many = vec![false; filters.len() * feats.len()];
-                plans[zi].evaluate_many(&EvalCtx::at_zoom(z).with_global_state(state.clone()), &feats, &mut many);
+                filter_plan.evaluate_many(&EvalContext::at_zoom(z).with_global_state(state.clone()), &feats, &mut many);
                 for (fi, f) in feats.iter().enumerate() {
-                    let ctx = EvalCtx::at_zoom(z).with_feature(f).with_global_state(state.clone());
-                    let octx = EvalCtx::at_zoom(z).with_feature(f);
+                    let ctx = EvalContext::at_zoom(z).with_feature(f).with_global_state(state.clone());
+                    let octx = EvalContext::at_zoom(z).with_feature(f);
                     let want: Vec<bool> =
                         oracle.iter().filter_map(|l| l.filter()).map(|e| e.evaluate(&octx).is_truthy()).collect();
                     let direct: Vec<bool> = filters.iter().map(|e| e.evaluate(&ctx).is_truthy()).collect();
                     let mut scanned = vec![false; filters.len()];
-                    filter_scans[zi].evaluate(&ctx, &mut scanned);
+                    filter_scan.evaluate(f, &mut scanned);
                     let msg = format!("seed {seed} z{z} feature {fi} {st:?}");
                     assert_eq!(direct, want, "filter {msg}");
                     assert_eq!(scanned, want, "filter scan {msg}");
                     assert_eq!(&many[fi * filters.len()..(fi + 1) * filters.len()], &want[..], "filter many {msg}");
 
                     for (li, (l, o)) in layers.iter().zip(&oracle).enumerate() {
-                        let props = prop_scans[zi][li].evaluate(&ctx).to_vec();
+                        let props = prop_scans[li].evaluate(f).to_vec();
                         for (ki, k) in pkeys[li].iter().enumerate() {
                             let want = key(&o.paint(*k).evaluate(&octx));
                             let msg = format!("{} {k:?} {msg}", l.id());
                             assert_eq!(key(&l.paint(*k).evaluate(&ctx)), want, "direct {msg}");
                             assert_eq!(key(&props[ki]), want, "property scan {msg}");
-                            if let Some(p) = &prepared[zi][li][ki] {
-                                assert_eq!(key(&p.evaluate(&ctx)), want, "prepared {msg}");
-                            }
-                            if let Some(s) = prepared_scans[zi][li][ki].as_mut() {
-                                assert_eq!(key(&s.evaluate(&ctx)), want, "prepared scan {msg}");
-                            }
+                            assert_eq!(key(&property_scans[li][ki].evaluate(&ctx)), want, "single property scan {msg}");
                             if let Some(s) = expr_scans[li][ki].as_mut() {
                                 assert_eq!(key(&s.evaluate(&ctx)), want, "expression scan {msg}");
                             }
-                            if let Some(n) = number_evals[zi][li][ki].evaluate(&ctx) {
-                                assert_eq!(num(Some(n)), want, "number {msg}");
-                            }
                             checked += 1;
-                        }
-                        let Some(want) = o.paint_properties().get(Paint::LineWidth).map(|p| key(&p.evaluate(&octx)))
-                        else {
-                            continue;
-                        };
-                        let widths = [
-                            line_full[li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
-                            line_at[zi][li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
-                            partial_scans[li].as_mut().map(|s| s.evaluate(&ctx).map(|v| v.width)),
-                        ];
-                        for w in widths.into_iter().flatten().flatten() {
-                            assert_eq!(num(Some(w)), want, "line width {} {msg}", l.id());
-                            line_used += 1;
                         }
                     }
                     // Layer scans were prepared at zoom 5.
@@ -420,22 +372,8 @@ fn dynamic_overrides_match_static_recompilation() {
                             .collect();
                         for scan in &mut layer_scans {
                             let mut seen = Vec::new();
-                            scan.evaluate(&ctx, |i, v| seen.push((line_layers[i].id().to_string(), key(&v[0]))));
+                            scan.evaluate(f, |i, v| seen.push((line_layers[i].id().to_string(), key(&v[0])))).unwrap();
                             assert_eq!(seen, want, "layer scan {msg}");
-                        }
-                        for l in &filtered {
-                            let o = oracle.iter().find(|o| o.id() == l.layer().id()).unwrap();
-                            match l.select(&ctx) {
-                                None => {
-                                    assert!(o.filter().is_some_and(|f| !f.evaluate(&octx).is_truthy()), "select {msg}")
-                                }
-                                Some(m) => {
-                                    for k in paint_keys(o) {
-                                        let want = key(&o.paint(k).evaluate(&octx));
-                                        assert_eq!(key(&m.evaluate(k).unwrap()), want, "selected {k:?} {msg}");
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -443,49 +381,48 @@ fn dynamic_overrides_match_static_recompilation() {
         }
     }
     // Guard against a generator change that silently skips the batch paths.
-    assert!(checked > 100_000 && line_used > 1_000 && batch_used > 0, "{checked} {line_used} {batch_used}");
+    assert!(checked > 100_000);
+    #[cfg(feature = "internal-testing")]
+    assert!(batch_used > 0, "{checked} {batch_used}");
 }
 
 #[test]
-fn static_compile_ignores_context_state() {
+fn override_scans_match_recompiled_defaults() {
     for seed in 1..=10u64 {
         let mut r = Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let base = build_style(&mut r, 10);
         let defaults = random_state(&mut r);
-        let layers = StyleCompiler::new(&with_state(&base, &defaults)).compile();
+        let layers = CompiledLayers::compile(&with_state(&base, &defaults)).0;
         let feats = features(&mut r, 24);
         let filters: Vec<_> = layers.iter().filter_map(|l| l.filter().cloned()).collect();
-        let plan = FilterPlan::compile(&filters, 5.0);
-        let mut scan = plan.scan();
-        let line: Vec<_> = layers.iter().map(LineProgram::build).collect();
+        let plan = FilterPlan::new(&filters);
+
         for _ in 0..4 {
             let st = random_state(&mut r);
             let state = GlobalState::from_values(&J::Object(st.clone())).unwrap();
-            for l in &layers {
-                let hidden = l.is_hidden(&EvalCtx::at_zoom(5.0).with_global_state(state.clone()));
-                assert_eq!(hidden, l.is_hidden(&EvalCtx::at_zoom(5.0)), "seed {seed} {st:?}");
+            let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(5.).with_global_state(state.clone()));
+            let oracle = CompiledLayers::compile(&with_state(&base, &merged_state(&defaults, &st))).0;
+            for (l, o) in layers.iter().zip(&oracle) {
+                let hidden = l.is_hidden(&EvalContext::at_zoom(5.0).with_global_state(state.clone()));
+                assert_eq!(hidden, o.is_hidden(&EvalContext::at_zoom(5.0)), "seed {seed} {st:?}");
             }
             for f in &feats {
-                let plain = EvalCtx::at_zoom(5.0).with_feature(f);
-                let ctx = EvalCtx::at_zoom(5.0).with_feature(f).with_global_state(state.clone());
-                let want: Vec<bool> = filters.iter().map(|e| e.evaluate(&plain).is_truthy()).collect();
+                let plain = EvalContext::at_zoom(5.0).with_feature(f);
+                let ctx = EvalContext::at_zoom(5.0).with_feature(f).with_global_state(state.clone());
+                let want: Vec<bool> =
+                    oracle.iter().filter_map(|l| l.filter()).map(|e| e.evaluate(&plain).is_truthy()).collect();
                 let mut got = vec![false; filters.len()];
-                scan.evaluate(&ctx, &mut got);
+                scan.evaluate(f, &mut got);
                 assert_eq!(got, want, "filter scan seed {seed} {st:?}");
                 let direct: Vec<bool> = filters.iter().map(|e| e.evaluate(&ctx).is_truthy()).collect();
                 assert_eq!(direct, want, "filter seed {seed} {st:?}");
-                for (l, p) in layers.iter().zip(&line) {
+                for (l, o) in layers.iter().zip(&oracle) {
                     for k in paint_keys(l) {
                         assert_eq!(
                             key(&l.paint(k).evaluate(&ctx)),
-                            key(&l.paint(k).evaluate(&plain)),
+                            key(&o.paint(k).evaluate(&plain)),
                             "{k:?} seed {seed}"
                         );
-                    }
-                    if let (Some(p), Some(w)) = (p, l.paint_properties().get(Paint::LineWidth))
-                        && let Some(v) = p.evaluate(&ctx)
-                    {
-                        assert_eq!(num(Some(v.width)), key(&w.evaluate(&plain)), "line width seed {seed}");
                     }
                 }
             }
@@ -497,7 +434,7 @@ fn static_compile_ignores_context_state() {
 // document from the incremental compiler must evaluate like a fresh parse.
 #[test]
 fn incremental_revisions_match_fresh_parses() {
-    let mut compiler = IncrementalCompiler::default();
+    let mut compiler = StyleCompiler::default();
     let mut r = Rng(0x5851_f42d_4c95_7f2d);
     let mut style = with_state(&build_style(&mut r, 12), &random_state(&mut r));
     let mut reused = 0;
@@ -512,18 +449,18 @@ fn incremental_revisions_match_fresh_parses() {
             4 if n > 4 => drop(layers.remove((r.next() as usize) % n)),
             _ => layers[(r.next() as usize) % n]["layout"]["visibility"] = visibility_expr(&mut r),
         }
-        let (doc, _) = compiler.update(style.clone());
+        let (doc, _) = compiler.compile(&style).into_parts();
         reused += compiler.reused_expressions();
-        let fresh = Document::parse_lenient(style.clone());
+        let fresh = Style::parse_lenient(style.clone());
         assert_eq!(doc.layers().len(), fresh.layers().len());
         let feats = features(&mut r, 16);
         for (a, b) in doc.layers().iter().zip(fresh.layers()) {
             assert_eq!(a.id(), b.id());
             for z in [5.0, 12.0] {
                 let msg = format!("revision {revision} {} z{z}", a.id());
-                assert_eq!(a.is_hidden(&EvalCtx::at_zoom(z)), b.is_hidden(&EvalCtx::at_zoom(z)), "{msg}");
+                assert_eq!(a.is_hidden(&EvalContext::at_zoom(z)), b.is_hidden(&EvalContext::at_zoom(z)), "{msg}");
                 for f in &feats {
-                    let ctx = EvalCtx::at_zoom(z).with_feature(f);
+                    let ctx = EvalContext::at_zoom(z).with_feature(f);
                     let filter = |l: &Layer| l.filter().map(|e| e.evaluate(&ctx).is_truthy());
                     assert_eq!(filter(a), filter(b), "filter {msg}");
                     for k in paint_keys(b) {

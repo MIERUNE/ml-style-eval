@@ -1,7 +1,7 @@
 //! Lower checked expressions to portable bytecode. Unsupported expressions and
 //! failed runtime guards fall back to the original evaluator.
 use super::{
-    EvalCtx, Expr, Interpolation, Node, Object, Type, Value,
+    EvalContext, Expr, Interpolation, Node, Object, Type, Value,
     expr::{Cases, CmpOp, MAX_INLINE_ITEMS},
 };
 use crate::GeometryType;
@@ -230,12 +230,12 @@ impl Program {
         Some(Arc::new(Self { inputs, kind, ramp, function }))
     }
     #[cfg(test)]
-    pub(super) fn eval(&self, ctx: &EvalCtx) -> Option<Value> {
-        self.eval_with(ctx, ctx.globals.zoom, Palette::Direct, None, None)
+    pub(super) fn eval(&self, ctx: &EvalContext) -> Option<Value> {
+        self.eval_with(ctx, ctx.environment.globals.zoom, Palette::Direct, None, None)
     }
     fn eval_with(
         &self,
-        ctx: &EvalCtx,
+        ctx: &EvalContext,
         zoom_input: f64,
         palette: Palette<'_>,
         local: Option<&mut tile_inputs::BoundDictionary>,
@@ -286,13 +286,13 @@ fn same_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-pub(super) fn dispatch(expression: &super::Expression, ctx: &EvalCtx) -> Option<Value> {
+pub(super) fn dispatch(expression: &super::Expression, ctx: &EvalContext) -> Option<Value> {
     dispatch_local(expression, ctx, None, Palette::Direct)
 }
 
 pub(super) fn dispatch_local(
     expression: &super::Expression,
-    ctx: &EvalCtx,
+    ctx: &EvalContext,
     local: Option<&mut tile_inputs::BoundDictionary>,
     palette: Palette<'_>,
 ) -> Option<Value> {
@@ -307,12 +307,12 @@ pub(super) fn dispatch_local(
         label::verify(&text, expression.eval_tree(ctx).unwrap());
         return Some(Value::Formatted(Arc::new(crate::value::Formatted::from(text))));
     }
-    dispatch_with(expression, ctx, ctx.globals.zoom, expression.compiled.as_deref(), palette, local)
+    dispatch_with(expression, ctx, ctx.environment.globals.zoom, expression.compiled.as_deref(), palette, local)
 }
 
 pub(super) fn dispatch_with(
     expression: &super::Expression,
-    ctx: &EvalCtx,
+    ctx: &EvalContext,
     zoom_input: f64,
     program: Option<&Program>,
     palette: Palette<'_>,

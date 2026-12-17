@@ -1,5 +1,5 @@
 use ml_style_vm::GeometryType;
-use ml_style_vm::{CanonicalTileId, EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalContext, Expression, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -50,7 +50,7 @@ fn run(exprs: &[Expression], tables: &[Arc<TagTable>], order: &[usize]) -> Vec<S
             feature = feature.with_geometry(vec![vec![[(f * 200) as f64, (t * 1000) as f64]]]);
 
             for (i, e) in exprs.iter().enumerate() {
-                let mut ctx = EvalCtx::at_zoom((t % 3) as f64).with_feature(&feature);
+                let mut ctx = EvalContext::at_zoom((t % 3) as f64).with_feature(&feature);
                 ctx.canonical = Some(CanonicalTileId { z: (t % 3) as u8, x: 0, y: 0 });
 
                 let result = e.evaluate(&ctx);
@@ -84,23 +84,21 @@ fn shared_expressions_match_sequential_results() {
 #[test]
 fn traits() {
     use ml_style_vm::{
-        GlobalState, NumberEvaluator, ParseErrors, PreparedExpression, PropValue,
-        plan::{FilterBatch, FilterPlan, LayerPlan, LineProgram, PropertyPlan},
+        ExpressionScan, GlobalState, ParseErrors, PropValue,
+        plan::{FilterPlan, LayerPlan, PropertyPlan},
         source::Source,
-        style::{Document, IncrementalCompiler, Layer, PreparedDocument, PreparedProperty, StyleCompiler},
+        style::{Compilation, Layer, Style, StyleCompiler},
     };
     fn share<T: Send + Sync>() {}
-    share::<Document>();
-    share::<PreparedDocument>();
-    share::<PreparedExpression>();
-    share::<PreparedProperty>();
-    share::<IncrementalCompiler>();
+    share::<Style>();
+    share::<ExpressionScan>();
+    share::<Compilation>();
     share::<Expression>();
     share::<Layer>();
     share::<StyleCompiler>();
     share::<FilterPlan>();
-    share::<FilterBatch>();
-    share::<LineProgram>();
+    #[cfg(feature = "internal-testing")]
+    share::<ml_style_vm::plan::FilterBatch>();
     share::<Feature>();
     share::<Value>();
     share::<GlobalState>();
@@ -108,13 +106,12 @@ fn traits() {
     share::<PropertyPlan>();
     share::<Source>();
     share::<ParseErrors>();
-    share::<NumberEvaluator>();
     share::<PropValue>();
 }
 
 #[test]
 fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
-    use ml_style_vm::style::{Document, Paint};
+    use ml_style_vm::style::{Paint, Style};
     let width = json!([
         "interpolate",
         ["linear"],
@@ -124,16 +121,12 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
         18,
         ["match", ["get", "class"], "road", 6, "rail", 4, 2]
     ]);
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[
         {"id":"a","type":"line","paint":{"line-width":width}},
         {"id":"b","type":"line","paint":{"line-width":width}}
     ]}));
-    let prepared = doc.prepare_zoom(14.);
-    let properties = [0, 1].map(|i| prepared.property(doc.layers()[i].paint(Paint::LineWidth)));
-    let widths = [0, 1].map(|i| {
-        let e = doc.layers()[i].paint(Paint::LineWidth).as_expression().unwrap();
-        prepared.expression(e)
-    });
+    let properties = [0, 1].map(|i| doc.layers()[i].paint(Paint::LineWidth));
+    let widths = properties.map(|p| p.as_expression().unwrap());
     let tiles = tables();
     let barrier = std::sync::Barrier::new(8);
     std::thread::scope(|scope| {
@@ -150,7 +143,7 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
                     for row in 0..40 {
                         let start = row * 4;
                         let f = Feature::new(Properties::tags(tiles[t].clone(), start..start + 4));
-                        let mut ctx = EvalCtx::default().with_feature(&f);
+                        let mut ctx = EvalContext::default().with_feature(&f);
                         let low = f64::from(row % 5 * 10) + t as f64;
                         let high = match (row as usize + t) % 5 {
                             0 => 6.,
@@ -158,14 +151,14 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
                             _ => 2.,
                         };
                         for (zoom, expected) in [(14., (low + high) / 2.), (10., low), (18., high)] {
-                            ctx.globals.zoom = zoom;
+                            ctx.set_zoom(zoom);
                             assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
                             assert_eq!(property_scan.evaluate(&ctx).as_f64(), Some(expected));
                         }
                     }
                 }
-                let mut ctx = EvalCtx::default();
-                ctx.globals.zoom = 14.;
+                let mut ctx = EvalContext::default();
+                ctx.set_zoom(14.);
                 assert!(scan.try_evaluate(&ctx).is_err());
                 assert_eq!(scan.evaluate(&ctx).as_f64(), Some(1.));
             });

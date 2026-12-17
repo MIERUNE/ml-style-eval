@@ -23,43 +23,22 @@ impl Layer {
             &mut Programs::default(),
             &mut |_, _| {},
         );
-        layer.id = id.to_string();
-        layer.source = Some(source.to_string());
+        let data = Arc::get_mut(&mut layer.data).unwrap();
+        data.id = id.to_string();
+        data.source = Some(source.to_string());
         layer
     }
 }
 
-/// Compile style layers using the document's initial state and inherited declarations.
-///
-/// For full-document validation and compilation, use [`Document::parse`](super::Document::parse).
-///
-/// The compiler borrows the style. Compiled layers own their data and can outlive it.
-///
-/// The built-in reference supplies property types and defaults for supported layers.
-///
-/// ```
-/// use ml_style_vm::{Value, style::{Paint, StyleCompiler}};
-/// use serde_json::json;
-///
-/// let style = json!({
-///     "version": 8,
-///     "layers": [{"id": "water", "type": "fill", "paint": {"fill-opacity": 0.6}}]
-/// });
-/// let compiled = StyleCompiler::new(&style);
-/// let water = &compiled.compile()[0];
-/// let opacity = water.paint(Paint::FillOpacity).evaluate(&ml_style_vm::EvalCtx::at_zoom(8.));
-/// assert!(matches!(opacity, Value::Number(value) if value == 0.6));
-/// ```
-pub struct StyleCompiler<'a> {
+pub struct LayerCompiler<'a> {
     spec: Option<&'a J>,
     layers: &'a [J],
     pub(super) parents: LayerRefs<'a>,
     state: GlobalState,
     separate_state: Option<J>,
-    dynamic: bool,
 }
 
-impl<'a> StyleCompiler<'a> {
+impl<'a> LayerCompiler<'a> {
     /// Borrow layer definitions and use the built-in property reference.
     pub fn new(style: &'a J) -> Self {
         Self::build(style, None)
@@ -82,16 +61,7 @@ impl<'a> StyleCompiler<'a> {
             .values()
             .any(|v| matches!(v, Value::Array(_) | Value::Object(_)))
             .then(|| J::Object(state.iter().map(|(key, value)| (key.to_string(), value.to_json())).collect()));
-        Self { spec, layers, parents, state: GlobalState(Arc::new(state)), separate_state, dynamic: false }
-    }
-
-    /// Leave global state reads dynamic in layer properties and filters.
-    /// Each key supplied by the evaluation context overrides the declared default,
-    /// including explicit nulls. By default the compiler binds the declared values.
-    #[must_use]
-    pub fn with_dynamic_global_state(mut self) -> Self {
-        self.dynamic = true;
-        self
+        Self { spec, layers, parents, state: GlobalState(Arc::new(state)), separate_state }
     }
 
     /// The initial values declared by the style.
@@ -100,9 +70,6 @@ impl<'a> StyleCompiler<'a> {
     }
 
     fn expression_state(&self) -> ExpressionState<'_> {
-        if self.dynamic {
-            return ExpressionState::Dynamic(&self.state.0);
-        }
         match &self.separate_state {
             Some(state) => ExpressionState::Separate(state),
             None => ExpressionState::Shared(&self.state.0),
@@ -120,14 +87,15 @@ impl<'a> StyleCompiler<'a> {
     /// features passing each layer's filter. Recompile after editing the style.
     /// Custom property references use the original programs throughout.
     /// Sharing indices refer to the returned collection, as in [`Self::compile`].
-    pub fn compile_filtered(&self) -> CompiledLayers<super::FilteredLayer> {
+    #[cfg(test)]
+    pub fn compile_filtered(&self) -> Vec<super::FilteredLayer> {
         let mut plans = super::filtered::Specializations::default();
         let layers = self.compile_layers(None, &mut |_, _, _| {}, |_, i, layer, paint| {
             if self.spec.is_none() {
                 plans.collect(i, layer, paint);
             }
         });
-        CompiledLayers(plans.compile(layers))
+        plans.compile(layers)
     }
 
     /// The layers, as [`compile`](Self::compile) returns them, and the problems compiling them:
@@ -167,6 +135,7 @@ impl<'a> StyleCompiler<'a> {
     }
 
     /// The problems [`compile_with_diagnostics`](Self::compile_with_diagnostics) reports.
+    #[cfg(test)]
     pub fn layer_diagnostics(&self) -> Vec<Diagnostic> {
         self.compile_with_diagnostics().1
     }
@@ -187,7 +156,8 @@ impl<'a> StyleCompiler<'a> {
         let mut programs = Programs::default();
         programs.reuse = reuse;
         for (index, definition) in self.layers.iter().enumerate() {
-            let input = LayerInput::new(definition, self.parents.parent(definition));
+            let parent = self.parents.parent(definition);
+            let input = LayerInput::new(definition, parent);
             let Some(name) = input.ty.and_then(J::as_str) else {
                 report(index, "type".into(), "Expected a string layer type. The layer is skipped.".into());
                 continue;
@@ -195,7 +165,15 @@ impl<'a> StyleCompiler<'a> {
             let ty = LayerType::parse(name);
             let mut report = |path, message| report(index, path, message);
             let state = self.expression_state();
-            let mut layer = compile_layer_as(self.spec, state, input, ty, &mut programs, &mut report);
+            let mut layer = if let Some(data) = programs.reuse.as_mut().and_then(|r| r.layer(definition, parent)) {
+                Layer { data, layout_group_index: 0, layout_zoom_group_index: 0 }
+            } else {
+                let layer = compile_layer_as(self.spec, state, input, ty, &mut programs, &mut report);
+                if let Some(reuse) = &mut programs.reuse {
+                    reuse.remember(definition, parent, &layer);
+                }
+                layer
+            };
             // Preserve missing vs explicit null and compare the original JSON, including
             // nested expressions. A ref group refines a layout group by its zoom bounds.
             let layout = input.layout_key();
@@ -279,7 +257,7 @@ fn compile_layer_as<'a>(
     };
     let filter = layer.filter.filter(|f| !f.is_null()).and_then(|f| {
         programs
-            .get(Declaration::Filter, f, || state.compile(|bound| compile_filter_with_state(f, bound)))
+            .get(Declaration::Filter, f, || Ok(state.apply(compile_filter_with_state(f, None)?)))
             .and_then(|e| {
                 if !accepts_filter(&ty, &e) {
                     return Err(vec![ParseError { path: String::new(), message: crate::ANGLE_ERROR.into() }]);
@@ -298,17 +276,19 @@ fn compile_layer_as<'a>(
     let needs_geometry = filter.as_ref().is_some_and(|f| f.needs_geometry())
         || layout.values().chain(paint.values()).any(PropValue::needs_geometry);
     Layer {
-        id: layer.id.as_str().unwrap_or("").to_string(),
-        ty,
-        source: layer.source.and_then(J::as_str).map(String::from),
-        source_layer: layer.source_layer.and_then(J::as_str).map(String::from),
-        min_zoom: layer.minzoom.and_then(J::as_f64).unwrap_or(f64::NEG_INFINITY),
-        max_zoom: layer.maxzoom.and_then(J::as_f64).unwrap_or(f64::INFINITY),
-        filter,
-        layout,
-        paint,
-        needs_geometry,
-        has_uncompiled_inputs,
+        data: Arc::new(super::LayerData {
+            id: layer.id.as_str().unwrap_or("").to_string(),
+            ty,
+            source: layer.source.and_then(J::as_str).map(String::from),
+            source_layer: layer.source_layer.and_then(J::as_str).map(String::from),
+            min_zoom: layer.minzoom.and_then(J::as_f64).unwrap_or(f64::NEG_INFINITY),
+            max_zoom: layer.maxzoom.and_then(J::as_f64).unwrap_or(f64::INFINITY),
+            filter,
+            layout,
+            paint,
+            needs_geometry,
+            has_uncompiled_inputs,
+        }),
         layout_group_index: 0,
         layout_zoom_group_index: 0,
     }

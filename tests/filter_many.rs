@@ -1,5 +1,5 @@
 use ml_style_vm::GeometryType;
-use ml_style_vm::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_filter, plan::FilterPlan};
+use ml_style_vm::{EvalContext, Expression, Feature, Properties, TagTable, Value, compile_filter, plan::FilterPlan};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -33,8 +33,8 @@ fn features(values: Vec<Value>, n: usize) -> Vec<Feature> {
 }
 
 fn check(plan: &FilterPlan, expressions: &[Arc<Expression>], batch: &[Feature], z: f64) -> usize {
-    let mut ctx = EvalCtx::default();
-    ctx.globals.zoom = z;
+    let mut ctx = EvalContext::default();
+    ctx.set_zoom(z);
     let mut out = vec![true; batch.len() * expressions.len()];
     let reused = plan.evaluate_many(&ctx, batch, &mut out);
     assert!(ctx.feature().is_none());
@@ -54,7 +54,7 @@ fn truthy_filters_share_a_dictionary_with_other_string_tests() {
         json!(["to-boolean", ["get", "kind"]]),
         json!(["!", ["to-boolean", ["get", "kind"]]]),
     ]);
-    let plan = FilterPlan::compile(&filters, 0.);
+    let plan = FilterPlan::new(&filters);
     let values = vec![Value::from("road"), Value::from(""), Value::from("other"), Value::Number(0.), Value::Null];
     let batch = features(values, 200);
     assert!(check(&plan, &filters, &batch, 0.) > 0);
@@ -67,7 +67,7 @@ fn rows_are_local_to_the_call_and_dictionary() {
         json!(["==", ["geometry-type"], "Point"]),
         json!(["step", ["zoom"], ["has", "kind"], 10, ["==", ["get", "kind"], "b"]]),
     ]);
-    let plan = FilterPlan::compile(&filters, 9.);
+    let plan = FilterPlan::new(&filters);
     let mut batch = features(vec![Value::from("a"), Value::from("b")], 100);
     batch.push(Feature::default());
     batch.extend(features(vec![Value::from("b"), Value::from("a")], 100));
@@ -81,15 +81,15 @@ fn rows_are_local_to_the_call_and_dictionary() {
 fn distinct_inputs_and_non_property_dependencies_fall_back() {
     let batch = features((0..120).map(|i| Value::Number(i as f64)).collect(), 240);
     let by_tag = filters([json!(["==", ["get", "kind"], 3])]);
-    let plan = FilterPlan::compile(&by_tag, 0.);
+    let plan = FilterPlan::new(&by_tag);
     assert_eq!(check(&plan, &by_tag, &batch, 0.), 0);
 
     let by_id = filters([json!(["==", ["id"], 37])]);
     let batch = features(vec![Value::Number(0.)], 120);
-    assert_eq!(check(&FilterPlan::compile(&by_id, 0.), &by_id, &batch, 0.), 0);
+    assert_eq!(check(&FilterPlan::new(&by_id), &by_id, &batch, 0.), 0);
 
     let dynamic = filters([json!(["has", ["to-string", ["get", "kind"]]])]);
-    assert_eq!(check(&FilterPlan::compile(&dynamic, 0.), &dynamic, &batch, 0.), 0);
+    assert_eq!(check(&FilterPlan::new(&dynamic), &dynamic, &batch, 0.), 0);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn batch_size_does_not_limit_the_number_of_results() {
     // A repetitive start followed by more unique rows than the index retains.
     let first = batch[64].clone();
     batch[..64].fill(first);
-    assert!(check(&FilterPlan::compile(&filters, 0.), &filters, &batch, 0.) > 0);
+    assert!(check(&FilterPlan::new(&filters), &filters, &batch, 0.) > 0);
 }
 
 #[test]
@@ -107,23 +107,23 @@ fn missing_and_null_are_distinct_for_has() {
     let filters = filters([json!(["has", "kind"])]);
     let table = Arc::new(TagTable::new(vec!["kind".into()], vec![Value::Null], vec![0, 0]));
     let batch: Vec<_> = (0..80).map(|i| Feature::new(Properties::tags(table.clone(), 0..2 * (i % 2)))).collect();
-    let plan = FilterPlan::compile(&filters, 0.);
+    let plan = FilterPlan::new(&filters);
     assert_eq!(check(&plan, &filters, &batch, 0.), 78);
-    assert_eq!(plan.evaluate_many(&EvalCtx::default(), &[], &mut []), 0);
-    assert_eq!(FilterPlan::compile(&[], 0.).evaluate_many(&EvalCtx::default(), &batch, &mut []), 0);
+    assert_eq!(plan.evaluate_many(&EvalContext::default(), &[], &mut []), 0);
+    assert_eq!(FilterPlan::new(&[]).evaluate_many(&EvalContext::default(), &batch, &mut []), 0);
 }
 
 #[test]
 #[should_panic]
 fn output_must_contain_whole_rows() {
     let filters = filters([json!(["has", "kind"])]);
-    FilterPlan::compile(&filters, 0.).evaluate_many(&EvalCtx::default(), &[Feature::default()], &mut []);
+    FilterPlan::new(&filters).evaluate_many(&EvalContext::default(), &[Feature::default()], &mut []);
 }
 
 #[test]
 fn packed_tag_keys_preserve_missing_and_last_valid_at_the_word_boundary() {
     let filters = filters(std::array::from_fn::<_, 8, _>(|i| json!(["has", format!("k{i}")])));
-    let plan = FilterPlan::compile(&filters, 0.);
+    let plan = FilterPlan::new(&filters);
     // Eight fields of eight bits, then nine bits (general path), then an empty dictionary.
     for n in [255, 256, 0] {
         let table = Arc::new(TagTable::new(
@@ -153,8 +153,8 @@ fn small_batches_with_geometry() {
     let filters = filters(std::array::from_fn::<_, 8, _>(|i| {
         json!(["all", ["==", ["geometry-type"], "Point"], ["==", ["get", "kind"], i]])
     }));
-    let plan = FilterPlan::compile(&filters, 0.);
-    assert_eq!(plan.dispatch_key(), Some("kind"));
+    let plan = FilterPlan::new(&filters);
+    assert_eq!(plan.scan(&ml_style_vm::Environment::at_zoom(12.)).dispatch_key(), Some("kind"));
     let mut batch = features(vec![Value::Number(1.), Value::Number(2.)], 16);
     for (i, f) in batch.iter_mut().enumerate() {
         f.geometry_type =
@@ -177,7 +177,7 @@ fn small_batches_with_geometry() {
 fn image_availability_can_change_between_rows() {
     let [filter] =
         filters([json!(["==", ["to-string", ["coalesce", ["image", "first"], ["image", "fallback"]]], "first"])]);
-    let plan = FilterPlan::compile(&[filter], 0.);
+    let plan = FilterPlan::new(&[filter]);
     let features = features(vec![Value::Number(1.)], 64);
     let available = std::cell::Cell::new(false);
     let lookup = |name: &str| {
@@ -188,7 +188,7 @@ fn image_availability_can_change_between_rows() {
             name == "fallback"
         }
     };
-    let ctx = EvalCtx::at_zoom(0.).with_image_lookup(&lookup);
+    let ctx = EvalContext::at_zoom(0.).with_image_lookup(&lookup);
     let mut rows = [false; 64];
     plan.evaluate_many(&ctx, &features, &mut rows);
     assert_eq!(rows, std::array::from_fn(|i| i % 2 == 0));
@@ -200,25 +200,25 @@ fn replacing_features_never_reuses_the_previous_state() {
     let second = Feature::default();
     let state = ml_style_vm::Object::from_iter([("x".into(), Value::Number(12.))]);
     let filters = filters([json!(["==", ["feature-state", "x"], 12])]);
-    let plan = FilterPlan::compile(&filters, 8.);
-    let mut ctx = EvalCtx::at_zoom(8.).with_feature(&first).with_feature_state(&state);
-    let mut scan = plan.scan();
+    let plan = FilterPlan::new(&filters);
+    let mut ctx = EvalContext::at_zoom(8.).with_feature(&first).with_feature_state(&state);
+    let mut scan = plan.scan(ctx.environment());
     let mut out = [false];
-    scan.evaluate(&ctx, &mut out);
+    scan.evaluate_with_state(&first, &state, &mut out);
     assert!(out[0]);
     plan.evaluate_many(&ctx, std::slice::from_ref(&second), &mut out);
     assert!(!out[0]);
     assert!(std::ptr::eq(ctx.feature_state().unwrap(), &state));
     ctx.set_feature(&second);
     assert!(ctx.feature_state().is_none());
-    scan.evaluate(&ctx, &mut out);
+    scan.evaluate(&second, &mut out);
     assert!(!out[0]);
     ctx.set_feature_with_state(&first, &state);
-    scan.evaluate(&ctx, &mut out);
+    scan.evaluate_with_state(&first, &state, &mut out);
     assert!(out[0]);
     let mut ctx = ctx.with_feature(&second);
     assert!(ctx.feature_state().is_none());
-    assert_eq!(ctx.globals.zoom, 8.);
+    assert_eq!(ctx.globals().zoom, 8.);
     ctx.set_feature_state(&state);
     ctx.set_feature(None);
     assert!(ctx.feature().is_none() && ctx.feature_state().is_none());
@@ -228,7 +228,7 @@ fn replacing_features_never_reuses_the_previous_state() {
 fn image_lookups_before_a_rejection_are_observable_by_later_filters() {
     let test = json!(["==", ["to-string", ["coalesce", ["image", "first"], ["image", "fallback"]]], "first"]);
     let expressions = filters([json!(["all", test, false]), test]);
-    let plan = FilterPlan::compile(&expressions, 0.);
+    let plan = FilterPlan::new(&expressions);
     let calls = std::cell::Cell::new(0);
     let lookup = |name: &str| {
         if name != "first" {
@@ -238,7 +238,7 @@ fn image_lookups_before_a_rejection_are_observable_by_later_filters() {
         calls.get() == 1
     };
     let f = Feature::default();
-    let ctx = EvalCtx::new(&f).with_image_lookup(&lookup);
+    let ctx = EvalContext::new(&f).with_image_lookup(&lookup);
     let mut row = [false; 2];
     plan.evaluate(&ctx, &mut row);
     assert_eq!(row, [false, false]);
@@ -251,15 +251,15 @@ fn chunked_scan_rebinds_dictionaries_and_never_copies_across_calls() {
         json!(["==", ["get", "kind"], "a"]),
         json!(["step", ["zoom"], false, 10, ["==", ["get", "kind"], "b"]]),
     ]);
-    let plan = FilterPlan::compile(&filters, 10.);
+    let plan = FilterPlan::new(&filters);
     let a = features(vec![Value::from("a"), Value::from("b")], 96);
     let b = features(vec![Value::from("b"), Value::from("a")], 96);
-    let mut scan = plan.scan();
-    for (batch, zoom) in [(&a, 10.), (&b, 10.), (&b, 9.), (&a, 11.)] {
-        let mut ctx = EvalCtx::at_zoom(zoom);
-        for chunk in batch.chunks(40) {
+    for zoom in [10., 9., 11.] {
+        let mut ctx = EvalContext::at_zoom(zoom);
+        let mut scan = plan.scan(ctx.environment());
+        for chunk in [&a, &b, &a].into_iter().flat_map(|batch| batch.chunks(40)) {
             let mut rows = vec![false; chunk.len() * plan.filter_count()];
-            let copied = scan.evaluate_many(&ctx, chunk, &mut rows);
+            let copied = scan.evaluate_many(chunk, &mut rows);
             assert!(copied <= chunk.len() - 2);
             for (feature, row) in chunk.iter().zip(rows.chunks_exact(plan.filter_count())) {
                 ctx.set_feature(feature);
@@ -276,9 +276,9 @@ fn packed_dispatch_rebinds_for_reordered_keys_values_and_zoom_changes() {
     let filters = filters(["a", "b", "c", "d"].map(|kind| {
         json!(["all", ["==", ["get", "kind"], kind], ["has", "active"], ["step", ["zoom"], false, 10, true]])
     }));
-    let plan = FilterPlan::compile(&filters, 11.);
-    assert_eq!(plan.dispatch_key(), Some("kind"));
-    let mut scan = plan.scan();
+    let plan = FilterPlan::new(&filters);
+    assert_eq!(plan.scan(&ml_style_vm::Environment::at_zoom(12.)).dispatch_key(), Some("kind"));
+    let mut scans = [11., 9., 10.].map(|z| (z, plan.scan(&ml_style_vm::Environment::at_zoom(z))));
     for reversed in [false, true, false] {
         let mut keys = vec!["kind".into(), "active".into()];
         let mut values = vec![Value::from("b"), Value::from("a"), Value::from("unmatched")];
@@ -296,11 +296,11 @@ fn packed_dispatch_rebinds_for_reordered_keys_values_and_zoom_changes() {
             })
             .collect();
         drop(table);
-        for zoom in [11., 9., 10.] {
+        for &mut (zoom, ref mut scan) in &mut scans {
             for chunk in batch.chunks(40) {
                 let mut rows = vec![true; chunk.len() * filters.len()];
-                let mut ctx = EvalCtx::at_zoom(zoom);
-                assert_eq!(scan.evaluate_many(&ctx, chunk, &mut rows), chunk.len() - 3);
+                let mut ctx = EvalContext::at_zoom(zoom);
+                assert_eq!(scan.evaluate_many(chunk, &mut rows), chunk.len() - 3);
                 for (row, feature) in rows.chunks_exact(filters.len()).zip(chunk) {
                     ctx.set_feature(feature);
                     for (hit, filter) in row.iter().zip(&filters) {

@@ -39,7 +39,7 @@ Check `report.skipped` for `MigrationSkipped` warnings. Composite functions, rep
 
 ## Validation and linting
 
-`validate` and `Document::parse` accept the following inputs. Use `lint` to report them as warnings.
+`validate` and `Style::parse` accept the following inputs. Use `lint` to report them as warnings.
 
 | Input | Effect when loading a style |
 |---|---|
@@ -75,15 +75,15 @@ assert_eq!(diagnostics[0].path, "layers[0].filter");
 
 `Expression::explain()` reports the result type, conservative dependencies, attribute keys, zoom stops and static execution plan. The CLI reports the plan in `execution` as `"constant"` for a literal or folded result, `"compiled"` for a specialized program, or `"interpreted"` for tree evaluation. The plan precedes zoom specialization and batching. A compiled expression can still fall back to the interpreter for individual inputs.
 
-`Document::requirements(12.0..15.0)` groups layers by source ID and optional source-layer name. The upper bound is exclusive. The CLI accepts one exact zoom or, without `--zoom`, considers all zooms. A null range endpoint denotes an unbounded end. The group includes any feature that could pass at least one layer's filter. Finite value sets widen across alternatives. Missing constraints indicate an unrestricted or unknown input. Dynamic property names or incomplete compilation can produce `PropertyKeys::All`, printed as `"*"`. The geometry flag covers spatial evaluation. Renderers may also need geometry for drawing.
+`Style::requirements(12.0..15.0)` groups layers by source ID and optional source-layer name. The upper bound is exclusive. The CLI accepts one exact zoom or, without `--zoom`, considers all zooms. A null range endpoint denotes an unbounded end. The group includes any feature that could pass at least one layer's filter. Finite value sets widen across alternatives. Missing constraints indicate an unrestricted or unknown input. Dynamic property names or incomplete compilation can produce `PropertyKeys::All`, printed as `"*"`. The geometry flag covers spatial evaluation. Renderers may also need geometry for drawing.
 
 Use `doc.requirements_with_filter_zooms(16.0..19.0, 14.0..14.0_f64.next_up())` when a z14 tile is filtered at z14 and reused from display zoom 16 up to but excluding 19. Include every display zoom where the tile can be used. The two ranges are independent. The CLI equivalent for a single display zoom is `--zoom 16 --filter-zoom 14`. The returned `zoom_ranges` refer to filter zooms. The caller chooses the filter zoom because renderers can use different overzoom policies.
 
-Validate before extracting requirements. Both requirements queries include the applicable vector or GeoJSON `promoteId` key, even if no layer reads the key directly. Keep attributes needed by GeoJSON filters, clustering and application code separately. Use `Document::filtered_property_keys` with explicit ranges when filter zoom differs from display zoom. Continue evaluating each layer's filter on candidate features.
+Validate before extracting requirements. Both requirements queries include the applicable vector or GeoJSON `promoteId` key, even if no layer reads the key directly. Keep attributes needed by GeoJSON filters, clustering and application code separately. Use `Style::filtered_property_keys` with explicit ranges when filter zoom differs from display zoom. Continue evaluating each layer's filter on candidate features.
 
 ## Optional paint rewrites
 
-For runtime use, `StyleCompiler::compile_filtered()` preserves the input JSON and the original programs. Call `layer.select(&ctx)` to check the filter once, then use `paint.evaluate(Paint::LineWidth)` on the returned selection. The selection borrows the matching context. Check layer visibility and zoom bounds separately. Use `layer.layer()` for ordinary evaluation on any feature.
+For runtime evaluation, use `LayerPlan::new` to select properties and visit matching layers. Check layer visibility and zoom bounds separately.
 
 This mode spends extra compilation time and memory on specialized programs. It shares identical rewrites across layers. Custom references use the original programs. Recompile from the original style after changing a filter.
 

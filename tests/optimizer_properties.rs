@@ -1,7 +1,7 @@
 //! Check the JSON rewriter through the public compiler and evaluator.
 use ml_style_vm::{
     Feature, Properties, Value,
-    style::{Document, optimize},
+    style::{Style, optimize},
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -39,9 +39,9 @@ fn check(labels: &[u8], string_keys: bool, negative: bool, n: u16) -> Result<(),
     let once = style.clone();
     prop_assert_eq!(optimize(&mut style), 0);
     prop_assert_eq!(&once, &style);
-    let before = Document::parse_lenient(original);
+    let before = Style::parse_lenient(original);
     // A real consumer may read the serialized document in a fresh process.
-    let after = Document::parse_lenient(serde_json::from_slice(&serde_json::to_vec(&style).unwrap()).unwrap());
+    let after = Style::parse_lenient(serde_json::from_slice(&serde_json::to_vec(&style).unwrap()).unwrap());
     prop_assert_eq!(before.layers().len(), 4);
     prop_assert_eq!(after.layers().len(), 4);
     let features = (0..=2 * labels.len())
@@ -68,8 +68,8 @@ fn check(labels: &[u8], string_keys: bool, negative: bool, n: u16) -> Result<(),
         );
         for (name, _) in a.paint_properties().declarations() {
             for f in &features {
-                let x = a.paint(name).evaluate(&ml_style_vm::EvalCtx::at_zoom(12.5).with_feature(f));
-                let y = b.paint(name).evaluate(&ml_style_vm::EvalCtx::at_zoom(12.5).with_feature(f));
+                let x = a.paint(name).evaluate(&ml_style_vm::EvalContext::at_zoom(12.5).with_feature(f));
+                let y = b.paint(name).evaluate(&ml_style_vm::EvalContext::at_zoom(12.5).with_feature(f));
                 prop_assert_eq!(x.as_f64().map(f64::to_bits), y.as_f64().map(f64::to_bits));
                 prop_assert_eq!(x.to_json(), y.to_json());
             }

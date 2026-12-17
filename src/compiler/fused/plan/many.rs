@@ -1,8 +1,8 @@
 //! A row in the caller's output is the storage for an already evaluated
 //! combination of tag values. Its offset is only valid during this call.
-use super::{FilterPlan, FilterScan};
+use super::{FilterPlan, FilterWorker};
 use crate::hash::Entry;
-use crate::{EvalCtx, Feature, Properties, hash::HashMap};
+use crate::{EvalContext, Feature, Properties, hash::HashMap};
 use crate::{GeometryType, TagTable};
 use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
@@ -23,7 +23,7 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
-    fn collect(plan: &FilterPlan) -> Option<Self> {
+    fn collect(plan: &super::Interval) -> Option<Self> {
         let mut keys = Vec::new();
         let mut geometry = false;
         for f in &plan.filters {
@@ -49,12 +49,12 @@ type WideKey = ([u32; MAX_KEYS], Option<GeometryType>);
 // Only the last dictionary binding and its plan groups survive a run. Row
 // offsets are local to the caller's output and must be reset on every run.
 #[derive(Default)]
-pub(super) struct Scratch<'a> {
+pub(super) struct Scratch {
     table: Weak<TagTable>,
     slots: Vec<Option<usize>>,
     shifts: Vec<u8>,
-    // Unseen, known miss, or a group borrowed from the immutable plan.
-    groups: Vec<Option<Option<&'a super::Group>>>,
+    // Unseen, known miss, or a group shared with the immutable plan.
+    groups: Vec<Option<Option<Arc<super::Group>>>>,
     dense: Vec<usize>,
     // Short plans can visit passing features immediately. These rows hold
     // filter decisions, independent of any caller-provided output matrix.
@@ -64,7 +64,7 @@ pub(super) struct Scratch<'a> {
     wide: HashMap<WideKey, usize>,
 }
 
-impl Scratch<'_> {
+impl Scratch {
     fn bind(&mut self, table: &Arc<TagTable>, inputs: &Inputs, bits: usize, geometry_bits: usize) {
         if self.table.as_ptr() == Arc::as_ptr(table) {
             return;
@@ -177,7 +177,7 @@ fn memoize<'a, K: Copy + Eq + core::hash::Hash>(
 impl FilterPlan {
     /// Evaluate every filter for each feature using the globals, tile and images from `ctx`.
     /// The feature and its state in `ctx` are ignored. For per-feature state, use
-    /// [`Self::scan`] with [`EvalCtx::set_feature_with_state`].
+    /// [`Self::scan`] with [`super::FilterScan::evaluate_with_state`].
     /// Results are in feature order, with one row in filter order per feature.
     /// Returns the number of rows copied from an identical input in this call.
     ///
@@ -186,35 +186,35 @@ impl FilterPlan {
     /// use the same evaluation path as [`Self::evaluate`].
     ///
     /// ```
-    /// use ml_style_vm::{EvalCtx, Feature, GeometryType, plan::FilterPlan, compile_filter};
+    /// use ml_style_vm::{EvalContext, Feature, GeometryType, plan::FilterPlan, compile_filter};
     /// use serde_json::json;
     /// use std::sync::Arc;
     ///
     /// let points = compile_filter(&json!(["==", ["geometry-type"], "Point"]), None).unwrap();
-    /// let plan = FilterPlan::compile(&[Arc::new(points)], 0.);
+    /// let plan = FilterPlan::new(&[Arc::new(points)]);
     /// let features = [GeometryType::Point, GeometryType::LineString].map(|ty| Feature::default().with_geometry_type(ty));
     /// let mut rows = [false; 2];
-    /// plan.evaluate_many(&EvalCtx::default(), &features, &mut rows);
+    /// plan.evaluate_many(&EvalContext::default(), &features, &mut rows);
     /// assert_eq!(rows, [true, false]);
     /// ```
     ///
     /// # Panics
     /// Panics unless `out.len() == features.len() * number_of_filters`.
-    pub fn evaluate_many(&self, ctx: &EvalCtx, features: &[Feature], out: &mut [bool]) -> usize {
-        self.scan().evaluate_many(ctx, features, out)
+    pub fn evaluate_many(&self, ctx: &EvalContext, features: &[Feature], out: &mut [bool]) -> usize {
+        self.worker(ctx.environment.globals.zoom).evaluate_many(ctx, features, out)
     }
 }
 
-impl FilterScan<'_> {
+impl FilterWorker {
     // Stream hits from the first dictionary without writing a feature-by-filter
     // matrix. The caller resumes ordinary evaluation at the returned index.
     pub(crate) fn visit_matching_prefix(
         &mut self,
-        ctx: &EvalCtx,
+        ctx: &EvalContext,
         features: &[Feature],
         visit: &mut impl FnMut(usize, &[bool]),
     ) -> usize {
-        let plan = self.plan;
+        let plan = &*self.plan;
         let width = plan.filter_count();
         if features.len() < SAMPLE || width > SHORT_ROW {
             return 0;
@@ -244,7 +244,7 @@ impl FilterScan<'_> {
             scratch.pairs.clear();
             scratch.pairs.resize(MAX_ROWS, (u32::MAX, [false; SHORT_ROW]));
         }
-        let mut current = EvalCtx { globals: ctx.globals.clone(), feature: None, ..*ctx };
+        let mut current = EvalContext { feature: None, ..ctx.clone() };
         for (i, feature) in features.iter().enumerate() {
             let Properties::Tags(range) = &feature.properties else { return i };
             if !Arc::ptr_eq(range.table(), table) {
@@ -290,14 +290,14 @@ impl FilterScan<'_> {
     ///
     /// # Panics
     /// Panics unless the output has one boolean per feature and filter.
-    pub fn evaluate_many(&mut self, ctx: &EvalCtx, features: &[Feature], out: &mut [bool]) -> usize {
-        let plan = self.plan;
+    pub fn evaluate_many(&mut self, ctx: &EvalContext, features: &[Feature], out: &mut [bool]) -> usize {
+        let plan = &*self.plan;
         let width = plan.filter_count();
         assert_eq!(features.len().checked_mul(width), Some(out.len()));
         if width == 0 || features.is_empty() {
             return 0;
         }
-        let mut current = EvalCtx { globals: ctx.globals.clone(), feature: None, ..*ctx };
+        let mut current = EvalContext { feature: None, ..ctx.clone() };
         let mut evaluate = |cache: &mut super::ScanCache, f, row: &mut [bool]| {
             current.set_feature(f);
             plan.evaluate_local(&current, row, Some(cache));
@@ -344,8 +344,8 @@ impl FilterScan<'_> {
                         let field = (1u64 << bits) - 1;
                         let shifts = &scratch.shifts;
                         let dispatch = plan.dispatch.as_ref().and_then(|(name, groups)| {
-                            if !plan.zooms.contains(&ctx.globals.zoom)
-                                || !ctx.globals.zoom.is_finite()
+                            if !plan.zooms.contains(&ctx.environment.globals.zoom)
+                                || !ctx.environment.globals.zoom.is_finite()
                                 || table.values.len() >= MAX_DENSE_VALUES
                             {
                                 return None;
@@ -359,7 +359,7 @@ impl FilterScan<'_> {
                         if dispatch.is_some() && cache.is_empty() {
                             cache.resize(table.values.len() + 1, None);
                         }
-                        let mut local = EvalCtx { globals: ctx.globals.clone(), feature: None, ..*ctx };
+                        let mut local = EvalContext { feature: None, ..ctx.clone() };
                         memoize(
                             run,
                             table,
@@ -377,7 +377,7 @@ impl FilterScan<'_> {
                                     } else {
                                         table.values[index - 1].as_property_ref()
                                     };
-                                    super::Key::new(value).and_then(|k| groups.get(&k))
+                                    super::Key::new(value).and_then(|k| groups.get(&k).cloned())
                                 });
                                 local.set_feature(f);
                                 row.fill(false);

@@ -9,7 +9,7 @@ Runs on native targets and WebAssembly.
 ## Example
 
 ```rust
-use ml_style_vm::{EvalCtx, Feature, Object, Properties, Value, compile_filter};
+use ml_style_vm::{EvalContext, Feature, Object, Properties, Value, compile_filter};
 use serde_json::json;
 
 let filter = compile_filter(&json!(["==", ["get", "class"], "primary"]), None).unwrap();
@@ -17,7 +17,7 @@ let filter = compile_filter(&json!(["==", ["get", "class"], "primary"]), None).u
 let matches = |class: &str| {
     let props = Object::from_iter([("class".into(), Value::from(class))]);
     let feature = Feature::new(Properties::Object(props.into()));
-    let ctx = EvalCtx::new(&feature);
+    let ctx = EvalContext::new(&feature);
     filter.evaluate(&ctx).is_truthy()
 };
 
@@ -35,25 +35,25 @@ On runtime errors, `evaluate` returns a fallback value. `try_evaluate` returns t
 | `compile_filter_expression` | Require expression syntax for a filter. |
 | `compile_expression` | Compile an expression and check its result type. |
 | `compile_property_expression` | Check the property type and restrictions on zoom and feature data. |
-| [`style::Document::parse`](docs/usage.md#validate-a-style-document) | Validate and compile a complete style. |
-| [`style::StyleCompiler::compile`](docs/usage.md#diagnose-layer-expressions) | Compile layers without validating the full document. |
+| [`style::Style::parse`](docs/usage.md#validate-a-style-document) | Validate and compile a complete style. |
+| [`style::CompiledLayers::compile`](docs/usage.md#diagnose-layer-expressions) | Compile layers without validating the full document. |
 | [`style::validate`](docs/usage.md#validate-a-style-document) | Report errors and warnings with document paths. |
 
-`Document::parse_with_diagnostics` returns the document and diagnostics. In this mode and with `parse_lenient`, invalid filters can leave layers unfiltered and invalid property expressions use their defaults.
+For edits, keep a `StyleCompiler` and call `compiler.compile(&json)` for each revision. It returns a `Compilation` with the style and diagnostics. In this mode and with `parse_lenient`, invalid filters can leave layers unfiltered and invalid property expressions use their defaults.
 
 ## Performance
 
 The compiler folds constants and shares repeated filters across layers. `Expression::explain()` reports the plan before zoom specialization.
 
+Build a `LayerPlan` once for a group of layers. Layer, property and filter plans all use `plan.scan(&env)` to bind an environment per worker. Set `Environment::with_filter_zoom` to the tile's integer zoom when it differs from the display zoom. Paint uses the display zoom.
+
 | Workload | API |
 | --- | --- |
-| Many features at one zoom | [`prepare_zoom`](docs/usage.md#evaluate-expressions-at-a-fixed-zoom) |
-| Multiple filters at one zoom | [`FilterPlan`](docs/usage.md#evaluate-multiple-filters-at-a-known-zoom) |
+| One expression or property across features | [`scan()`](docs/usage.md#evaluate-expressions-at-a-fixed-zoom) |
+| Multiple filters across zooms | [`FilterPlan`](docs/usage.md#evaluate-multiple-filters-at-a-known-zoom) |
 | Selected paint and layout properties | [`PropertyPlan`](docs/usage.md#evaluate-selected-properties) |
 | Filtered layers from one source layer | [`LayerPlan`](docs/usage.md#evaluate-a-group-of-layers) |
-| Successive style edits | [`IncrementalCompiler`](docs/usage.md#compile-successive-revisions) |
-| Line paint properties | [`LineProgram`](docs/usage.md#evaluate-line-properties) |
-| One numeric property across a tile | [`number_evaluator`](docs/usage.md#evaluate-a-numeric-property) |
+| Successive style edits with diagnostics | [`StyleCompiler`](docs/usage.md#compile-successive-revisions) |
 
 The optional `archive` feature lets you cache compiled styles and expressions across runs.
 

@@ -12,7 +12,7 @@ mod interpolation;
 mod lookup;
 mod sequence;
 pub(crate) use coercion::{convert_property_array, rgba as rgba_value, valid_projection};
-pub use context::{EvalCtx, Globals};
+pub use context::{Environment, EvalContext, Globals};
 pub use feature::{
     CanonicalTileId, Feature, GeometryType, Properties, PropertyRef, PropertyString, TagRange, TagTable, TagValue,
 };
@@ -294,9 +294,19 @@ fn coalesce(args: &[Expr], ctx: &TreeContext) -> EvalResult {
     Ok(Value::Null)
 }
 
-/// `match` branch labels, all numbers or all strings, sorted and unique, with the
-/// position of their output.
 impl Expr {
+    // These leaves cannot fail or invoke callbacks. Inspect them without
+    // cloning a shared string or materializing a dictionary value.
+    pub(crate) fn borrowed_value<'a>(&'a self, ctx: &'a TreeContext) -> Option<PropertyRef<'a>> {
+        match &self.node {
+            Node::Literal(value) => Some(PropertyRef::from(value)),
+            Node::Compound { evaluator: crate::compound::Evaluator::GetProperty(key), .. } => {
+                Some(ctx.feature.and_then(|f| f.properties.get(key)).unwrap_or(PropertyRef::Null))
+            }
+            _ => None,
+        }
+    }
+
     pub fn literal(ty: Type, v: Value) -> Expr {
         Expr { ty, node: Node::Literal(v) }
     }
@@ -304,6 +314,9 @@ impl Expr {
     /// Numeric operands are type-checked during parsing. Preserve NaN for a
     /// missing numeric value without applying the conversions of `to-number`.
     pub(crate) fn eval_number(&self, ctx: &TreeContext) -> Result<f64, RuntimeError> {
+        if matches!(self.node, Node::Compound { name: "zoom", .. }) {
+            return Ok(ctx.environment.globals.zoom);
+        }
         Ok(self.eval(ctx)?.as_f64().unwrap_or(f64::NAN))
     }
 
@@ -426,7 +439,7 @@ impl Expr {
         if let Node::Compound { name, .. } = &self.node { Some(name) } else { None }
     }
 
-    pub fn evaluate(&self, ctx: &EvalCtx) -> EvalResult {
+    pub fn evaluate(&self, ctx: &EvalContext) -> EvalResult {
         self.eval(&TreeContext::new(ctx))
     }
 
@@ -473,10 +486,16 @@ impl Expr {
                 otherwise.eval(ctx)
             }
             Node::Match { input, cases, outputs, otherwise } => {
-                let v = input.eval(ctx)?;
-                let found = match &v {
-                    Value::Number(n) => cases.number(*n),
-                    Value::String(s) => cases.string(s),
+                let evaluated;
+                let value = if let Some(property) = input.borrowed_value(ctx) {
+                    property
+                } else {
+                    evaluated = input.eval(ctx)?;
+                    PropertyRef::from(&evaluated)
+                };
+                let found = match value {
+                    PropertyRef::Number(n) => cases.number(n),
+                    PropertyRef::String(s) => cases.string(&s),
                     _ => None,
                 };
                 let out = found.map_or(&**otherwise, |i| &outputs[i]);
@@ -498,6 +517,13 @@ impl Expr {
             }
             Node::Interpolate(node) => node.evaluate(&self.ty, ctx),
             Node::Comparison { op, lhs, rhs, collator, key } => {
+                if collator.is_none()
+                    && !op.is_order()
+                    && let Node::Literal(expected) = &rhs.node
+                    && let Some(actual) = lhs.borrowed_value(ctx)
+                {
+                    return Ok(Value::Bool(actual.strict_eq(expected) == (*op == CmpOp::Eq)));
+                }
                 let l = lhs.eval(ctx)?;
                 let r = rhs.eval(ctx)?;
                 let untyped = lhs.ty == Type::Value || rhs.ty == Type::Value;
@@ -594,7 +620,9 @@ impl Expr {
                 Ok(Value::from(intl::format_number(number.eval_number(ctx)?, &options)))
             }
             Node::Image(e) => Ok(ctx.resolve_image(e.eval_text(ctx)?.into_owned())),
-            Node::GlobalState(key) => Ok(ctx.globals.lookup_state(key, ctx.globals.state_defaults.as_deref()).clone()),
+            Node::GlobalState(key) => {
+                Ok(ctx.environment.globals.lookup_state(key, ctx.environment.globals.state_defaults.as_deref()).clone())
+            }
             Node::Within(polygons) => Ok(Value::Bool(match ctx.spatial_input() {
                 Some((g, c)) => polygons.contains(ctx.geometry_type(), g, c),
                 _ => false,
@@ -640,8 +668,45 @@ pub(crate) fn compare_values(op: CmpOp, left: &Value, right: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod traversal_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn tree_branches_compare_borrowed_values_without_coercing_types() {
+        use serde_json::json;
+        let table = Arc::new(TagTable::new(
+            vec!["k".into()],
+            vec![Value::from("1"), Value::Number(1.), Value::Null],
+            vec![0, 0, 0, 1, 0, 2],
+        ));
+        let input = json!([
+            "case",
+            ["==", ["get", "k"], "1"],
+            "text",
+            ["!=", ["get", "k"], null],
+            ["match", ["get", "k"], 1, "number", "other"],
+            "missing"
+        ]);
+        let expr = crate::compile_expression(&input, &serde_json::Value::Null, None).unwrap();
+        for (range, expected) in [(0..2, "text"), (2..4, "number"), (4..6, "missing"), (6..6, "missing")] {
+            let tags = Properties::tags(table.clone(), range);
+            for properties in [Properties::Object(tags.to_object()), tags] {
+                let feature = Feature::new(properties);
+                assert_eq!(expr.eval_tree(&EvalContext::new(&feature)).unwrap().as_str(), Some(expected));
+            }
+        }
+        assert_eq!(expr.eval_tree(&EvalContext::default()).unwrap().as_str(), Some("missing"));
+    }
+
+    #[test]
+    fn tree_zoom_step_preserves_boundaries_and_nan_error() {
+        let input = serde_json::json!(["step", ["zoom"], 1, 5, 2, 8, 3]);
+        let expr = crate::compile_expression(&input, &serde_json::Value::Null, None).unwrap();
+        for (zoom, expected) in [(4.9, 1.), (5., 2.), (8., 3.)] {
+            assert_eq!(expr.eval_tree(&EvalContext::at_zoom(zoom)).unwrap().as_f64(), Some(expected));
+        }
+        assert!(expr.eval_tree(&EvalContext::at_zoom(f64::NAN)).is_err());
+    }
 
     #[test]
     fn stopping_in_a_match_arm_skips_later_arms_and_fallback() {

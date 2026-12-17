@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Value,
+    EvalContext, Value,
     color::{Color, ColorSpace},
     compile_expression,
 };
@@ -26,8 +26,8 @@ fn prepared_ramps_match_direct_interpolation_and_keep_endpoints() {
             let ramp = expr.color_ramp().unwrap();
             let positions = [0., 2.25, 2.75, 1., 0.3, f64::NAN, 1.125, 2., 3., 4., -1., 1.125];
             for (v, c) in positions.into_iter().zip(ramp.samples(positions)) {
-                let mut ctx = EvalCtx::default();
-                ctx.globals.zoom = v;
+                let mut ctx = EvalContext::default();
+                ctx.set_zoom(v);
                 let single = expr.try_evaluate(&ctx);
                 if v.is_nan() {
                     assert_eq!(c.unwrap_err(), single.unwrap_err());
@@ -60,8 +60,8 @@ fn sampling_uses_the_interpolation_input_and_preserves_dynamic_outputs() {
         None,
     )
     .unwrap();
-    let mut ctx = EvalCtx::default();
-    ctx.globals.zoom = 0.25;
+    let mut ctx = EvalContext::default();
+    ctx.set_zoom(0.25);
     let Value::Color(mid) = expr.try_evaluate(&ctx).unwrap() else { panic!() };
     assert_eq!(expr.color_ramp().unwrap().samples([0.5]).next().unwrap().unwrap(), mid);
     let dynamic = compile_expression(
@@ -71,8 +71,8 @@ fn sampling_uses_the_interpolation_input_and_preserves_dynamic_outputs() {
     )
     .unwrap();
     assert!(dynamic.color_ramp().is_none());
-    ctx.globals.zoom = 0.;
+    ctx.set_zoom(0.);
     assert!(dynamic.try_evaluate(&ctx).is_ok());
-    ctx.globals.zoom = 0.5;
+    ctx.set_zoom(0.5);
     assert!(dynamic.try_evaluate(&ctx).is_err());
 }

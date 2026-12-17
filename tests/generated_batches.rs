@@ -1,9 +1,9 @@
 #![cfg(feature = "internal-testing")]
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
-    EvalCtx, Feature, Properties, TagTable, Value, compile_filter,
-    plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
-    style::Document,
+    EvalContext, Feature, Properties, TagTable, Value, compile_filter,
+    plan::{FilterBatch, FilterPlan, FilterSet},
+    style::{Paint, Style},
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -42,14 +42,14 @@ fn check_batches(
             Arc::new(compile_filter(&expr, None).unwrap())
         })
         .collect();
-    let plan = FilterPlan::compile(&filters, stop as f64);
+    let plan = FilterPlan::new(&filters);
     let batches = FilterBatch::compile(&filters.iter().map(Arc::as_ref).collect::<Vec<_>>());
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
         "line-width":["interpolate",["linear"],["zoom"],0,["number",["get","v"]],stop,["*",scale,["number",["get","v"]]]],
         "line-opacity":["case",["==",["get","v"],scale],0.25,0.75]
     }}]}));
     let layer = &doc.layers()[0];
-    let line = LineProgram::build(layer).unwrap();
+    let line = layer.prepare_properties([Paint::LineWidth, Paint::LineOpacity]).unwrap();
     let mut dictionary: Vec<_> = (0..10).map(|v| json!(v)).collect();
     dictionary.extend([json!(null), json!("road"), json!(true), json!(-0.0), json!("1")]);
     // 15 denotes a missing property.
@@ -87,15 +87,15 @@ fn check_batches(
         }
     }
     let width = layer.paint("line-width");
-    let mut cached = width.number_evaluator();
-    let mut filter_scan = plan.scan();
+    let mut cached = width.scan();
     let edge = stop as f64;
     for z in [edge - 0.5, edge.next_down(), edge, edge.next_up(), edge - 0.5] {
-        let mut ctx = EvalCtx::default();
-        ctx.globals.zoom = z;
+        let mut ctx = EvalContext::default();
+        ctx.set_zoom(z);
+        let mut filter_scan = plan.scan(ctx.environment());
         let mut many = vec![true; features.len() * filters.len()];
         plan.evaluate_many(&ctx, &features, &mut many);
-        let mut scan = line.batch(z);
+        let mut scan = line.scan(ctx.environment());
         for (feature, row) in features.iter().zip(many.chunks_exact(filters.len())) {
             ctx.set_feature(feature);
             let expected =
@@ -105,7 +105,7 @@ fn check_batches(
             let count = plan.evaluate(&ctx, &mut single);
             prop_assert_eq!(&single, &expected);
             single.iter_mut().for_each(|v| *v = !*v);
-            prop_assert_eq!(filter_scan.evaluate(&ctx, &mut single), count);
+            prop_assert_eq!(filter_scan.evaluate(feature, &mut single), count);
             prop_assert_eq!(&single, &expected);
             for (range, batch) in &batches {
                 let result = batch.evaluate(z, feature.geometry_type.unwrap(), &feature.properties);
@@ -135,18 +135,15 @@ fn check_batches(
             };
             let expected_width = reference("line-width");
             let defaulted = expected_width
-                .or_else(|| width.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits));
-            prop_assert_eq!(cached.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).map(f64::to_bits), defaulted);
-            let line_ctx = EvalCtx::at_zoom(z).with_feature(feature);
-            let individual = line.evaluate(&line_ctx);
-            let grouped = scan.evaluate(&line_ctx);
-            prop_assert_eq!(individual.is_some(), grouped.is_some());
-            if expected_width.is_some() {
-                prop_assert!(individual.is_some());
-            }
-            for actual in [individual, grouped].into_iter().flatten() {
-                prop_assert_eq!(Some(actual.width.to_bits()), expected_width);
-                prop_assert_eq!(Some(actual.opacity.to_bits()), reference("line-opacity"));
+                .or_else(|| width.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits));
+            prop_assert_eq!(
+                cached.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits),
+                defaulted
+            );
+            let values = scan.evaluate(feature);
+            prop_assert_eq!(values[0].as_f64().map(f64::to_bits), defaulted);
+            if let Some(opacity) = reference("line-opacity") {
+                prop_assert_eq!(values[1].as_f64().unwrap().to_bits(), opacity);
             }
         }
     }
@@ -170,7 +167,7 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
     for ty in ["Point", "LineString", "Polygon", "Unknown", "MultiLineString"] {
         filters.push(compile(json!(["==", ["geometry-type"], ty])));
     }
-    let plan = FilterPlan::compile(&filters, 0.);
+    let plan = FilterPlan::new(&filters);
     let mut features = Vec::new();
     // Nine queried fields plus geometry use 56 or 65 bits. Keep property
     // values identical across both runs while changing their dictionary IDs.
@@ -212,8 +209,8 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
             });
         }
     }
-    let mut ctx = EvalCtx::default();
-    ctx.globals.zoom = 0.;
+    let mut ctx = EvalContext::default();
+    ctx.set_zoom(0.);
     let mut output = vec![true; features.len() * filters.len()];
     plan.evaluate_many(&ctx, &features, &mut output);
     for (i, (f, row)) in features.iter().zip(output.chunks_exact(filters.len())).enumerate() {
@@ -234,7 +231,7 @@ proptest! {
         samples in prop::collection::vec((prop::option::of(-100i16..100), 0u8..40), 1..16),
     ) {
         use ml_style_vm::style::Paint;
-        let doc = Document::parse_lenient(json!({"layers":[{"id":"road","type":"line","paint":{
+        let doc = Style::parse_lenient(json!({"layers":[{"id":"road","type":"line","paint":{
             "line-width":["number",["get","width"]],
             "line-opacity":["number",["get","opacity"]],
             "line-offset":["interpolate",["linear"],["zoom"],0,0,16,["number",["feature-state","offset"],2]]
@@ -243,9 +240,7 @@ proptest! {
         let offset = layer.paint(Paint::LineOffset);
         let expr = offset.as_expression().unwrap();
         let plan = layer.prepare_properties([Paint::LineOffset]).unwrap();
-        let mut properties = plan.scan(8.);
-        let mut numbers = offset.number_evaluator_at_zoom(8.);
-        let mut partial = LineProgram::build_partial(layer).unwrap();
+        let mut numbers = offset.scan();
         let table = TagTable::new(
             vec!["width".into(), "opacity".into()],
             vec![Value::Number(3.), Value::Number(0.5)],
@@ -258,11 +253,11 @@ proptest! {
                 state.insert("offset".into(), Value::Number(f64::from(v)));
             }
             for z in [8., f64::from(half_zoom) / 2., 8.] {
-                let ctx = EvalCtx::at_zoom(z).with_feature(&feature).with_feature_state(&state);
+                let ctx = EvalContext::at_zoom(z).with_feature(&feature).with_feature_state(&state);
+let mut properties=plan.scan(ctx.environment());
                 let expected = expr.evaluate_tree(&ctx).unwrap().as_f64().unwrap().to_bits();
-                prop_assert_eq!(properties.evaluate(&ctx)[0].as_f64().unwrap().to_bits(), expected);
-                prop_assert_eq!(numbers.evaluate(&ctx).unwrap().to_bits(), expected);
-                prop_assert_eq!(partial.evaluate(&ctx).unwrap().offset.to_bits(), expected);
+                prop_assert_eq!(properties.evaluate_with_state(&feature,&state)[0].as_f64().unwrap().to_bits(), expected);
+                prop_assert_eq!(numbers.evaluate(&ctx).as_f64().unwrap().to_bits(), expected);
             }
         }
     }

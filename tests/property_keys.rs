@@ -2,7 +2,7 @@ use ml_style_vm::{
     Properties, Value,
     analysis::PropertyKeys,
     compile_expression, compile_filter,
-    style::{Document, StyleCompiler, resolve_tokens},
+    style::{CompiledLayers, Style, resolve_tokens},
 };
 use serde_json::{Value as J, json};
 
@@ -77,7 +77,7 @@ fn layer_keys_include_filter_properties_legacy_functions_and_tokens() {
         },
         "paint":{"text-color":["get", "color"], "text-opacity":{"type":"identity","property":"opacity"}}
     }, {"id":"copy","ref":"label","paint":{"text-halo-width":["get","halo"]}}]});
-    let (layers, errors) = StyleCompiler::new(&style).compile_with_diagnostics();
+    let (layers, errors) = CompiledLayers::compile(&style);
     assert!(errors.is_empty(), "{errors:?}");
     let layer = &layers[0];
     assert_eq!(layer.layout("text-field").property_keys(), known(&[]));
@@ -98,7 +98,7 @@ fn layer_keys_include_filter_properties_legacy_functions_and_tokens() {
 
 #[test]
 fn substitution_follows_the_declaration_and_all_camera_stops() {
-    let doc = Document::parse_lenient(json!({"layers":[
+    let doc = Style::parse_lenient(json!({"layers":[
         {"type":"symbol","layout":{"text-field":["literal","{not_a_key}"],
             "icon-image":{"type":"categorical","property":"kind","stops":[["a","{also_ignored}"]]}}},
         {"type":"symbol","layout":{"text-field":{"stops":[[0,"{short}"],[8,"{long}"]],"default":"{fallback}"}}},
@@ -111,7 +111,7 @@ fn substitution_follows_the_declaration_and_all_camera_stops() {
 
 #[test]
 fn aggregate_exact_sources_and_intersect_half_open_zoom_ranges() {
-    let doc = Document::parse_lenient(json!({"layers":[
+    let doc = Style::parse_lenient(json!({"layers":[
         {"type":"line","source":"v","source-layer":"roads","maxzoom":8.5,"filter":["has","low"]},
         {"type":"line","source":"v","source-layer":"roads","minzoom":8.5,"maxzoom":15,"filter":["has","high"]},
         {"type":"line","source":"v","source-layer":"roads","minzoom":15,"filter":["has",["string",["get","dynamic"]]]},

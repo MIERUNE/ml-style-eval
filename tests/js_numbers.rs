@@ -1,6 +1,6 @@
 //! Number parsing and formatting follow ECMAScript `Number(string)` and `String(number)`.
 //! Expressions read a feature property so that no constant is folded at compile time.
-use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_vm::{EvalContext, Feature, Properties, Value, compile_expression};
 use serde_json::json;
 
 // Generated with ECMAScript Number(string). NaN means the conversion fails.
@@ -156,7 +156,7 @@ fn strings_convert_like_ecmascript_number() {
     let to_number = compile_expression(&json!(["to-number", ["get", "v"]]), &json!({"type": "number"}), None).unwrap();
     for &(input, expected) in STRING_TO_NUMBER {
         let f = feature(Value::from_json(&json!(input)));
-        let ctx = EvalCtx::default().with_feature(&f);
+        let ctx = EvalContext::default().with_feature(&f);
         // A failed conversion is a runtime error, as NaN is in ECMAScript.
         match to_number.try_evaluate(&ctx) {
             Ok(value) => {
@@ -175,7 +175,7 @@ fn numbers_format_like_ecmascript_string() {
         assert_eq!(ml_style_vm::js::number_to_string(number), expected, "{number:e}");
         if number.is_finite() {
             let f = feature(Value::Number(number));
-            let value = to_string.evaluate(&EvalCtx::default().with_feature(&f));
+            let value = to_string.evaluate(&EvalContext::default().with_feature(&f));
             assert_eq!(value.as_str(), Some(expected), "to-string {number:e}");
         }
     }

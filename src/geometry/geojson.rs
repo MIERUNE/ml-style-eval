@@ -140,12 +140,12 @@ impl crate::Feature {
     /// lines are flattened for distance evaluation.
     ///
     /// ```
-    /// use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, compile_expression};
+    /// use ml_style_vm::{CanonicalTileId, EvalContext, Feature, compile_expression};
     /// use serde_json::json;
     /// let tile = CanonicalTileId { z: 1, x: 1, y: 1 };
     /// let point = json!({"type": "Point", "coordinates": [90, 0]});
     /// let feature = Feature::default().with_geojson_geometry(&point, tile).unwrap();
-    /// let ctx = EvalCtx::new(&feature);
+    /// let ctx = EvalContext::new(&feature);
     /// let distance = compile_expression(&json!(["distance", point]), &json!({"type":"number"}), None).unwrap();
     /// assert_eq!(distance.evaluate(&ctx).as_f64(), Some(0.0));
     /// ```

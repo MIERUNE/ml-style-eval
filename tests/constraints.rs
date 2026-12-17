@@ -1,6 +1,6 @@
 use ml_style_vm::{
-    EvalCtx, Feature, Properties, Value, analysis::FilterConstraints, analysis::PropertyKeys, compile_filter,
-    style::Document,
+    EvalContext, Feature, Properties, Value, analysis::FilterConstraints, analysis::PropertyKeys, compile_filter,
+    style::Style,
 };
 use serde_json::{Value as J, json};
 
@@ -59,7 +59,7 @@ fn unknown_branches_do_not_exclude_matches() {
 
 #[test]
 fn same_zoom_and_overzoom_have_different_domains() {
-    let doc = Document::parse_lenient(json!({"layers":[
+    let doc = Style::parse_lenient(json!({"layers":[
         {"type":"line","source":"s","minzoom":10,"maxzoom":16,"filter":["all",["<",["zoom"],12],["==",["get","kind"],"road"]]},
         {"type":"line","source":"s","filter":["has","always"]},
         {"type":"line","source":"s","minzoom":18,"filter":[">",["zoom"],30],"paint":{"unknown":1}}
@@ -116,9 +116,9 @@ fn every_successful_evaluation_is_included() {
                     ] {
                         let Value::Object(obj) = Value::from_json(&props) else { unreachable!() };
                         let feature = Feature::new(Properties::Object(obj));
-                        let mut ctx = EvalCtx::default().with_feature(&feature);
+                        let mut ctx = EvalContext::default().with_feature(&feature);
                         for z in [0., 8f64.next_down(), 8., 8f64.next_up(), 23.] {
-                            ctx.globals.zoom = z;
+                            ctx.set_zoom(z);
                             if matches!(filter.evaluate(&ctx), Value::Bool(true)) {
                                 assert!(c.zoom_ranges().iter().any(|r| r.contains(&z)), "{input} at {z}");
                                 if let Some(values) = c.property_values("x") {

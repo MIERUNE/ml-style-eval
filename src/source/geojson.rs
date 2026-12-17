@@ -113,15 +113,24 @@ fn source_filter(input: &Json, state: Option<&Arc<Object>>) -> Result<Expression
             message: "Expected a boolean or a filter expression.".into(),
         }]);
     }
-    create(input, &json!({"type": "boolean"}), state.cloned(), false).map_err(|mut errors| {
-        if crate::check_expression_depth(input).is_ok()
-            && crate::filter::is_legacy(input)
-            && let Some(first) = errors.first_mut()
-        {
-            first.message.push_str(r#" GeoJSON filters use expression syntax. Use ["get", "key"] to read a property."#);
-        }
-        errors
-    })
+    create(input, &json!({"type": "boolean"}), None, false)
+        .map(|mut expr| {
+            if expr.dependencies().contains(Dependencies::GLOBAL_STATE) {
+                expr.dynamic_defaults = state.cloned();
+            }
+            expr
+        })
+        .map_err(|mut errors| {
+            if crate::check_expression_depth(input).is_ok()
+                && crate::filter::is_legacy(input)
+                && let Some(first) = errors.first_mut()
+            {
+                first
+                    .message
+                    .push_str(r#" GeoJSON filters use expression syntax. Use ["get", "key"] to read a property."#);
+            }
+            errors
+        })
 }
 
 /// Parameters for grouping nearby points.
@@ -172,16 +181,23 @@ fn cluster_property(
     };
     let mut errors = Vec::new();
     let mut compile = |input: &Json, index: usize| {
-        let expression = create(input, &Json::Null, state.cloned(), false).map_err(|issues| {
-            for mut e in issues {
-                // A shorthand operator has no child positions in the source.
-                if index == 0 && shorthand {
-                    e.path.clear();
+        let expression = create(input, &Json::Null, None, false)
+            .map(|mut expr| {
+                if expr.dependencies().contains(Dependencies::GLOBAL_STATE) {
+                    expr.dynamic_defaults = state.cloned();
                 }
-                e.path.insert_str(0, &format!("[{index}]"));
-                errors.push(e);
-            }
-        })?;
+                expr
+            })
+            .map_err(|issues| {
+                for mut e in issues {
+                    // A shorthand operator has no child positions in the source.
+                    if index == 0 && shorthand {
+                        e.path.clear();
+                    }
+                    e.path.insert_str(0, &format!("[{index}]"));
+                    errors.push(e);
+                }
+            })?;
         if expression.dependencies().intersects(Dependencies::ZOOM | Dependencies::FEATURE_STATE) {
             errors.push(ParseError {
                 path: format!("[{index}]"),

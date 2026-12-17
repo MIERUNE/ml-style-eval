@@ -390,7 +390,7 @@ impl Feature {
     }
 
     /// Set points, lines or rings already expressed in an extent of 8192.
-    /// This clears any bound tile and uses [crate::EvalCtx::with_canonical] for spatial operators.
+    /// This clears any bound tile and uses [crate::EvalContext::with_canonical] for spatial operators.
     pub fn with_geometry(mut self, geometry: Vec<Vec<[f64; 2]>>) -> Self {
         self.geometry = Some(geometry);
         self.geometry_tile = None;

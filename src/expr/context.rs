@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-/// Camera and operator inputs. Start from [`Globals::at_zoom`] and chain the `with_` methods.
+/// Camera inputs and dynamic global state. Start from [`Globals::at_zoom`] and chain the `with_` methods.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 #[must_use]
@@ -16,14 +16,6 @@ pub struct Globals {
     pub pitch: f64,
     /// Camera bearing in degrees for symbol filters. Defaults to zero.
     pub bearing: f64,
-    /// Input to `heatmap-density`.
-    pub heatmap_density: Option<f64>,
-    /// Input to `elevation`.
-    pub elevation: Option<f64>,
-    /// Fraction along the line for `line-progress`.
-    pub line_progress: Option<f64>,
-    /// Running result read by `accumulated`.
-    pub accumulated: Option<Value>,
     /// Overrides for expressions compiled with dynamic global state.
     pub global_state: Option<crate::GlobalState>,
     pub(crate) state_defaults: Option<Arc<Object>>,
@@ -60,6 +52,127 @@ impl Globals {
         self.bearing = bearing;
         self
     }
+}
+
+/// Camera, global state and sprite resources shared across features and tiles.
+/// Cloning this snapshot shares the state and borrows the same image resources.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+#[must_use]
+pub struct Environment<'a> {
+    /// Camera and global state inputs.
+    pub globals: Globals,
+    /// Optional tile zoom for layer filters. Paint still uses the display zoom.
+    pub filter_zoom: Option<f64>,
+    /// Image names used when no lookup callback is supplied.
+    pub available_images: Option<&'a [String]>,
+    /// Query an existing sprite dictionary. Takes precedence over `available_images`.
+    pub image_lookup: Option<&'a dyn Fn(&str) -> bool>,
+}
+
+impl<'a> Environment<'a> {
+    /// Start with the given camera and state inputs.
+    pub fn new(globals: Globals) -> Self {
+        Self { globals, ..Self::default() }
+    }
+
+    /// Start at the given display zoom.
+    pub fn at_zoom(zoom: f64) -> Self {
+        Self::new(Globals::at_zoom(zoom))
+    }
+
+    /// Set the zoom used by filter and layer scans. Defaults to the display zoom.
+    /// Pass the integer tile zoom used for filtering, including any overscaling.
+    /// Direct expression and filter evaluations use the context zoom.
+    pub fn with_filter_zoom(mut self, zoom: f64) -> Self {
+        self.filter_zoom = Some(zoom);
+        self
+    }
+
+    /// Supply overrides for dynamically compiled expressions.
+    pub fn with_global_state(mut self, state: crate::GlobalState) -> Self {
+        self.globals.global_state = Some(state);
+        self
+    }
+
+    /// Image names used when no lookup callback is supplied.
+    pub fn with_available_images(mut self, images: &'a [String]) -> Self {
+        self.available_images = Some(images);
+        self
+    }
+
+    /// Query an existing sprite dictionary. Takes precedence over the available images.
+    /// Each image availability check calls the lookup, including repeated
+    /// checks of the same name during a batch. Skipped branches make no calls.
+    pub fn with_image_lookup(mut self, lookup: &'a dyn Fn(&str) -> bool) -> Self {
+        self.image_lookup = Some(lookup);
+        self
+    }
+}
+
+impl<'a> From<&Environment<'a>> for EvalContext<'a> {
+    fn from(env: &Environment<'a>) -> Self {
+        Self { environment: env.clone(), ..Self::default() }
+    }
+}
+
+/// Inputs for one evaluation. Build it once with [`EvalContext::at_zoom`] and the `with_`
+/// methods, then reuse it across features with [`EvalContext::set_feature`].
+#[derive(Clone, Default)]
+#[non_exhaustive]
+#[must_use]
+pub struct EvalContext<'a> {
+    pub(crate) environment: Environment<'a>,
+    /// Input to `heatmap-density`.
+    pub heatmap_density: Option<f64>,
+    /// Input to `elevation`.
+    pub elevation: Option<f64>,
+    /// Fraction along the line for `line-progress`.
+    pub line_progress: Option<f64>,
+    /// Running result read by `accumulated`.
+    pub accumulated: Option<Value>,
+
+    pub(crate) feature: Option<&'a Feature>,
+    pub(crate) feature_state: Option<&'a Object>,
+    /// Tile used to locate feature geometry for spatial expressions.
+    pub canonical: Option<CanonicalTileId>,
+}
+
+impl<'a> EvalContext<'a> {
+    /// Start at zoom 0 with one feature. Use [`Self::at_zoom`] and [`Self::with_feature`] for other zooms.
+    pub fn new(feature: &'a Feature) -> Self {
+        Self::default().with_feature(feature)
+    }
+
+    /// Use the supplied camera zoom and defaults for the other inputs.
+    pub fn at_zoom(zoom: f64) -> Self {
+        Self::with_globals(Globals::at_zoom(zoom))
+    }
+
+    /// Start with the given global inputs and no feature.
+    pub fn with_globals(globals: Globals) -> Self {
+        Self { environment: Environment::new(globals), ..Self::default() }
+    }
+
+    /// Shared inputs for this evaluation.
+    pub fn environment(&self) -> &Environment<'a> {
+        &self.environment
+    }
+
+    /// Camera and state inputs for this evaluation.
+    pub fn globals(&self) -> &Globals {
+        &self.environment.globals
+    }
+
+    /// Change the display zoom while preserving the other inputs.
+    pub fn set_zoom(&mut self, zoom: f64) {
+        self.environment.globals.zoom = zoom;
+    }
+
+    /// Replace camera and state inputs for individual evaluations.
+    pub fn set_globals(&mut self, globals: Globals) {
+        self.environment.globals = globals;
+    }
 
     /// Set the density at the current heatmap sample.
     pub fn with_heatmap_density(mut self, density: f64) -> Self {
@@ -83,41 +196,6 @@ impl Globals {
     pub fn with_accumulated(mut self, value: Value) -> Self {
         self.accumulated = Some(value);
         self
-    }
-}
-
-/// Inputs for one evaluation. Build it once with [`EvalCtx::at_zoom`] and the `with_`
-/// methods, then reuse it across features with [`EvalCtx::set_feature`].
-#[derive(Default)]
-#[non_exhaustive]
-#[must_use]
-pub struct EvalCtx<'a> {
-    /// Inputs independent of the current feature.
-    pub globals: Globals,
-    pub(crate) feature: Option<&'a Feature>,
-    pub(crate) feature_state: Option<&'a Object>,
-    /// Tile used to locate feature geometry for spatial expressions.
-    pub canonical: Option<CanonicalTileId>,
-    /// Image names used when no lookup callback is supplied.
-    pub available_images: Option<&'a [String]>,
-    /// Query an existing sprite dictionary. Takes precedence over `available_images`.
-    pub image_lookup: Option<&'a dyn Fn(&str) -> bool>,
-}
-
-impl<'a> EvalCtx<'a> {
-    /// Start at zoom 0 with one feature. Use [`Self::at_zoom`] and [`Self::with_feature`] for other zooms.
-    pub fn new(feature: &'a Feature) -> Self {
-        Self::default().with_feature(feature)
-    }
-
-    /// Use the supplied camera zoom and defaults for the other inputs.
-    pub fn at_zoom(zoom: f64) -> Self {
-        Self::with_globals(Globals::at_zoom(zoom))
-    }
-
-    /// Start with the given global inputs and no feature.
-    pub fn with_globals(globals: Globals) -> Self {
-        Self { globals, ..Self::default() }
     }
 
     /// The current feature, if any.
@@ -170,15 +248,15 @@ impl<'a> EvalCtx<'a> {
         self
     }
 
-    /// Set global state overrides for dynamically compiled expressions.
+    /// Set runtime overrides for the style's global state defaults.
     pub fn with_global_state(mut self, state: crate::GlobalState) -> Self {
-        self.globals.global_state = Some(state);
+        self.environment.globals.global_state = Some(state);
         self
     }
 
     /// Image names used when no lookup callback is supplied.
     pub fn with_available_images(mut self, images: &'a [String]) -> Self {
-        self.available_images = Some(images);
+        self.environment.available_images = Some(images);
         self
     }
 
@@ -186,14 +264,14 @@ impl<'a> EvalCtx<'a> {
     /// Each image availability check calls the lookup, including repeated
     /// checks of the same name during a batch. Skipped branches make no calls.
     pub fn with_image_lookup(mut self, lookup: &'a dyn Fn(&str) -> bool) -> Self {
-        self.image_lookup = Some(lookup);
+        self.environment.image_lookup = Some(lookup);
         self
     }
 
     pub(super) fn has_image(&self, name: &str) -> bool {
-        match self.image_lookup {
+        match self.environment.image_lookup {
             Some(lookup) => lookup(name),
-            None => self.available_images.is_some_and(|list| list.iter().any(|item| item == name)),
+            None => self.environment.available_images.is_some_and(|list| list.iter().any(|item| item == name)),
         }
     }
 

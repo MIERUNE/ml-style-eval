@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn vector_id_properties_survive_document_assembly() {
-        let doc = crate::style::Document::parse(json!({
+        let doc = crate::style::Style::parse(json!({
             "version":8, "layers":[], "sources":{
                 "shared":{"type":"vector","url":"tiles.json","promoteId":"fid"},
                 "mapped":{"type":"vector","tiles":["tile"],"promoteId":{"roads":"rid","water":"wid"}}

@@ -35,7 +35,7 @@ pub(super) enum InputTransform {
     Number,
 }
 
-// Slots filled from EvalCtx at the end of the frame. Batches that receive
+// Slots filled from EvalContext at the end of the frame. Batches that receive
 // only dictionary values and geometry cannot supply these inputs.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ContextInput {
@@ -66,7 +66,7 @@ pub(super) struct InputLayout {
 }
 impl InputLayout {
     // Fused programs receive only raw properties, geometry type and zoom.
-    // Bound globals are constants, but a tail slot needs the full EvalCtx.
+    // Bound globals are constants, but a tail slot needs the full EvalContext.
     pub(super) fn supports_batch(&self) -> bool {
         self.context_inputs.is_empty()
     }
@@ -76,42 +76,8 @@ impl InputLayout {
         self.supports_batch() && matches!(self.fields.as_slice(), [InputField::Property(_)])
     }
 
-    // A line scan fixes zoom. Its tag key does not include geometry type.
-    pub(super) fn supports_tag_key(&self, capacity: usize) -> bool {
-        self.supports_batch() && self.properties && self.geometry_slot.is_none() && self.fields.len() <= capacity
-    }
-
     pub(super) fn camera_only(&self) -> bool {
         self.context_inputs.is_empty() && !self.uses_globals && !self.properties && self.geometry_slot.is_none()
-    }
-
-    // Lowering only appends to the pools. The tile binding is populated at runtime.
-    // Destructure exhaustively so new layout fields require a rollback decision.
-    pub(super) fn try_lower<T>(&mut self, lower: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
-        let Self {
-            fields,
-            strings,
-            literals,
-            context_inputs,
-            nodes,
-            properties,
-            zoom_slot,
-            geometry_slot,
-            uses_globals,
-            binding: _,
-            string_index: _,
-        } = self;
-        let lengths = (fields.len(), strings.len(), literals.len(), context_inputs.len());
-        let state = (*nodes, *properties, *zoom_slot, *geometry_slot, *uses_globals);
-        let result = lower(self);
-        if result.is_none() {
-            self.fields.truncate(lengths.0);
-            self.strings.truncate(lengths.1);
-            self.literals.truncate(lengths.2);
-            self.context_inputs.truncate(lengths.3);
-            (self.nodes, self.properties, self.zoom_slot, self.geometry_slot, self.uses_globals) = state;
-        }
-        result
     }
 
     pub(super) fn field(&mut self, field: InputField) -> Option<usize> {
@@ -190,7 +156,12 @@ impl InputLayout {
         self.fill_fields(zoom, geometry, props, frame)
     }
 
-    pub(super) fn fill_context(&self, ctx: &EvalCtx, defaults: Option<&Object>, frame: &mut InputFrame) -> Option<()> {
+    pub(super) fn fill_context(
+        &self,
+        ctx: &EvalContext,
+        defaults: Option<&Object>,
+        frame: &mut InputFrame,
+    ) -> Option<()> {
         if self.context_inputs.is_empty() {
             return Some(());
         }
@@ -223,7 +194,7 @@ impl InputLayout {
                     }
                 }
                 ContextInput::Global { key, compare_with } => {
-                    let value = ctx.globals.lookup_state(key, defaults);
+                    let value = ctx.environment.globals.lookup_state(key, defaults);
                     if let Some(other) = compare_with {
                         [BOOL, flag(property(other).strict_eq(value))]
                     } else {
@@ -296,7 +267,7 @@ mod tests {
         let mut inputs = InputLayout::default();
         let key: Arc<str> = "value".into();
         assert_eq!(inputs.field(InputField::Property(key.clone())), Some(0));
-        assert!(inputs.single_property() && inputs.supports_tag_key(1));
+        assert!(inputs.single_property());
         for (i, op) in
             [InputTransform::Number, InputTransform::Length, InputTransform::Stringify].into_iter().enumerate()
         {
@@ -304,7 +275,6 @@ mod tests {
         }
         assert_eq!(inputs.transform(key, InputTransform::Number), Some(CAP - 1));
         assert!(!inputs.single_property());
-        assert!(!inputs.supports_tag_key(CAP));
         assert!(!inputs.supports_batch());
     }
 }

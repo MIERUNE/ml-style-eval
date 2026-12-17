@@ -1,15 +1,15 @@
 #![cfg(feature = "archive")]
 use ml_style_vm::{
-    EvalCtx, Feature, GeometryType, Properties, Value,
+    EvalContext, Feature, Properties, Value,
     analysis::PropertyKeys,
     archive::{Archive, ArchiveBuilder, ArchiveError},
-    plan::{FilterBatch, FilterPlan, LineProgram, PartialLinePlan},
-    style::Document,
+    plan::FilterPlan,
+    style::Style,
 };
 use serde_json::json;
 use std::sync::Arc;
-fn style() -> Document {
-    Document::parse_lenient(
+fn style() -> Style {
+    Style::parse_lenient(
         json!({"version":8,"sources":{"v":{"type":"vector","tiles":["https://example.org/{z}/{x}/{y}"]},"g":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}},"light":{"intensity":0.4},"sprite":"images","glyphs":"glyphs","state":{"n":{"default":1}},
  "layers":[{"id":"a","type":"line","source":"v","source-layer":"x","filter":["==",["get","class"],"road"],"paint":{"line-width":["interpolate",["linear"],["zoom"],0,["number",["get","w"]],10,12]}},
  {"id":"b","type":"line","source":"v","source-layer":"x","filter":["==",["get","class"],"trail"],"paint":{"line-width":{"stops":[[1,1],[10,10]]}}}]}),
@@ -18,7 +18,6 @@ fn style() -> Document {
 
 fn snapshot() -> Archive {
     let doc = style();
-    let layer = &doc.layers()[0];
     let filters: Vec<_> = doc.layers().iter().map(|l| l.filter().unwrap().clone()).collect();
     let mut b = ArchiveBuilder::default();
     b.document(&doc).unwrap();
@@ -26,11 +25,7 @@ fn snapshot() -> Archive {
     assert_eq!(b.expression(&filters[0]).unwrap(), 0);
     let distinct = Arc::new((*filters[0]).clone());
     assert_ne!(b.expression(&distinct).unwrap(), 0);
-    b.filter_plan(&FilterPlan::compile(&filters, 5.)).unwrap();
-    let batches = FilterBatch::compile(&[&filters[0], &filters[1], &filters[0]]);
-    b.filter_batch(&batches[0].1).unwrap();
-    b.line_program(&LineProgram::build(layer).unwrap()).unwrap();
-    b.partial_line_plan(&PartialLinePlan::build(layer).unwrap()).unwrap();
+    b.filter_plan(&FilterPlan::new(&filters)).unwrap();
     b.finish()
 }
 
@@ -51,16 +46,11 @@ fn shared_plans() {
     assert!(!Arc::ptr_eq(e, out.expressions.last().unwrap()));
     let Value::Object(props) = Value::from_json(&json!({"class":"road","w":2})) else { unreachable!() };
     let props = Properties::Object(props);
-    let batch = &out.filter_batches[0];
-    let bits = batch.evaluate(5., GeometryType::LineString, &props);
-    assert_eq!(batch.slots().map(|s| bits.get(s)).collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
     let f = Feature::new(props);
-    let ctx = EvalCtx::at_zoom(5.).with_feature(&f);
+    let ctx = EvalContext::at_zoom(5.).with_feature(&f);
     let mut mask = [false; 2];
     out.filter_plans[0].evaluate(&ctx, &mut mask);
     assert_eq!(mask, [true, false]);
-    assert_eq!(out.line_programs[0].evaluate(&ctx).unwrap().width, 7.);
-    assert_eq!(out.partial_line_plans[0].scan().evaluate(&ctx).unwrap().width, 7.);
 }
 
 #[test]
@@ -110,6 +100,30 @@ fn string_match_rebuilds_its_index_after_restore() {
     for (class, expected) in [("key-95", 1.), ("other", 2.), ("missing", 3.)] {
         let Value::Object(props) = Value::from_json(&json!({"class":class})) else { unreachable!() };
         let f = Feature::new(Properties::Object(props));
-        assert_eq!(restored.expressions[id as usize].evaluate(&EvalCtx::new(&f)).as_f64(), Some(expected));
+        assert_eq!(restored.expressions[id as usize].evaluate(&EvalContext::new(&f)).as_f64(), Some(expected));
+    }
+}
+
+#[test]
+fn filter_plan_archive_is_independent_of_cached_zooms() {
+    let expr = ml_style_vm::compile_filter(&json!(["step", ["zoom"], false, 10, true]), None).unwrap();
+    let plan = FilterPlan::new(&[Arc::new(expr)]);
+    let save = || {
+        let mut builder = ArchiveBuilder::default();
+        builder.filter_plan(&plan).unwrap();
+        builder.finish().to_bytes().unwrap()
+    };
+    let cold = save();
+    let feature = Feature::default();
+    let mut out = [false];
+    plan.scan(&ml_style_vm::Environment::at_zoom(11.)).evaluate(&feature, &mut out);
+    assert_eq!(out, [true]);
+    assert_eq!(save(), cold);
+    let restored = Archive::from_bytes(&cold).unwrap().restore().unwrap();
+    for z in [5., 10., 9., 12.] {
+        let mut scan = restored.filter_plans[0].scan(&ml_style_vm::Environment::at_zoom(z));
+        scan.evaluate(&feature, &mut out);
+        assert_eq!(out, [z >= 10.]);
+        assert!(scan.zoom_range().contains(&z));
     }
 }
