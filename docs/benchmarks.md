@@ -73,6 +73,13 @@ The `line-width` benchmark compares individual evaluation with reused scans at z
 
 Run `cargo bench --bench zoom` or `node benches/wasm.ts --zoom` to measure the first scan and evaluation of a five-stop interpolation. It then compares ordinary evaluation, a reused scan and a fresh scan per feature at fixed, continuously increasing and pseudorandom zooms. Each workload checks results bit for bit before timing. Times are medians of nine rounds.
 
+The same benchmark cycles through one, four and five filter zoom intervals
+while the display zoom stays at 16. Each run checks 32 step filters against
+individual evaluation before timing. It reports the cost of creating and
+dropping a scan and the total cost including evaluation of 40 features.
+Each round averages 400 scans. The four-interval case fits the current cache
+after warm-up. The five-interval case measures repeated eviction and compilation.
+
 #### Local vector tiles
 
 Pass `--mvt ZOOM SOURCE TILE` before the style paths to replace the synthetic features with an uncompressed Mapbox Vector Tile. Use the source ID from the style and a tile with a matching schema. For example, for an OpenMapTiles tile at zoom 14 and styles that call the source `openmaptiles`, run
