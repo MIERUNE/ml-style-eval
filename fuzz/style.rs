@@ -172,7 +172,7 @@ fn check_filter(input: &Json, features: &[Feature]) {
     let refs: Vec<&_> = filters.iter().map(Arc::as_ref).collect();
     let batches = FilterBatch::compile(&refs);
     for z in ZOOMS {
-        let plan = FilterPlan::compile(&filters, z);
+        let plan = FilterPlan::new(&filters);
         let mut ctx = EvalContext::at_zoom(z);
         let mut scan = plan.scan();
         let mut expression = filter.scan();

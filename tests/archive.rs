@@ -29,7 +29,7 @@ fn snapshot() -> Archive {
     assert_eq!(b.expression(&filters[0]).unwrap(), 0);
     let distinct = Arc::new((*filters[0]).clone());
     assert_ne!(b.expression(&distinct).unwrap(), 0);
-    b.filter_plan(&FilterPlan::compile(&filters, 5.)).unwrap();
+    b.filter_plan(&FilterPlan::new(&filters)).unwrap();
     #[cfg(feature = "renderer")]
     {
         let batches = FilterBatch::compile(&[&filters[0], &filters[1], &filters[0]]);
@@ -123,5 +123,29 @@ fn string_match_rebuilds_its_index_after_restore() {
         let Value::Object(props) = Value::from_json(&json!({"class":class})) else { unreachable!() };
         let f = Feature::new(Properties::Object(props));
         assert_eq!(restored.expressions[id as usize].evaluate(&EvalContext::new(&f)).as_f64(), Some(expected));
+    }
+}
+
+#[test]
+fn filter_plan_archive_is_independent_of_cached_zooms() {
+    let expr = ml_style_vm::compile_filter(&json!(["step", ["zoom"], false, 10, true]), None).unwrap();
+    let plan = FilterPlan::new(&[Arc::new(expr)]);
+    let save = || {
+        let mut builder = ArchiveBuilder::default();
+        builder.filter_plan(&plan).unwrap();
+        builder.finish().to_bytes().unwrap()
+    };
+    let cold = save();
+    let feature = Feature::default();
+    let mut out = [false];
+    plan.scan(&ml_style_vm::Environment::at_zoom(11.)).evaluate(&feature, &mut out);
+    assert_eq!(out, [true]);
+    assert_eq!(save(), cold);
+    let restored = Archive::from_bytes(&cold).unwrap().restore().unwrap();
+    for z in [5., 10., 9., 12.] {
+        let mut scan = restored.filter_plans[0].scan(&ml_style_vm::Environment::at_zoom(z));
+        scan.evaluate(&feature, &mut out);
+        assert_eq!(out, [z >= 10.]);
+        assert!(scan.zoom_range().contains(&z));
     }
 }

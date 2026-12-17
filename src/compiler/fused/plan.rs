@@ -12,8 +12,7 @@ use crate::{Dependencies, EvalContext, Expr, Expression, FilterConstraints, Valu
 use alloc::{collections::BTreeMap, sync::Arc};
 use core::ops::Range;
 
-/// A reusable set of filters in input order. Build once per source layer and
-/// range of filter zooms. The plan shares ownership of the expressions and
+/// A reusable set of filters in input order. Build once per source layer. The plan shares ownership of the expressions and
 /// can outlive the document.
 /// The caller selects layers by display zoom separately.
 ///
@@ -22,8 +21,7 @@ use core::ops::Range;
 /// use serde_json::json;
 ///
 /// let roads = compile_filter(&json!(["step", ["zoom"], false, 14, ["has", "class"], 17, false]), None).unwrap();
-/// let plan = FilterPlan::compile(&[std::sync::Arc::new(roads)], 15.);
-/// assert_eq!(plan.zoom_range(), 14.0..17.0);
+/// let plan = FilterPlan::new(&[std::sync::Arc::new(roads)]);
 /// let feature = Feature::default();
 /// let mut ctx = EvalContext::new(&feature);
 /// ctx.set_zoom(16.);
@@ -33,6 +31,12 @@ use core::ops::Range;
 /// ```
 #[derive(Debug)]
 pub struct FilterPlan {
+    pub(crate) filters: Vec<Arc<Expression>>,
+    intervals: crate::sync::Mutex<Vec<Arc<Interval>>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Interval {
     filters: Vec<Arc<Expression>>,
     zooms: Range<f64>,
     common: Group,
@@ -49,7 +53,6 @@ struct Group {
 // Hash only primitive get results. Missing keys read as null, and strict
 // equality distinguishes types, merges signed zeros and never matches NaN.
 #[derive(Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "archive", derive(PartialOrd, Ord))]
 enum Key {
     Null,
     Boolean(bool),
@@ -122,24 +125,9 @@ fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option
     best
 }
 
-// Layer scans keep their interval alive even after eviction.
-enum PlanRef<'a> {
-    Borrowed(&'a FilterPlan),
-    Shared(Arc<FilterPlan>),
-}
-
-impl PlanRef<'_> {
-    fn get(&self) -> &FilterPlan {
-        match self {
-            Self::Borrowed(plan) => plan,
-            Self::Shared(plan) => plan,
-        }
-    }
-}
-
 /// Worker-local dictionary bindings for one plan. Reuse across features and tiles.
 pub struct FilterScan<'a> {
-    worker: FilterWorker<'a>,
+    worker: FilterWorker,
     environment: Environment<'a>,
     tile: Option<CanonicalTileId>,
 }
@@ -154,6 +142,16 @@ impl<'a> FilterScan<'a> {
         let mut ctx = EvalContext::from(&self.environment);
         ctx.canonical = self.tile;
         ctx
+    }
+
+    /// Filter zooms covered by the current specialization.
+    pub fn zoom_range(&self) -> Range<f64> {
+        self.worker.plan.zoom_range()
+    }
+
+    /// Property used to select a filter group at this zoom, if any.
+    pub fn dispatch_key(&self) -> Option<&str> {
+        self.worker.plan.dispatch.as_ref().map(|(key, _)| key.as_str())
     }
 
     /// Evaluate one feature in filter order, as in [FilterPlan::evaluate].
@@ -184,8 +182,8 @@ impl<'a> FilterScan<'a> {
     }
 }
 
-pub(crate) struct FilterWorker<'a> {
-    plan: PlanRef<'a>,
+pub(crate) struct FilterWorker {
+    plan: Arc<Interval>,
     cache: ScanCache,
     many: Option<Box<many::Scratch>>,
 }
@@ -205,44 +203,111 @@ impl ScanCache {
     }
 }
 
-impl FilterWorker<'_> {
-    pub(crate) fn shared(plan: Arc<FilterPlan>) -> Self {
-        Self { plan: PlanRef::Shared(plan), cache: ScanCache::default(), many: None }
+impl FilterWorker {
+    fn shared(plan: Arc<Interval>) -> Self {
+        Self { plan, cache: ScanCache::default(), many: None }
     }
 
     #[cfg(test)]
-    pub(crate) fn filter_plan(&self) -> &FilterPlan {
-        self.plan.get()
+    pub(crate) fn filter_plan(&self) -> &Interval {
+        &self.plan
     }
 
     /// Equivalent to [`FilterPlan::evaluate`] with worker-local MVT caches.
     pub fn evaluate(&mut self, ctx: &EvalContext, out: &mut [bool]) -> usize {
-        self.plan.get().evaluate_local(ctx, out, Some(&mut self.cache))
+        self.plan.evaluate_local(ctx, out, Some(&mut self.cache))
     }
 }
 
 impl FilterPlan {
+    /// Retain the expressions in input order. Scans share up to four zoom intervals.
+    pub fn new(filters: &[Arc<Expression>]) -> Self {
+        Self::from_vec(filters.to_vec())
+    }
+
+    pub(crate) fn from_vec(filters: Vec<Arc<Expression>>) -> Self {
+        Self { filters, intervals: Default::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_count(&self) -> usize {
+        crate::sync::try_lock(&self.intervals).unwrap().len()
+    }
+
+    // Bound retained plans and never hold the lock while compiling or evaluating.
+    pub(crate) fn at(&self, zoom: f64) -> Arc<Interval> {
+        const CAPACITY: usize = 4;
+        let promote = |plans: &mut Vec<Arc<Interval>>| {
+            let i = plans.iter().rposition(|plan| plan.zoom_range().contains(&zoom))?;
+            let plan = plans.remove(i);
+            plans.push(plan.clone());
+            Some(plan)
+        };
+        // A missed lookup can recompile an entire group. Native workers can
+        // wait for the short cache operation. Never spin or block on the web.
+        let lookup = || {
+            let plans = crate::sync::try_lock(&self.intervals);
+            #[cfg(all(feature = "std", not(target_family = "wasm")))]
+            let plans = plans.or_else(|| self.intervals.lock().ok());
+            plans
+        };
+        if zoom.is_finite()
+            && let Some(mut plans) = lookup()
+            && let Some(plan) = promote(&mut plans)
+        {
+            return plan;
+        }
+
+        let plan = Arc::new(Interval::compile(&self.filters, zoom));
+        if !plan.zoom_range().is_empty()
+            && let Some(mut plans) = crate::sync::try_lock(&self.intervals)
+        {
+            if let Some(existing) = promote(&mut plans) {
+                return existing;
+            }
+            let evicted = (plans.len() == CAPACITY).then(|| plans.remove(0));
+            plans.push(plan.clone());
+            drop(plans);
+            drop(evicted);
+        }
+        plan
+    }
+
     /// Number of booleans per feature for [Self::evaluate] and [Self::evaluate_many].
     pub fn filter_count(&self) -> usize {
         self.filters.len()
     }
 
     /// Bind a worker to the environment’s filter zoom, or its display zoom if unset.
-    /// A zoom outside [Self::zoom_range] falls back to individual evaluation.
     pub fn scan<'a>(&'a self, env: &Environment<'a>) -> FilterScan<'a> {
         let mut environment = env.clone();
         environment.globals.zoom = env.filter_zoom.unwrap_or(env.globals.zoom);
-        FilterScan { worker: self.worker(), environment, tile: None }
+        FilterScan { worker: self.worker(environment.globals.zoom), environment, tile: None }
     }
 
-    fn worker(&self) -> FilterWorker<'_> {
-        FilterWorker { plan: PlanRef::Borrowed(self), cache: ScanCache::default(), many: None }
+    pub(crate) fn worker(&self, zoom: f64) -> FilterWorker {
+        FilterWorker::shared(self.at(zoom))
+    }
+
+    /// Evaluate once at the context zoom. Reuse a scan for repeated calls.
+    /// Returns the number of decisions made without individual evaluation.
+    ///
+    /// # Panics
+    /// Panics unless the output has one entry per filter.
+    pub fn evaluate(&self, ctx: &EvalContext, out: &mut [bool]) -> usize {
+        self.at(ctx.environment.globals.zoom).evaluate_local(ctx, out, None)
+    }
+}
+
+impl Interval {
+    fn filter_count(&self) -> usize {
+        self.filters.len()
     }
 
     /// Specialize zoom steps, rule out impossible filters, and group filters
     /// that require different values of one property. Other filters run for
     /// every feature. No sorting or eligibility checks are needed by callers.
-    pub fn compile(filters: &[Arc<Expression>], zoom: f64) -> Self {
+    fn compile(filters: &[Arc<Expression>], zoom: f64) -> Self {
         let mut plan = Self {
             filters: filters.to_vec(),
             zooms: f64::NEG_INFINITY..f64::INFINITY,
@@ -295,20 +360,6 @@ impl FilterPlan {
         self.zooms.clone()
     }
 
-    /// The property used to select a group, if any.
-    pub fn dispatch_key(&self) -> Option<&str> {
-        self.dispatch.as_ref().map(|(key, _)| key.as_str())
-    }
-
-    /// Write one boolean per input expression, replacing all previous results.
-    /// Returns the number of results determined without individual evaluation.
-    /// Outside the plan's zoom range, all filters run individually.
-    ///
-    /// # Panics
-    /// Panics if the output length differs from the number of input expressions.
-    pub fn evaluate(&self, ctx: &EvalContext, out: &mut [bool]) -> usize {
-        self.evaluate_local(ctx, out, None)
-    }
     fn evaluate_local(&self, ctx: &EvalContext, out: &mut [bool], mut cache: Option<&mut ScanCache>) -> usize {
         assert_eq!(out.len(), self.filters.len());
         let z = ctx.environment.globals.zoom;
@@ -395,53 +446,14 @@ impl Group {
 #[cfg(feature = "archive")]
 mod wire_schema {
     use super::*;
-    use crate::archive::{Corrupt, Reader, Result, Wire, Writer};
-    variants!(Key {
-        0 => Null, 1 => Boolean(a), 2 => Number(a), 3 => String(a),
-    });
-    record!(Group { indices, batches });
-    impl Wire for Arc<Group> {
-        fn put(&self, w: &mut Writer) -> Result<()> {
-            w.put(self.as_ref())
-        }
-        fn get(r: &mut Reader<'_>) -> Result<Self> {
-            r.claim(core::mem::size_of::<Group>())?;
-            Ok(Arc::new(r.get()?))
-        }
-    }
+    use crate::archive::{Reader, Result, Wire, Writer};
+    // Runtime intervals depend on the evaluation history, not the input style.
     impl Wire for FilterPlan {
         fn put(&self, w: &mut Writer) -> Result<()> {
-            w.put(&self.filters)?;
-            w.put(&self.zooms)?;
-            w.put(&self.common)?;
-            w.put(&self.dispatch)
+            w.put(&self.filters)
         }
         fn get(r: &mut Reader<'_>) -> Result<Self> {
-            let plan = Self {
-                filters: r.get()?,
-                zooms: r.get()?,
-                common: r.get()?,
-                dispatch: r.get()?,
-                batch_inputs: Default::default(),
-            };
-            for g in core::iter::once(&plan.common)
-                .chain(plan.dispatch.iter().flat_map(|(_, groups)| groups.values().map(Arc::as_ref)))
-            {
-                if g.indices.iter().any(|&i| i >= plan.filters.len()) {
-                    return Err(Corrupt);
-                }
-                let mut end = 0;
-                for (range, b) in &g.batches {
-                    if range.start < end
-                        || range.end > g.indices.len()
-                        || range.end.checked_sub(range.start) != Some(b.len)
-                    {
-                        return Err(Corrupt);
-                    }
-                    end = range.end;
-                }
-            }
-            Ok(plan)
+            Ok(Self::from_vec(r.get()?))
         }
     }
 }

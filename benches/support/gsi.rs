@@ -56,7 +56,7 @@ pub fn measure(doc: &Style) {
             let mut times = [0.; 9];
             for time in &mut times {
                 let start = now();
-                let plan = FilterPlan::compile(&filters, zoom);
+                let plan = FilterPlan::new(&filters);
                 *time = now() - start;
                 black_box(plan);
             }

@@ -214,7 +214,7 @@ The analysis handles direct zoom comparisons, zoom steps, property equality, num
 
 ### Evaluate multiple filters at a known zoom
 
-Use `FilterPlan` when many features share the same set of filters and filter zoom. Select layers for one source layer first. The plan shares ownership of the expressions via `Arc` and can outlive the document. Reuse the plan and the output buffer across features and tiles.
+Use `FilterPlan` when many features share the same set of filters. Select layers for one source layer first. The plan shares ownership of the expressions via `Arc` and can outlive the document. Reuse the plan and the output buffer across features and tiles.
 
 ```rust
 use ml_style_vm::{Environment, Feature, plan::FilterPlan, Properties, Value, compile_filter};
@@ -229,7 +229,7 @@ let features = ["path", "primary"].map(|class| {
     let Value::Object(props) = Value::from_json(&json!({"class": class})) else { unreachable!() };
     Feature::new(Properties::Object(props))
 });
-let plan = FilterPlan::compile(&filters, zoom);
+let plan = FilterPlan::new(&filters);
 let env = Environment::at_zoom(zoom);
 
 // Allocate a separate scan and output buffer per worker.
@@ -248,7 +248,7 @@ assert_eq!(rows, [false, true, true, false]);
 
 For MVT input, `Expression::scan()`, `PropValue::scan()`, and `FilterPlan::scan(&env)` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` already uses local mappings.
 
-The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `plan.dispatch_key()` reports that property. For per-feature state, use `scan.evaluate_with_state(feature, state, &mut results)`. The bulk operation evaluates features without feature state. `evaluate` returns the number of decisions made without individual evaluation.
+The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `scan.dispatch_key()` reports that property. For per-feature state, use `scan.evaluate_with_state(feature, state, &mut results)`. The bulk operation evaluates features without feature state. `evaluate` returns the number of decisions made without individual evaluation.
 
 When an entire source layer shares one context, `evaluate_many` writes a row of filter results per feature. It can reuse rows within a run of MVT features that share a dictionary and have identical inputs to the filters. The return value counts copied rows. For chunked input, reuse a `FilterScan` and call `scan.evaluate_many` with
 a buffer of `chunk.len() * plan.filter_count()` booleans. Dictionary bindings
@@ -256,7 +256,7 @@ can be reused across chunks. Each call fills its own rows independently.
 
 Use the per-feature API for changing feature state or to avoid storing the whole matrix. The batch method evaluates rows individually for object properties, dynamic keys and filters that need feature IDs or coordinates. It also stops indexing when the first rows have little reuse.
 
-Reuse the plan while the filter list is unchanged and `plan.zoom_range()` contains the filter zoom. The range can cover several zoom levels for `step` filters. Other zoom reads can limit it to one exact value. Outside this range, or without a feature, the plan evaluates each expression individually.
+Reuse the plan across zooms while the filter list is unchanged. Each scan binds the filter zoom from its environment. `scan.zoom_range()` reports the interval shared by the underlying program. A plan caches up to four intervals. A continuous zoom read can restrict an interval to a single zoom. Eviction leaves existing scans usable. A nonfinite zoom or missing feature triggers individual evaluation.
 
 With the optional `renderer` feature, `FilterBatch::compile` returns batches and their ranges in the original filter list. Evaluate any filters outside those ranges individually. `batch.evaluate(zoom, geometry_type, properties)` requires a `GeometryType`. If the feature has no geometry type, use `FilterPlan` or individual evaluation to preserve the null result of `geometry-type`. Passing `GeometryType::Unknown` instead yields the string `"Unknown"`.
 

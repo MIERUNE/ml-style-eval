@@ -280,7 +280,7 @@ fn dynamic_overrides_match_static_recompilation() {
         let zooms = [5.0, 5.5, 12.0];
 
         let filters: Vec<_> = layers.iter().filter_map(|l| l.filter().cloned()).collect();
-        let plans: Vec<_> = zooms.iter().map(|&z| FilterPlan::compile(&filters, z)).collect();
+        let filter_plan = FilterPlan::new(&filters);
         let pkeys: Vec<Vec<Paint>> = layers.iter().map(paint_keys).collect();
         let prop_plans: Vec<_> =
             layers.iter().zip(&pkeys).map(|(l, k)| l.prepare_properties(k.clone()).unwrap()).collect();
@@ -333,8 +333,10 @@ fn dynamic_overrides_match_static_recompilation() {
             let env = ml_style_vm::Environment::at_zoom(5.).with_global_state(state.clone());
             let mut layer_scans = [layer_plan.scan(&env)];
             for (zi, &z) in zooms.iter().enumerate() {
+                #[cfg(not(feature = "renderer"))]
+                let _ = zi;
                 let env = ml_style_vm::Environment::at_zoom(z).with_global_state(state.clone());
-                let mut filter_scan = plans[zi].scan(&env);
+                let mut filter_scan = filter_plan.scan(&env);
                 let mut prop_scans: Vec<_> = prop_plans.iter().map(|p| p.scan(&env)).collect();
                 for (l, o) in layers.iter().zip(&oracle) {
                     let ctx = EvalContext::at_zoom(z).with_global_state(state.clone());
@@ -367,7 +369,7 @@ fn dynamic_overrides_match_static_recompilation() {
                     }
                 }
                 let mut many = vec![false; filters.len() * feats.len()];
-                plans[zi].evaluate_many(&EvalContext::at_zoom(z).with_global_state(state.clone()), &feats, &mut many);
+                filter_plan.evaluate_many(&EvalContext::at_zoom(z).with_global_state(state.clone()), &feats, &mut many);
                 for (fi, f) in feats.iter().enumerate() {
                     let ctx = EvalContext::at_zoom(z).with_feature(f).with_global_state(state.clone());
                     let octx = EvalContext::at_zoom(z).with_feature(f);
@@ -449,7 +451,7 @@ fn override_scans_match_recompiled_defaults() {
         let layers = CompiledLayers::compile(&with_state(&base, &defaults)).0;
         let feats = features(&mut r, 24);
         let filters: Vec<_> = layers.iter().filter_map(|l| l.filter().cloned()).collect();
-        let plan = FilterPlan::compile(&filters, 5.0);
+        let plan = FilterPlan::new(&filters);
 
         for _ in 0..4 {
             let st = random_state(&mut r);

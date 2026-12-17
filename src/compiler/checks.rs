@@ -971,7 +971,7 @@ fn changing_ids_never_reuse_a_dictionary_only_result() {
         assert!(vm_instructions(&expr).is_some(), "{input}");
         assert!(!FilterBatch::supports(&expr));
         assert!(expr.filter_inputs().is_none());
-        let plan = FilterPlan::compile(std::slice::from_ref(&expr), 12.);
+        let plan = FilterPlan::new(std::slice::from_ref(&expr));
         let mut scan = expr.scan();
         for id in [
             None,

@@ -497,8 +497,7 @@ impl core::error::Error for LayerScanError {}
 pub struct LayerPlan {
     inputs: D,
     group_keys: Option<grouped::GroupKeys>,
-    filters: Vec<Arc<crate::Expression>>,
-    intervals: crate::sync::Mutex<Vec<Arc<FilterPlan>>>,
+    filters: FilterPlan,
     selection: LayerSelection,
     properties: PropertyPlan,
     keys: Vec<Property>,
@@ -560,8 +559,7 @@ impl LayerPlan {
             inputs,
             group_keys: grouped::GroupKeys::collect(slots.len(), &keys, &filters, &properties),
             selection: LayerSelection::new(slots, filters.len()),
-            filters,
-            intervals: Default::default(),
+            filters: FilterPlan::from_vec(filters),
 
             properties,
             keys,
@@ -583,7 +581,7 @@ impl LayerPlan {
             }
             match (slot, &layer.data.filter) {
                 (None, None) => {}
-                (Some(i), Some(filter)) if Arc::ptr_eq(&self.filters[*i], filter) => {}
+                (Some(i), Some(filter)) if Arc::ptr_eq(&self.filters.filters[*i], filter) => {}
                 _ => return false,
             }
             for &key in &self.keys {
@@ -597,45 +595,6 @@ impl LayerPlan {
     }
 
     // Direct zoom reads can create a new interval at every fractional zoom.
-    // Bound retained plans and never hold the lock while compiling or evaluating.
-    fn filters_at(&self, zoom: f64) -> Arc<FilterPlan> {
-        const CAPACITY: usize = 4;
-        let promote = |plans: &mut Vec<Arc<FilterPlan>>| {
-            let i = plans.iter().rposition(|plan| plan.zoom_range().contains(&zoom))?;
-            let plan = plans.remove(i);
-            plans.push(plan.clone());
-            Some(plan)
-        };
-        // A missed lookup can recompile an entire group. Native workers can
-        // wait for the short cache operation. Never spin or block on the web.
-        let lookup = || {
-            let plans = crate::sync::try_lock(&self.intervals);
-            #[cfg(all(feature = "std", not(target_family = "wasm")))]
-            let plans = plans.or_else(|| self.intervals.lock().ok());
-            plans
-        };
-        if zoom.is_finite()
-            && let Some(mut plans) = lookup()
-            && let Some(plan) = promote(&mut plans)
-        {
-            return plan;
-        }
-
-        let plan = Arc::new(FilterPlan::compile(&self.filters, zoom));
-        if !plan.zoom_range().is_empty()
-            && let Some(mut plans) = crate::sync::try_lock(&self.intervals)
-        {
-            if let Some(existing) = promote(&mut plans) {
-                return existing;
-            }
-            let evicted = (plans.len() == CAPACITY).then(|| plans.remove(0));
-            plans.push(plan.clone());
-            drop(plans);
-            drop(evicted);
-        }
-        plan
-    }
-
     /// Bind a snapshot of the environment. Create a new scan for a new display zoom
     /// or global state. Each worker keeps its own buffers across tiles.
     /// Scans in the same zoom interval can share a filter plan. Cache eviction
@@ -650,8 +609,8 @@ impl LayerPlan {
             plan: self,
             tiles: tiles::TileCache::new(256 * 1024),
             filter_zoom,
-            filters: FilterWorker::shared(self.filters_at(filter_zoom)),
-            matches: vec![false; self.filters.len()],
+            filters: self.filters.worker(filter_zoom),
+            matches: vec![false; self.filters.filter_count()],
             accepted: Vec::new(),
             properties: self.properties.scan_with_width(zoom, self.keys.len()),
         }
@@ -665,7 +624,7 @@ pub struct LayerScan<'a> {
     plan: &'a LayerPlan,
     tiles: tiles::TileCache,
     filter_zoom: f64,
-    filters: FilterWorker<'a>,
+    filters: FilterWorker,
     matches: Vec<bool>,
     accepted: Vec<u64>,
     properties: PropertyRows<'a>,
@@ -729,7 +688,7 @@ impl LayerScan<'_> {
 
     fn evaluate_context(&mut self, ctx: &EvalContext, visit: impl FnMut(usize, &[Value])) {
         let filter_zoom = self.filter_zoom;
-        self.matches.truncate(self.plan.filters.len());
+        self.matches.truncate(self.plan.filters.filter_count());
         if filter_zoom.to_bits() == ctx.environment.globals.zoom.to_bits() {
             self.filters.evaluate(ctx, &mut self.matches);
         } else {
@@ -774,7 +733,7 @@ impl LayerScan<'_> {
         mut visit: impl FnMut(usize, usize, &[Value]),
     ) {
         let filter_zoom = self.filter_zoom;
-        let width = self.plan.filters.len();
+        let width = self.plan.filters.filter_count();
         // A lookup can observe the order of filter, property and visitor calls.
         if width == 0 || local.environment.image_lookup.is_some() {
             for (i, feature) in features.iter().enumerate() {
@@ -889,7 +848,7 @@ fn scans_select_filter_intervals_at_the_filter_zoom() {
         {"id":"roads","type":"line","filter":["step",["zoom"],false,10,true,12,false]}
     ]}));
     let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
-    assert!(crate::sync::try_lock(&plan.intervals).unwrap().is_empty());
+    assert!(plan.filters.cached_count() == 0);
     let first = plan.scan(&Environment::at_zoom(10.));
     let adjacent = plan.scan(&Environment::at_zoom(12.));
     let overzoom = plan.scan(&Environment::at_zoom(15.).with_filter_zoom(11.75));
@@ -899,7 +858,7 @@ fn scans_select_filter_intervals_at_the_filter_zoom() {
     let mut nonfinite = plan.scan(&Environment::at_zoom(f64::NAN));
     assert!(nonfinite.filters.filter_plan().zoom_range().is_empty());
     nonfinite.evaluate(&Feature::default(), |_, _| {}).unwrap();
-    assert_eq!(crate::sync::try_lock(&plan.intervals).unwrap().len(), 2);
+    assert_eq!(plan.filters.cached_count(), 2);
 }
 
 #[test]
@@ -909,7 +868,7 @@ fn concurrent_scans_share_warm_filter_intervals() {
         {"id":"roads","type":"line","filter":["step",["zoom"],false,10,true]}
     ]}));
     let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
-    let warm = [9., 10.].map(|z| plan.filters_at(z));
+    let warm = [9., 10.].map(|z| plan.filters.at(z));
     let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -937,7 +896,7 @@ fn exact_zooms_are_bounded_and_eviction_preserves_live_scans() {
         assert!(scan.filters.filter_plan().zoom_range().contains(&zoom));
         scan.evaluate(&Feature::default(), |_, _| panic!()).unwrap();
     }
-    assert_eq!(crate::sync::try_lock(&plan.intervals).unwrap().len(), 4);
+    assert_eq!(plan.filters.cached_count(), 4);
     let again = plan.scan(&Environment::at_zoom(9.5));
     assert!(!core::ptr::eq(first.filters.filter_plan(), again.filters.filter_plan()));
     let mut hits = Vec::new();

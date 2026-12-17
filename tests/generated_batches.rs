@@ -42,7 +42,7 @@ fn check_batches(
             Arc::new(compile_filter(&expr, None).unwrap())
         })
         .collect();
-    let plan = FilterPlan::compile(&filters, stop as f64);
+    let plan = FilterPlan::new(&filters);
     let batches = FilterBatch::compile(&filters.iter().map(Arc::as_ref).collect::<Vec<_>>());
     let doc = Style::parse_lenient(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
         "line-width":["interpolate",["linear"],["zoom"],0,["number",["get","v"]],stop,["*",scale,["number",["get","v"]]]],
@@ -173,7 +173,7 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
     for ty in ["Point", "LineString", "Polygon", "Unknown", "MultiLineString"] {
         filters.push(compile(json!(["==", ["geometry-type"], ty])));
     }
-    let plan = FilterPlan::compile(&filters, 0.);
+    let plan = FilterPlan::new(&filters);
     let mut features = Vec::new();
     // Nine queried fields plus geometry use 56 or 65 bits. Keep property
     // values identical across both runs while changing their dictionary IDs.

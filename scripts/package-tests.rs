@@ -79,7 +79,7 @@ fn typed_geometry_filters_agree_across_individual_and_batch_evaluation() {
     let unknown = compile_filter(&json!(["==", ["geometry-type"], "Unknown"]), None).unwrap();
     let line = compile_filter(&json!(["==", "$type", "LineString"]), None).unwrap();
     let filters = [std::sync::Arc::new(unknown),std::sync::Arc::new(line)];
-    let plan = FilterPlan::compile(&filters,0.);
+    let plan = FilterPlan::new(&filters);
     let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(0.));
     let mut matches = [false; 2];
     let missing = Feature::default();

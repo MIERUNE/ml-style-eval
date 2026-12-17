@@ -27,14 +27,23 @@ fn selected_steps_compile_even_with_unsupported_inactive_arms() {
     let b =
         filter(json!(["all", ["has", "code"], ["step", ["zoom"], false, 14, ["==", ["get", "code"], 3], 17, true]]));
     let filters = [a, b].map(Arc::new);
-    let plan = FilterPlan::compile(&filters, 15.);
-    assert_eq!(plan.zoom_range(), 14.0..16.0);
+    let plan = FilterPlan::new(&filters);
+    assert_eq!(plan.scan(&ml_style_vm::Environment::at_zoom(15.)).zoom_range(), 14.0..16.0);
     let f = feature(json!({"code":3}));
     let mut ctx = EvalContext::default().with_feature(&f);
     ctx.set_globals(ctx.globals().clone().with_pitch(40.));
     for z in [11., 12., 14f64.next_down(), 14., 15.75, 16f64.next_down(), 16., 17., f64::NAN] {
         ctx.set_zoom(z);
-        assert_eq!(verify(&plan, &filters, &mut ctx), if (14.0..16.0).contains(&z) { 2 } else { 0 });
+        assert_eq!(
+            verify(&plan, &filters, &mut ctx),
+            if !z.is_finite() {
+                0
+            } else if z < 12. {
+                1
+            } else {
+                2
+            }
+        );
     }
     ctx.set_feature(None);
     ctx.set_zoom(15.);
@@ -55,8 +64,8 @@ fn dispatch_uses_necessary_conditions_anywhere_and_preserves_order() {
         filter(json!(["==", ["get", "kind"], 0])),
     ];
     let filters = expressions.map(Arc::new);
-    let plan = FilterPlan::compile(&filters, 8.);
-    assert_eq!(plan.dispatch_key(), Some("kind"));
+    let plan = FilterPlan::new(&filters);
+    assert_eq!(plan.scan(&ml_style_vm::Environment::at_zoom(12.)).dispatch_key(), Some("kind"));
     for props in [
         json!({}),
         json!({"kind":null}),
@@ -98,8 +107,8 @@ fn runtime_state_guard_failures_and_defaults_stay_local() {
         .unwrap(),
     ];
     let filters = expressions.map(Arc::new);
-    let plan = FilterPlan::compile(&filters, 12.);
-    assert_eq!(plan.dispatch_key(), Some("kind"));
+    let plan = FilterPlan::new(&filters);
+    assert_eq!(plan.scan(&ml_style_vm::Environment::at_zoom(12.)).dispatch_key(), Some("kind"));
     for props in [json!({"kind":"a","n":1}), json!({"kind":"b","n":"oops","ok":true}), json!({"kind":"c"})] {
         let f = feature(props);
         let mut ctx = EvalContext::default().with_feature(&f);
@@ -118,22 +127,25 @@ fn continuous_zoom_and_large_batches() {
     let filters: Vec<_> = expressions.into_iter().map(Arc::new).collect();
     let f = feature(json!({"k0":true,"k29":false,"k32":0,"k74":null}));
     let mut ctx = EvalContext::default().with_feature(&f);
-    for zoom in [2., f64::NAN, f64::INFINITY] {
-        let plan = FilterPlan::compile(&filters, zoom);
-        if zoom.is_finite() {
-            assert_eq!(plan.zoom_range(), 2.0..2f64.next_up());
-        }
-        for z in [2f64.next_down(), 2., 2f64.next_up(), 4.] {
-            ctx.set_zoom(z);
-            let n = verify(&plan, &filters, &mut ctx);
-            if z == zoom {
-                assert!(n > 31);
-            } else {
-                assert_eq!(n, 0);
-            }
+    let plan = FilterPlan::new(&filters);
+    for z in [2f64.next_down(), 2., 2f64.next_up(), 4., f64::NAN, f64::INFINITY, 5., 2.] {
+        ctx.set_zoom(z);
+        let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(17.).with_filter_zoom(z));
+        let mut hits = vec![false; filters.len()];
+        let n = scan.evaluate(&f, &mut hits);
+        assert_eq!(n, verify(&plan, &filters, &mut ctx));
+        assert_eq!(
+            hits,
+            filters.iter().map(|filter| matches!(filter.evaluate(&ctx), Value::Bool(true))).collect::<Vec<_>>()
+        );
+        if z.is_finite() {
+            assert_eq!(scan.zoom_range(), z..z.next_up());
+            assert!(n > 31);
+        } else {
+            assert_eq!(n, 0);
         }
     }
-    assert_eq!(FilterPlan::compile(&[], 1.).evaluate(&ctx, &mut []), 0);
+    assert_eq!(FilterPlan::new(&[]).evaluate(&ctx, &mut []), 0);
 }
 
 #[test]
@@ -143,7 +155,7 @@ fn planned_batches_dispatch_step_filters() {
         filter(json!(["all", ["==", ["get", "kind"], i % 3], [(if i < 3 { ">" } else { "<" }), rank, 1]]))
     });
     let filters = exprs.map(Arc::new);
-    let plan = FilterPlan::compile(&filters, 12.);
+    let plan = FilterPlan::new(&filters);
     let f = feature(json!({"x":1,"kind":2}));
     let mut ctx = EvalContext::default().with_feature(&f);
     assert_eq!(verify(&plan, &filters, &mut ctx), 6);
@@ -157,7 +169,7 @@ fn plan_outlives_its_document_and_releases_filters() {
             {"id":"b","type":"line","source":"v","filter":["has","name"]}
         ]}));
         let filters: Vec<_> = doc.layers().iter().filter_map(|l| l.filter().cloned()).collect();
-        (FilterPlan::compile(&filters, 15.), Arc::downgrade(&filters[0]))
+        (FilterPlan::new(&filters), Arc::downgrade(&filters[0]))
     };
     assert_eq!(weak.strong_count(), 1);
     let f = feature(json!({"code": 1}));
@@ -181,8 +193,8 @@ fn overlapping_lists_dispatch_once_and_keep_residual_checks() {
     }
     filters.push(Arc::new(filter(json!(["==", ["get", "code"], 70]))));
     filters.push(Arc::new(filter(json!(["has", "other"]))));
-    let plan = FilterPlan::compile(&filters, 12.);
-    assert_eq!(plan.dispatch_key(), Some("code"));
+    let plan = FilterPlan::new(&filters);
+    assert_eq!(plan.scan(&ml_style_vm::Environment::at_zoom(12.)).dispatch_key(), Some("code"));
     for code in [json!(70), json!(0), json!(214), json!(500), json!("70"), json!(null), json!([])] {
         for props in [json!({"code":code,"other":true}), json!({"code":code,"ok":false})] {
             let f = feature(props);

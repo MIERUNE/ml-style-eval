@@ -96,7 +96,7 @@ fn filter_plans_do_not_reuse_results_across_non_property_inputs() {
     let compiled: Vec<Arc<Expression>> =
         filters.iter().map(|j| Arc::new(compile_expression(j, &spec, None).unwrap())).collect();
     for plan_zoom in [3., 7.] {
-        let plan = FilterPlan::compile(&compiled, plan_zoom);
+        let plan = FilterPlan::new(&compiled);
         let n = plan.filter_count();
         for (_, state) in contexts() {
             let ctx0 = ctx(plan_zoom, &state, &features[0]);

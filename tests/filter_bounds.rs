@@ -212,7 +212,7 @@ fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
     #[cfg(feature = "renderer")]
     assert!(FilterBatch::compile(&[&predicate, &predicate]).is_empty());
     assert!(predicate.filter_equality().is_none());
-    let plan = FilterPlan::compile(&[predicate.clone(), predicate], 0.);
+    let plan = FilterPlan::new(&[predicate.clone(), predicate]);
     let mut matches = [false; 2];
     plan.evaluate(&ctx, &mut matches);
     assert_eq!(matches, [true, true]);

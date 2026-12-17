@@ -103,24 +103,14 @@ fn compare_filters<'a>(
             let eligible = filters.partition_point(|f| FilterBatch::supports(f));
             let refs: Vec<_> = filters[..eligible].iter().map(|f| f.as_ref()).collect();
             let batches = FilterBatch::compile(&refs);
-            let mut plans: Vec<FilterPlan> = Vec::new();
-            let inputs = inputs
-                .into_iter()
-                .map(|(zoom, f)| {
-                    let index = plans.iter().position(|p| p.zoom_range().contains(&zoom)).unwrap_or_else(|| {
-                        plans.push(FilterPlan::compile(&filters, zoom));
-                        plans.len() - 1
-                    });
-                    (zoom, f, index)
-                })
-                .collect::<Vec<_>>();
-            (inputs, filters, batches, plans)
+            let plan = FilterPlan::new(&filters);
+            (inputs, filters, batches, plan)
         })
         .collect();
     compare(label, ["single", "grouped", "planned"], |mode, out| {
         let mut hits = 0;
-        for (inputs, filters, batches, plans) in &groups {
-            for &(zoom, feature, plan) in inputs {
+        for (inputs, filters, batches, plan) in &groups {
+            for &(zoom, feature) in inputs {
                 let mut ctx = EvalContext::default().with_feature(feature);
                 ctx.set_zoom(zoom);
                 ctx = ctx.with_global_state(doc.global_state().clone());
@@ -128,7 +118,7 @@ fn compare_filters<'a>(
                 if mode == 2 {
                     let start = out.len();
                     out.resize(start + filters.len(), false);
-                    hits += plans[plan].evaluate(&ctx, &mut out[start..]);
+                    hits += plan.evaluate(&ctx, &mut out[start..]);
                     continue;
                 }
                 let mut next = 0;
@@ -203,7 +193,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         for ((_, name), filters) in &sources {
             let Some(name) = name.as_deref() else { continue };
             let features = &tile.layers[name];
-            let plan = FilterPlan::compile(filters, tile.zoom);
+            let plan = FilterPlan::new(filters);
             let width = filters.len();
             let mut ctx = EvalContext::default();
             ctx.set_zoom(tile.zoom);

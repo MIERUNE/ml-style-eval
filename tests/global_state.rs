@@ -124,7 +124,7 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
     let mut numbers = width.number_evaluator_at_zoom(5.);
     #[cfg(feature = "renderer")]
     let mut partial = ml_style_vm::plan::LineProgram::build_partial(layer).unwrap();
-    let plan = FilterPlan::compile(std::slice::from_ref(filter), 5.);
+    let plan = FilterPlan::new(std::slice::from_ref(filter));
     let Value::Object(props) = Value::from_json(&json!({"w":7,"kind":"road"})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
     for (state, expected, matches) in [
@@ -186,7 +186,7 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
         }]});
         CompiledLayers::compile(&style).0[0].filter().unwrap().clone()
     });
-    let plan = FilterPlan::compile(&filters, 5.);
+    let plan = FilterPlan::new(&filters);
     let table = Arc::new(TagTable::new(
         vec!["kind".into()],
         ["road", "rail"].map(|kind| Value::from_json(&json!(kind))).into(),
@@ -274,7 +274,7 @@ fn filter_and_property_scans_keep_independent_environment_snapshots() {
     ]});
     let layers = CompiledLayers::compile(&style).0;
     let layer = &layers[0];
-    let filters = FilterPlan::compile(std::slice::from_ref(layer.filter().unwrap()), 10.);
+    let filters = FilterPlan::new(std::slice::from_ref(layer.filter().unwrap()));
     let props = layer.prepare_properties([Paint::LineWidth]).unwrap();
     let feature = Feature::default();
     let mut env = ml_style_vm::Environment::at_zoom(5.)

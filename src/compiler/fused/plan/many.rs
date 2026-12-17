@@ -23,7 +23,7 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
-    fn collect(plan: &FilterPlan) -> Option<Self> {
+    fn collect(plan: &super::Interval) -> Option<Self> {
         let mut keys = Vec::new();
         let mut geometry = false;
         for f in &plan.filters {
@@ -191,7 +191,7 @@ impl FilterPlan {
     /// use std::sync::Arc;
     ///
     /// let points = compile_filter(&json!(["==", ["geometry-type"], "Point"]), None).unwrap();
-    /// let plan = FilterPlan::compile(&[Arc::new(points)], 0.);
+    /// let plan = FilterPlan::new(&[Arc::new(points)]);
     /// let features = [GeometryType::Point, GeometryType::LineString].map(|ty| Feature::default().with_geometry_type(ty));
     /// let mut rows = [false; 2];
     /// plan.evaluate_many(&EvalContext::default(), &features, &mut rows);
@@ -201,11 +201,11 @@ impl FilterPlan {
     /// # Panics
     /// Panics unless `out.len() == features.len() * number_of_filters`.
     pub fn evaluate_many(&self, ctx: &EvalContext, features: &[Feature], out: &mut [bool]) -> usize {
-        self.worker().evaluate_many(ctx, features, out)
+        self.worker(ctx.environment.globals.zoom).evaluate_many(ctx, features, out)
     }
 }
 
-impl FilterWorker<'_> {
+impl FilterWorker {
     // Stream hits from the first dictionary without writing a feature-by-filter
     // matrix. The caller resumes ordinary evaluation at the returned index.
     pub(crate) fn visit_matching_prefix(
@@ -214,7 +214,7 @@ impl FilterWorker<'_> {
         features: &[Feature],
         visit: &mut impl FnMut(usize, &[bool]),
     ) -> usize {
-        let plan = self.plan.get();
+        let plan = &*self.plan;
         let width = plan.filter_count();
         if features.len() < SAMPLE || width > SHORT_ROW {
             return 0;
@@ -291,7 +291,7 @@ impl FilterWorker<'_> {
     /// # Panics
     /// Panics unless the output has one boolean per feature and filter.
     pub fn evaluate_many(&mut self, ctx: &EvalContext, features: &[Feature], out: &mut [bool]) -> usize {
-        let plan = self.plan.get();
+        let plan = &*self.plan;
         let width = plan.filter_count();
         assert_eq!(features.len().checked_mul(width), Some(out.len()));
         if width == 0 || features.is_empty() {

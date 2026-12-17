@@ -26,7 +26,7 @@ fn prepared_properties_and_filters_agree_with_fixed_zoom_batches() {
     let filters = doc.layers().iter().map(|l| l.filter().cloned().unwrap()).collect::<Vec<_>>();
     for zoom in [11.5, 12., 14.25, 16.] {
         let mut predicates = filters.iter().map(|f| f.scan()).collect::<Vec<_>>();
-        let plan = FilterPlan::compile(&filters, zoom);
+        let plan = FilterPlan::new(&filters);
         let mut ctx = EvalContext::default();
         ctx.set_zoom(zoom);
         ctx = ctx.with_global_state(doc.global_state().clone());
