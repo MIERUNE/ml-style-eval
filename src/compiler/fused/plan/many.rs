@@ -377,7 +377,7 @@ impl FilterWorker {
                                     } else {
                                         table.values[index - 1].as_property_ref()
                                     };
-                                    super::Key::new(value).and_then(|k| groups.get(&k).cloned())
+                                    value.equality_key().and_then(|k| groups.get(&k).cloned())
                                 });
                                 local.set_feature(f);
                                 row.fill(false);

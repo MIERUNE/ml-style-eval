@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 mod many;
 
 use super::{BoundDictionary, FILTERS, FilterBatch, enabled};
+use crate::analysis::EqualityKey;
 use crate::hash::Map;
 use crate::{CanonicalTileId, Environment, Feature, GeometryType};
 use crate::{Dependencies, EvalContext, Expr, Expression, FilterConstraints, Value};
@@ -40,7 +41,7 @@ pub(crate) struct Interval {
     filters: Vec<Arc<Expression>>,
     zooms: Range<f64>,
     common: Group,
-    dispatch: Option<(String, Map<Key, Arc<Group>>)>,
+    dispatch: Option<(String, Map<EqualityKey, Arc<Group>>)>,
     batch_inputs: crate::sync::OnceLock<Option<many::Inputs>>,
 }
 
@@ -48,29 +49,6 @@ pub(crate) struct Interval {
 struct Group {
     indices: Vec<usize>,
     batches: Vec<(Range<usize>, FilterBatch)>,
-}
-
-// Hash only primitive get results. Missing keys read as null, and strict
-// equality distinguishes types, merges signed zeros and never matches NaN.
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum Key {
-    Null,
-    Boolean(bool),
-    Number(u64),
-    String(Arc<str>),
-}
-
-impl Key {
-    fn new(value: crate::PropertyRef<'_>) -> Option<Self> {
-        use crate::PropertyRef as P;
-        Some(match value {
-            P::Null => Self::Null,
-            P::Bool(b) => Self::Boolean(b),
-            P::Number(n) if !n.is_nan() => Self::Number(crate::hash::number_key(n)),
-            P::String(s) => Self::String(s.to_shared()),
-            _ => return None,
-        })
-    }
 }
 
 // Intersect the selected stop intervals. A zoom used outside a direct
@@ -89,11 +67,11 @@ fn restrict_zooms(e: &Expr, z: f64, range: &mut Range<f64>) {
 
 // Pick the property that rules out the most filters in the worst case.
 // Each filter counts once, even when many values can select it.
-fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option<(String, Map<Key, Group>)> {
+fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option<(String, Map<EqualityKey, Group>)> {
     // Cap extra index entries across all candidate properties. Keep short
     // compilable lists in their original batches.
     let mut remaining = 4096;
-    let mut candidates = BTreeMap::<&str, (usize, Map<Key, Group>)>::new();
+    let mut candidates = BTreeMap::<&str, (usize, Map<EqualityKey, Group>)>::new();
     for (i, c) in bounds.iter().enumerate().filter(|(_, c)| !c.is_impossible()) {
         for (name, values) in c.finite_properties() {
             if values.len() > 1 {
@@ -102,13 +80,13 @@ fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option
                 }
                 remaining -= values.len();
             }
-            if values.iter().any(|v| Key::new(v.into()).is_none()) {
+            if values.iter().any(|v| crate::PropertyRef::from(v).equality_key().is_none()) {
                 continue;
             }
             let (count, groups) = candidates.entry(name).or_default();
             *count += 1;
             for v in values {
-                groups.entry(Key::new(v.into()).unwrap()).or_default().indices.push(i);
+                groups.entry(crate::PropertyRef::from(v).equality_key().unwrap()).or_default().indices.push(i);
             }
         }
     }
@@ -377,7 +355,7 @@ impl Interval {
         }
         let mut individual = self.common.run(&self.filters, ctx, feature, out, cache.as_deref_mut());
         if let Some((key, groups)) = &self.dispatch
-            && let Some(value) = Key::new(feature.properties.get(key).unwrap_or(crate::PropertyRef::Null))
+            && let Some(value) = feature.properties.get(key).unwrap_or(crate::PropertyRef::Null).equality_key()
             && let Some(group) = groups.get(&value)
         {
             individual += group.run(&self.filters, ctx, feature, out, cache);

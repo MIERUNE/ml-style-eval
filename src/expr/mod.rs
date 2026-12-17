@@ -14,7 +14,8 @@ mod sequence;
 pub(crate) use coercion::{convert_property_array, rgba as rgba_value, valid_projection};
 pub use context::{Environment, EvalContext, Globals};
 pub use feature::{
-    CanonicalTileId, Feature, GeometryType, Properties, PropertyRef, PropertyString, TagRange, TagTable, TagValue,
+    CanonicalTileId, EqualityKey, Feature, GeometryType, Properties, PropertyRef, PropertyString, TagRange, TagTable,
+    TagValue,
 };
 use interpolation::lower_stop_index;
 pub use interpolation::{ColorRamp, ColorStops, InterpolateNode, Interpolation};

@@ -71,6 +71,7 @@ pub mod plan {
 
 /// Expression metadata and conservative constraints for selecting input data.
 pub mod analysis {
+    pub use crate::expr::EqualityKey;
     pub use crate::property::ZoomCurve;
     use alloc::vec::Vec;
 
@@ -274,8 +275,15 @@ impl Expression {
         self.eval_tree(ctx)
     }
 
-    /// Identify a required equality. A runtime error can bypass this test
-    /// when the expression has a truthy default.
+    /// Identify a property equality required for this filter to match.
+    ///
+    /// Read a missing property as [`Value::Null`] and compare with
+    /// [`Value::strict_eq`]. A mismatch rules out the feature. A match suffices
+    /// only when [`exact`](analysis::FilterEquality::exact) is true. Otherwise
+    /// evaluate the full filter to check the remaining conditions.
+    ///
+    /// `None` means no such condition was inferred. For example, a truthy
+    /// default can make the filter match after a runtime error.
     pub fn filter_equality(&self) -> Option<analysis::FilterEquality<'_>> {
         if self.default.is_truthy() {
             return None;
@@ -304,7 +312,14 @@ impl Expression {
     }
 
     /// Find the properties and geometry type that may influence the filter result.
-    /// Assumes fixed globals and zoom. Returns `None` when these inputs cannot
+    ///
+    /// Reuse results only for the same filter at fixed globals (including
+    /// global state) and filter zoom. Include geometry type when requested.
+    /// Preserve property presence, type and value, including the sign of zero
+    /// and the identity of arrays and objects. For example, `has` distinguishes
+    /// missing properties from null, and division distinguishes signed zeros.
+    ///
+    /// Returns `None` when these inputs cannot
     /// identify a result, including when an image lookup may change between calls.
     pub fn filter_inputs(&self) -> Option<analysis::FilterInputs> {
         use Dependencies as D;

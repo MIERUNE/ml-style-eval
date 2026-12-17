@@ -246,6 +246,15 @@ scan.evaluate_many(&features, &mut rows);
 assert_eq!(rows, [false, true, true, false]);
 ```
 
+If you maintain your own feature index or cache, use the analysis method that matches the decision you need to make.
+
+- **Can I skip this feature?** `filter_equality()` identifies a required comparison. Treat a missing property as null and use `Value::strict_eq`. Signed zeros compare equal and NaN never matches. If the comparison succeeds, check the full filter unless `exact` is true.
+- **Can I reuse a previous result?** `filter_inputs()` lists the properties and any geometry type needed for the same filter at fixed globals and filter zoom. Preserve the original inputs. For example, `has` can distinguish a missing property from null, and dividing by positive and negative zero can produce opposite infinities.
+
+If either method returns `None`, evaluate the filter normally for that decision.
+
+For a hash index, convert each required literal with `PropertyRef::from(equality.value).equality_key()`. Fall back to evaluation for literals without a key. Look up features with `properties.get(equality.key).unwrap_or(PropertyRef::Null).equality_key()`. Only compare keys when both are present. Keep the original property values for result caches.
+
 For MVT input, `Expression::scan()`, `PropValue::scan()`, and `FilterPlan::scan(&env)` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` already uses local mappings.
 
 The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `scan.dispatch_key()` reports that property. For per-feature state, use `scan.evaluate_with_state(feature, state, &mut results)`. The bulk operation evaluates features without feature state. `evaluate` returns the number of decisions made without individual evaluation.
