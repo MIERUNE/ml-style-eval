@@ -258,10 +258,6 @@ Use the per-feature API for changing feature state or to avoid storing the whole
 
 Reuse the plan across zooms while the filter list is unchanged. Each scan binds the filter zoom from its environment. `scan.zoom_range()` reports the interval shared by the underlying program. A plan caches up to four intervals. A continuous zoom read can restrict an interval to a single zoom. Eviction leaves existing scans usable. A nonfinite zoom or missing feature triggers individual evaluation.
 
-With the optional `renderer` feature, `FilterBatch::compile` returns batches and their ranges in the original filter list. Evaluate any filters outside those ranges individually. `batch.evaluate(zoom, geometry_type, properties)` requires a `GeometryType`. If the feature has no geometry type, use `FilterPlan` or individual evaluation to preserve the null result of `geometry-type`. Passing `GeometryType::Unknown` instead yields the string `"Unknown"`.
-
-For sparse matches, iterate `result.matching_indices()` to visit only matching positions in batch order. Add the compiled range's start for indices in the original filter list. On `None`, evaluate the batch's filters individually.
-
 ## Evaluate selected properties
 
 `Layer::prepare_properties` accepts paint keys, layout keys, or a mixture using
@@ -417,23 +413,20 @@ and `RuntimeError`, so callers can propagate failures with `?`.
 
 ## Evaluate line properties
 
-Use `PropertyPlan` for selected line properties. The specialized APIs below require the `renderer` feature.
-
-Use `LineProgram::is_shared(layer)` to check whether one evaluation per zoom suffices for all features. For feature-dependent layers, `LineProgram::build(layer)` combines opacity, width, gap width, offset, blur and color in one program. If construction or evaluation returns `None`, evaluate the properties individually.
-
-If only a subset of the properties can be combined, cache the result of `PartialLinePlan::build(layer)` with the layer. The plan owns its inputs. Create a mutable `plan.scan()` for each tile or worker to keep tag mappings and sampled colors local. For a single scan, `LineProgram::build_partial(layer)` combines both steps.
-
-Call `scan.evaluate(&ctx)` and consume the returned color before the next call. Individual properties receive the full context, including feature state and tile coordinates. `scan.individual_count()` reports how many properties are evaluated separately.
-
-For an MVT source layer, create a separate `program.batch(zoom)` for each scan. Call `batch.evaluate(&ctx)` in feature order. The batch borrows the program and returns the same `Option<LineValues>` as `program.evaluate(&ctx)`. It can reuse results for matching input tags. Switching dictionaries invalidates cached results. A different context zoom bypasses the batch cache. For repeated scans at one paint zoom, `LineProgram::build_at_zoom(layer, zoom)` can specialize steps and numeric interpolation. Its program returns `None` at any other zoom.
+For features that have already passed a line layer's filter, use
+`layer.prepare_properties([Paint::LineWidth, Paint::LineColor])` to select
+the properties to evaluate. Create a scan with `plan.scan(&env)` and read
+`scan.evaluate(feature)` in the requested order. Consume the returned slice
+before the next call. Use `evaluate_with_state` for per-feature state.
+For filters and paint across several layers, see
+[Evaluate a group of layers](#evaluate-a-group-of-layers).
 
 ## Evaluate a numeric property
 
-Use `property.scan()` and `scan.evaluate(&ctx).as_f64()` for ordinary numeric properties. The specialized evaluators below require the `renderer` feature.
-
-For text size, sort keys or other numeric properties, create a local evaluator with `let mut sizes = property.number_evaluator();` and call `sizes.evaluate(&ctx)`. This applies property defaults and returns `Option<f64>`. Keep each evaluator local to one scan so it can reuse results across features with matching inputs.
-
-When many features use the same zoom, `property.number_evaluator_at_zoom(zoom)` also prepares a specialized program for supported composite expressions. Set the actual zoom in the context for each call. For example, a text size evaluator prepared at the layout zoom can also sample the original expression at its interpolation stops. Both programs use worker-local MVT mappings.
+For text size or a sort key, create one `let mut scan = property.scan();`
+per worker. Set the feature and zoom on the context before each call to
+`scan.evaluate(&ctx).as_f64()`. The scan uses the property's defaults and
+adjusts to zoom changes, so you can sample multiple zooms for one feature.
 
 ## Sample a color ramp
 
@@ -534,7 +527,7 @@ assert_eq!(property.evaluate(&ctx).as_f64(), Some(6.));
 # Ok::<(), ml_style_vm::ParseErrors>(())
 ```
 
-Standalone compilers bind a snapshot with `Some(&state)` and read the context at evaluation time with `None`. Choose `GlobalState::from_declarations(&style["state"])` for style defaults or `GlobalState::from_values(&values)` for a flat map. The latter preserves object values, including any field named `default`. Use `layer.is_hidden(&ctx)` to check visibility with the same inputs as the layer properties. Use `FilterPlan` for dynamic filters because the optional `FilterBatch` has no context input.
+Standalone compilers bind a snapshot with `Some(&state)` and read the context at evaluation time with `None`. Choose `GlobalState::from_declarations(&style["state"])` for style defaults or `GlobalState::from_values(&values)` for a flat map. The latter preserves object values, including any field named `default`. Use `layer.is_hidden(&ctx)` to check visibility with the same inputs as the layer properties. If a filter reads global state, reuse its `FilterPlan` and create a new scan when the environment changes.
 
 ### Zoom curves and legacy functions
 

@@ -1,4 +1,4 @@
-//! Binary snapshots of compiled styles, expressions and renderer plans.
+//! Binary snapshots of compiled styles, expressions and filter plans.
 //!
 //! Enable the experimental `archive` feature to cache a compiled [`Style`] or [`Expression`] across runs. Store the bytes returned by [`Archive::to_bytes`]. To load them, call [`Archive::from_bytes`] and pass the archive by value to [`Style::from_archive`] or [`Expression::from_archive`].
 //!
@@ -20,9 +20,11 @@
 //!
 //! The binary format may change between patch releases. Keep the original JSON and recompile it if decoding or restoration fails.
 //!
-//! # Renderer plans
+//! # Filter plans and property keys
 //!
 //! Use [`ArchiveBuilder`] to store filter plans and [`PropertyKeys`] alongside a style. Pass the result of [`PropertyKeys::for_layers`] to [`ArchiveBuilder::property_keys`] for the layers you select.
+//!
+//! Filter plans store their input expressions. After restoration, the first scan for a zoom interval builds its specialized program.
 //!
 //! Store the returned IDs and versioned renderer metadata in your own wrapper. Validate the metadata separately and resolve the IDs against the vectors returned by [`Archive::restore`].
 //!

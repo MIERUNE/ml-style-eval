@@ -99,8 +99,8 @@ The target accepts one JSON expression per input. The runner builds a dictionary
 
 Set `FUZZ_TARGET=style` to fuzz the paths that evaluate many features or rewrite styles against the tree evaluator. The input is used as a filter, as every line paint value and as a property expression. Filters and paint values are evaluated on object and tag-table properties, including a second table that stores the same values in a different order. The harness checks:
 
-- single filter evaluation, `FilterPlan`, their worker-local scans and `FilterBatch` (with `renderer`) against the tree evaluator,
-- `LineProgram` and `NumberEvaluator` (with `renderer`) against each line paint property,
+- single filter evaluation, `FilterPlan`, their worker-local scans and internal filter batches against the tree evaluator,
+- `PropertyScan` against individual evaluation of six line paint properties,
 - an optimized style against the original, and that optimizing again changes nothing,
 - dependencies, feature and zoom constancy, `PropertyKeys` and `FilterConstraints` against the observed results.
 

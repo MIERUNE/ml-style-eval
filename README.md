@@ -50,12 +50,12 @@ Build a `LayerPlan` once for a group of layers. Layer, property and filter plans
 | Workload | API |
 | --- | --- |
 | One expression or property across features | [`scan()`](docs/usage.md#evaluate-expressions-at-a-fixed-zoom) |
-| Multiple filters at one zoom | [`FilterPlan`](docs/usage.md#evaluate-multiple-filters-at-a-known-zoom) |
+| Multiple filters across zooms | [`FilterPlan`](docs/usage.md#evaluate-multiple-filters-at-a-known-zoom) |
 | Selected paint and layout properties | [`PropertyPlan`](docs/usage.md#evaluate-selected-properties) |
 | Filtered layers from one source layer | [`LayerPlan`](docs/usage.md#evaluate-a-group-of-layers) |
 | Successive style edits with diagnostics | [`StyleCompiler`](docs/usage.md#compile-successive-revisions) |
 
-The optional `archive` feature lets you cache compiled styles and expressions across runs. The optional `renderer` feature exposes specialized filter batches, [line programs](docs/usage.md#evaluate-line-properties) and [numeric evaluators](docs/usage.md#evaluate-a-numeric-property).
+The optional `archive` feature lets you cache compiled styles and expressions across runs.
 
 ## Compatibility and limits
 

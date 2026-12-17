@@ -4,7 +4,7 @@ On pull requests, the Actions summary compares native timings and the gzip-compr
 
 For same-repository PRs eligible for comments, the workflow opens a single comment when either SIMD configuration changes by at least 1 KiB after gzip compression or a native timing meets both thresholds (at least 5% median paired change and Holm-adjusted p ≤ 0.05). Uncompressed sizes are shown for reference only. The workflow updates that comment on later runs even if the differences fall below the thresholds.
 
-Run from the project root. The Wasm runner enables `renderer` automatically for the `styles` and `line_paint` comparisons. The built-in cases use synthetic data and need no renderer, downloaded fixtures or network requests.
+Run from the project root. The built-in cases use synthetic data and need no renderer, downloaded fixtures or network requests.
 
 ```sh
 cargo bench
@@ -13,7 +13,7 @@ cargo bench --bench spatial
 cargo bench --bench feature_ops
 cargo bench --bench zoom
 cargo bench --bench global_state
-cargo bench --features renderer --bench line_paint
+cargo bench --bench line_paint
 cargo bench --bench evaluate
 cargo bench --bench evaluate --features internal-testing
 ```
@@ -59,15 +59,15 @@ Use local copies of [Americana](https://github.com/osm-americana/openstreetmap-a
 styles=/absolute/path/to/styles
 (cd "$styles" && shasum -a 256 -c) < benches/styles.sha256
 set -- "$styles/americana.json" "$styles/gsi-std.json" "$styles/swisstopo.json" "$styles/liberty.json"
-cargo bench --features renderer --bench styles -- "$@"
+cargo bench --bench styles -- "$@"
 node benches/wasm.ts --styles "$@"
 ```
 
 The suite reports the median of nine rounds. Style compilation starts with parsed JSON and excludes cloning, destruction and batch setup. Evaluation uses eight synthetic line features with object properties at zooms 6, 10, 14 and 16. It exercises filters and feature-dependent line paint independently across all zoom ranges, ignoring visibility and filter outcomes. These are evaluator microbenchmarks.
 
-All paths must agree before timing. Each round rotates their order and covers at least 16,384 results per path. Times include fallback to individual evaluation. A result is one predicate for filters or one six-property tuple for line paint. The filter rows compare `FilterBatch` (grouped) and `FilterPlan` (planned). With an MVT, each `filter plan` row also compares repeated `evaluate` calls with `evaluate_many` for one source layer. Its count is the number of predicates copied from previously evaluated rows. Coverage counts decisions made without individual evaluation, including filters rejected by the plan. With the GSI standard style and no tile, additional rows exercise the active road and railway filters at zooms 12, 15 and 17 on 240 synthetic tagged features per group. Some features have a missing or incorrectly typed drawing order. Plan setup is timed separately in microseconds. Multiply the per-filter times in nanoseconds by the reported filter count for the cost per feature.
+All paths must agree before timing. Each round rotates their order and covers at least 16,384 results per path. Times include fallback to individual evaluation. A result is one predicate for filters or one six-property tuple for line paint. The filter rows compare individual evaluation with `FilterPlan`. With an MVT, each `filter plan` row compares repeated `evaluate` calls with `evaluate_many` on the plan and on a reused scan for one source layer. Its count is the number of predicates copied from previously evaluated rows. Coverage counts decisions made without individual evaluation, including filters rejected by the plan. With the GSI standard style and no tile, additional rows exercise the active road and railway filters at zooms 12, 15 and 17 on 240 synthetic tagged features per group. Some features have a missing or incorrectly typed drawing order. Plan setup is timed separately in microseconds. Multiply the per-filter times in nanoseconds by the reported filter count for the cost per feature.
 
-The line rows share the same individual baseline. The `full` row uses only complete programs. The `allow partial` row also tries a partial plan when a full program cannot be built. Both rows count complete tuples, even if a partial plan evaluates some of the six properties individually. The Node runner uses a fresh instance per style and reports the final size of linear memory in 64 KiB pages, including benchmark input and scratch storage.
+The six-property line benchmark compares individual evaluation with a property scan. The Node runner uses a fresh instance per style and reports the final size of linear memory in 64 KiB pages, including benchmark input and scratch storage.
 
 The `line-width` benchmark compares individual evaluation with reused scans at zoom 15.5 for synthetic inputs or at the supplied tile zoom.
 
@@ -80,7 +80,7 @@ Pass `--mvt ZOOM SOURCE TILE` before the style paths to replace the synthetic fe
 ```sh
 tile=/absolute/path/to/14-8800-5374.pbf
 set -- --mvt 14 openmaptiles "$tile" "$styles/americana.json" "$styles/liberty.json"
-cargo bench --features renderer --bench styles -- "$@"
+cargo bench --bench styles -- "$@"
 node benches/wasm.ts --styles "$@"
 ```
 
@@ -102,7 +102,7 @@ For literal arrays containing only strings or only numbers, `index-of` without a
 
 `cargo bench --bench global_state` or `node benches/wasm.ts --global_state` times layer scans whose expressions read global state. Each row compares equivalent literal values with two ways of reading global state during evaluation. One uses declared defaults and the other supplies matching overrides. Rows differ in what reads the state: the filter, a color that depends on state alone, a number that also reads the feature, all three or none. The row without state reads is a control in which all columns should agree. The 4,096 synthetic features share one dictionary and take 30 attribute combinations in three orders: contiguous runs, a fixed shuffle and a cycle in which every combination appears before any repeats. The benchmark reports distinct combinations in the first 32 features. For batches of at least 512 features the scan checks 64 features. If some combinations repeat but fewer than a quarter of the rows are cache hits, it checks again at 128 features before deciding whether to keep sharing rows. Further rows use four line layers and ten fill layers, which take other paths through a scan. Before timing, every path must match individual evaluation. A separate scan uses changed overrides, and the original scans must still return their original results. Times are medians of nine rounds in nanoseconds per feature. Under WebAssembly each row first runs untimed for 200 ms, because an engine can still be optimizing a path when it first becomes hot.
 
-`cargo bench --features renderer --bench line_paint` or `node benches/wasm.ts --line_paint` evaluates six line paint properties for ten synthetic layers at zoom 14.5. It compares individual evaluation, `LineProgram`, a fixed-zoom `LineBatch`, a `PartialLinePlan` scan, a `PropertyPlan` scan and a `LayerPlan` scan. The first five rows start from the features each layer's filter accepted. Rows named `filters` also evaluate the filters, so the two groups are not comparable with each other. The width reads two attributes and the zoom. Preparation is timed separately in microseconds for all ten layers. The layer plan timing includes the first scan, which compiles the filters. Repeated builds can reuse programs cached on the expressions. A new scan is created once per layer and pass, or once per pass for a layer scan, and a reused scan is kept across passes. The cases use 16 and 4,096 features in a fixed shuffle and in a cycle over all attribute combinations. Before timing, every method and both kinds of scan must return the same bits for the five numbers and the same color as individual evaluation. Times are medians of nine rounds in nanoseconds per feature, after a 400 ms warm-up under WebAssembly.
+`cargo bench --bench line_paint` or `node benches/wasm.ts --line_paint` evaluates six line paint properties for ten synthetic layers at zoom 14.5. It compares individual evaluation with property scans and with layer scans over individual features and whole batches. The first two rows start from the features each layer's filter accepted. Rows named `filters` also evaluate the filters, so the two groups are not comparable with each other. The width reads two attributes and the zoom. Preparation is timed separately in microseconds for all ten layers. The layer plan timing includes the first scan, which compiles the filters. Repeated builds can reuse programs cached on the expressions. A new scan is created once per layer and pass, or once per pass for a layer scan, and a reused scan is kept across passes. The cases use 16 and 4,096 features in a fixed shuffle and in a cycle over all attribute combinations. Before timing, every method and both kinds of scan must return the same bits for the five numbers and the same color as individual evaluation. Times are medians of nine rounds in nanoseconds per feature, after a 400 ms warm-up under WebAssembly.
 
 `cargo bench --bench spatial` times `within` for a point and a line, and `distance` for a polygon. Each case uses a 256-edge polygon and reports the median of nine rounds of 10,000 evaluations after one warm-up. The expression and tile stay fixed. Each `within` expression caches one projected polygon set at the most recent canonical zoom. Bounds on groups of up to 16 consecutive edges let repeated point and line queries skip edges outside the test ray or segment.
 
@@ -157,3 +157,22 @@ plan was out of range for 117,840 of 118,080 filter decisions. A separate
 instrumented run checked that every scan covered the requested zoom after
 the change. This fixes selection of the compiled program. The timings do
 not establish a speedup. They exclude style loading and resource provision.
+
+### WebAssembly rendering after removing the dedicated evaluators
+
+The Node.js comparison used SIMD128 builds, the same 235 Tokyo views and
+one warm-up followed by four measured runs per style in alternating order.
+Each run had 22 missing resource requests. The digest of all RGBA frames
+matched across builds and runs for each style. The table gives median total
+time in milliseconds inside `renderer_render`.
+
+| Style | Dedicated | General scans (ml2drender 1df56b8, ml-style-vm 2f16403) |
+| --- | ---: | ---: |
+| Bright | 2153.08 | 2130.17 |
+| Liberty | 1453.08 | 1443.64 |
+| Positron | 1503.31 | 1507.62 |
+
+The small timing differences do not establish a speedup. The renderer
+module grew from 3,274,692 to 3,379,030 bytes before compression and from
+1,191,518 to 1,226,692 bytes with gzip level 9. This comparison includes
+the full migration. Neither build used wasm-opt.
