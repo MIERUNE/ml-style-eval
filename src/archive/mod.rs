@@ -16,19 +16,17 @@
 //!
 //! # Cache compatibility
 //!
-//! Combine [`format_key`] with a digest of the input and compilation options. The key covers the archive version, internal schema, `renderer` feature, math backend (standard library or `libm`) and crate release. For bit-exact results, keep caches local to the same target and toolchain.
+//! Combine [`format_key`] with a digest of the input and compilation options. The key covers the archive version, internal schema, math backend (standard library or `libm`) and crate release. For bit-exact results, keep caches local to the same target and toolchain.
 //!
 //! The binary format may change between patch releases. Keep the original JSON and recompile it if decoding or restoration fails.
 //!
 //! # Renderer plans
 //!
-//! Use [`ArchiveBuilder`] to store filter plans and [`PropertyKeys`] alongside a style. The optional `renderer` feature adds filter batches and line programs. Pass the result of [`PropertyKeys::for_layers`] to [`ArchiveBuilder::property_keys`] for the layers you select.
+//! Use [`ArchiveBuilder`] to store filter plans and [`PropertyKeys`] alongside a style. Pass the result of [`PropertyKeys::for_layers`] to [`ArchiveBuilder::property_keys`] for the layers you select.
 //!
 //! Store the returned IDs and versioned renderer metadata in your own wrapper. Validate the metadata separately and resolve the IDs against the vectors returned by [`Archive::restore`].
 //!
 //! Restoration allocates new objects. Identical VM instruction sequences share one archive record and one immutable allocation after restoration. Each program has its own input slots, lookup tables and initially empty runtime caches.
-#[cfg(feature = "renderer")]
-use crate::plan::{FilterBatch, LineProgram, PartialLinePlan};
 use crate::{Expression, PropValue, analysis::PropertyKeys, plan::FilterPlan, style::Style};
 use alloc::borrow::ToOwned;
 use alloc::string::String;
@@ -40,10 +38,10 @@ pub(crate) use codec::{Reader, Wire, Writer};
 use schema::SCHEMA;
 
 /// Record schema revision. Bump on changes to the interpretation of any field.
-pub const ARCHIVE_VERSION: u16 = 10;
+pub const ARCHIVE_VERSION: u16 = 11;
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
-/// Opaque cache key component for the archive version, schema, `renderer` feature, math backend and crate release.
+/// Opaque cache key component for the archive version, schema, math backend and crate release.
 /// Include a digest of the input and compilation options separately. A matching
 /// key does not validate the bytes. Only load archives from trusted sources.
 pub fn format_key() -> String {
@@ -171,15 +169,6 @@ pub struct Restored {
     pub property_keys: Vec<PropertyKeys>,
     /// Explicit expressions and expressions referenced from the style or plans.
     pub expressions: Vec<Arc<Expression>>,
-    /// Filter batches.
-    #[cfg(feature = "renderer")]
-    pub filter_batches: Vec<FilterBatch>,
-    /// Multi-output line programs.
-    #[cfg(feature = "renderer")]
-    pub line_programs: Vec<LineProgram>,
-    /// Partial line plans.
-    #[cfg(feature = "renderer")]
-    pub partial_line_plans: Vec<PartialLinePlan>,
     /// Filter plans.
     pub filter_plans: Vec<FilterPlan>,
 }
@@ -215,21 +204,6 @@ impl ArchiveBuilder {
     /// Register an expression, preserving identity across plans and layers.
     pub fn expression(&mut self, e: &Arc<Expression>) -> Result<u32> {
         self.writer.expression(e)
-    }
-    /// Register a batch and return its ID.
-    #[cfg(feature = "renderer")]
-    pub fn filter_batch(&mut self, p: &FilterBatch) -> Result<u32> {
-        self.writer.intern(Tag::Filter, p)
-    }
-    /// Register a line program and return its ID.
-    #[cfg(feature = "renderer")]
-    pub fn line_program(&mut self, p: &LineProgram) -> Result<u32> {
-        self.writer.intern(Tag::Line, p)
-    }
-    /// Register a partial line plan and return its ID.
-    #[cfg(feature = "renderer")]
-    pub fn partial_line_plan(&mut self, p: &PartialLinePlan) -> Result<u32> {
-        self.writer.intern(Tag::Partial, p)
     }
     /// Register a filter plan and return its ID.
     pub fn filter_plan(&mut self, p: &FilterPlan) -> Result<u32> {
@@ -303,14 +277,6 @@ impl Archive {
                     }
                     out.document = Some(doc)
                 }
-                #[cfg(feature = "renderer")]
-                Tag::Filter => push!(filter_batches, FilterBatch),
-                #[cfg(feature = "renderer")]
-                Tag::Line => push!(line_programs, LineProgram),
-                #[cfg(feature = "renderer")]
-                Tag::Partial => push!(partial_line_plans, PartialLinePlan),
-                #[cfg(not(feature = "renderer"))]
-                Tag::Filter | Tag::Line | Tag::Partial => return Err(Corrupt),
                 Tag::FilterPlan => push!(filter_plans, FilterPlan),
                 Tag::PropertyKeys => push!(property_keys, PropertyKeys),
                 _ => {

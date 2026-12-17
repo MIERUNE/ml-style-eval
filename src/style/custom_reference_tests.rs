@@ -1,7 +1,6 @@
 use crate::{
     EvalContext, Feature, Properties, Value,
     analysis::PropertyKeys,
-    plan::{LineProgram, PartialLinePlan},
     style::{LayerCompiler, Paint, Style},
 };
 use serde_json::{Value as Json, json};
@@ -12,12 +11,7 @@ fn incomplete_line_reference_declines_all_fast_paths() {
     let spec = json!({"paint_line":{"line-width":{"type":"number","default":1}}});
     let (layers, issues) = LayerCompiler::with_spec(&style, &spec).compile_with_diagnostics();
     assert!(issues.is_empty(), "{issues:?}");
-    let layer = &layers[0];
-    assert!(!LineProgram::is_shared(layer));
-    assert!(LineProgram::build(layer).is_none());
-    assert!(LineProgram::build_at_zoom(layer, 4.).is_none());
-    assert!(LineProgram::build_partial(layer).is_none());
-    assert!(PartialLinePlan::build(layer).is_none());
+    assert!(layers[0].prepare_properties([Paint::LineColor]).is_none());
 }
 
 #[test]
@@ -44,11 +38,6 @@ fn every_subset_of_line_properties_is_safe_for_planning() {
         assert!(diagnostics.is_empty(), "{mask}: {diagnostics:?}");
         let layer = &layers[0];
         let all = mask == complete;
-        assert!(!LineProgram::is_shared(layer));
-        assert_eq!(LineProgram::build(layer).is_some(), all);
-        assert_eq!(LineProgram::build_at_zoom(layer, 4.).is_some(), all);
-        assert_eq!(LineProgram::build_partial(layer).is_some(), all);
-        assert_eq!(PartialLinePlan::build(layer).is_some(), all);
         assert_eq!(layer.prepare_properties(keys).is_some(), all);
         assert_eq!(LayerPlan::new(&layers, keys).is_ok(), all);
         let filtered = compiler.compile_filtered();
@@ -62,7 +51,7 @@ fn every_subset_of_line_properties_is_safe_for_planning() {
 }
 
 #[test]
-fn fused_line_uses_custom_defaults_for_null_declarations() {
+fn property_scan_uses_custom_defaults_for_null_declarations() {
     use crate::style::Declared;
     let spec = json!({"paint_line": {
         "line-opacity": {"type":"number", "default":0.75},
@@ -85,10 +74,20 @@ fn fused_line_uses_custom_defaults_for_null_declarations() {
         let Value::Object(o) = Value::from_json(&props) else { unreachable!() };
         Feature::new(Properties::Object(o))
     };
-    let program = LineProgram::build(layer).unwrap();
-    let values = program.evaluate(&EvalContext::at_zoom(5.).with_feature(&feature(json!({"w":7})))).unwrap();
-    assert_eq!([values.opacity, values.width, values.gap, values.offset, values.blur], [0.75, 7., 2., -1., 0.5]);
-    assert_eq!(values.color.to_js_string(), "rgba(255,0,0,1)");
+    let plan = layer
+        .prepare_properties([
+            Paint::LineOpacity,
+            Paint::LineWidth,
+            Paint::LineGapWidth,
+            Paint::LineOffset,
+            Paint::LineBlur,
+            Paint::LineColor,
+        ])
+        .unwrap();
+    let mut scan = plan.scan(&crate::Environment::at_zoom(5.));
+    let values = scan.evaluate(&feature(json!({"w":7})));
+    assert_eq!(core::array::from_fn(|i| values[i].as_f64().unwrap()), [0.75, 7., 2., -1., 0.5]);
+    assert_eq!(values[5].to_js_string(), "rgba(255,0,0,1)");
 }
 
 #[test]

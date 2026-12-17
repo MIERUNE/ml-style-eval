@@ -176,8 +176,6 @@ fn fixture_programs_agree_when_inputs_change() {
         let mut scan = expr.scan();
         let mut fixed_scan = property.scan();
         let plan = PropertyPlan::new([&property]);
-        #[cfg(feature = "renderer")]
-        let mut numbers = property.number_evaluator_at_zoom(8.);
         for input in items(&fixture["inputs"]) {
             with_input(input, |original| {
                 let mut altered = ex::EvalContext::at_zoom(8.);
@@ -212,8 +210,6 @@ fn fixture_programs_agree_when_inputs_change() {
                     ] {
                         assert_eq!(value.to_json(), expected.to_json(), "{id}");
                     }
-                    #[cfg(feature = "renderer")]
-                    assert_eq!(numbers.evaluate(ctx).map(f64::to_bits), expected.as_f64().map(f64::to_bits), "{id}");
                 }
             });
         }

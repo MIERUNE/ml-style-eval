@@ -11,7 +11,7 @@ mod timing;
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
     EvalContext, Expression, Feature, Properties, Value,
-    plan::{FilterBatch, FilterPlan, LineProgram},
+    plan::FilterPlan,
     style::{LayerType, Paint, Style},
 };
 use serde_json::json;
@@ -98,43 +98,26 @@ fn compare_filters<'a>(
     sources: impl Iterator<Item = (Vec<(f64, &'a Feature)>, Vec<std::sync::Arc<Expression>>)>,
 ) {
     let groups: Vec<_> = sources
-        .map(|(inputs, mut filters)| {
-            filters.sort_by_key(|f| !FilterBatch::supports(f));
-            let eligible = filters.partition_point(|f| FilterBatch::supports(f));
-            let refs: Vec<_> = filters[..eligible].iter().map(|f| f.as_ref()).collect();
-            let batches = FilterBatch::compile(&refs);
+        .map(|(inputs, filters)| {
             let plan = FilterPlan::new(&filters);
-            (inputs, filters, batches, plan)
+            (inputs, filters, plan)
         })
         .collect();
-    compare(label, ["single", "grouped", "planned"], |mode, out| {
+    compare(label, ["single", "planned"], |mode, out| {
         let mut hits = 0;
-        for (inputs, filters, batches, plan) in &groups {
+        for (inputs, filters, plan) in &groups {
             for &(zoom, feature) in inputs {
                 let mut ctx = EvalContext::default().with_feature(feature);
                 ctx.set_zoom(zoom);
                 ctx = ctx.with_global_state(doc.global_state().clone());
 
-                if mode == 2 {
+                if mode == 1 {
                     let start = out.len();
                     out.resize(start + filters.len(), false);
                     hits += plan.evaluate(&ctx, &mut out[start..]);
                     continue;
                 }
-                let mut next = 0;
-                if mode == 1 {
-                    for (range, batch) in batches {
-                        out.extend(filters[next..range.start].iter().map(|f| predicate(f, &mut ctx)));
-                        let result = batch.evaluate(zoom, feature.geometry_type.unwrap(), &feature.properties);
-                        for (slot, f) in batch.slots().zip(&filters[range.clone()]) {
-                            let b = result.get(slot);
-                            hits += usize::from(b.is_some());
-                            out.push(b.unwrap_or_else(|| predicate(f, &mut ctx)));
-                        }
-                        next = range.end;
-                    }
-                }
-                out.extend(filters[next..].iter().map(|f| predicate(f, &mut ctx)));
+                out.extend(filters[..].iter().map(|f| predicate(f, &mut ctx)));
             }
         }
         hits
@@ -223,19 +206,20 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     }
     use Paint::*;
     let mut by_layer = BTreeMap::new();
-    for l in
-        doc.layers().iter().filter(|l| l.layer_type() == &LayerType::Line && selected(l) && !LineProgram::is_shared(l))
-    {
+    for l in doc.layers().iter().filter(|l| l.layer_type() == &LayerType::Line && selected(l)) {
         let props = [LineOpacity, LineWidth, LineGapWidth, LineOffset, LineBlur].map(|k| l.paint(k));
         if tile.is_some() && (props.iter().any(|p| p.needs_geometry()) || l.paint(LineColor).needs_geometry()) {
             continue;
         }
-        let full = LineProgram::build(l);
-        let partial = if full.is_none() { LineProgram::build_partial(l) } else { None };
+        if props.iter().all(|p| p.is_feature_constant()) && l.paint(LineColor).is_feature_constant() {
+            continue;
+        }
+        let plan =
+            l.prepare_properties([LineOpacity, LineWidth, LineGapWidth, LineOffset, LineBlur, LineColor]).unwrap();
         let name = tile.and(l.source_layer());
-        by_layer.entry(name).or_insert_with(Vec::new).push((props, l.paint(LineColor), full, partial));
+        by_layer.entry(name).or_insert_with(Vec::new).push((props, l.paint(LineColor), plan));
     }
-    let mut lines: Vec<_> = by_layer
+    let lines: Vec<_> = by_layer
         .into_iter()
         .map(|(name, programs)| {
             let mut inputs = contexts(name);
@@ -247,7 +231,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     let widths: Vec<_> = lines
         .iter()
         .flat_map(|(inputs, programs)| {
-            programs.iter().filter_map(move |(props, _, _, _)| {
+            programs.iter().filter_map(move |(props, _, _)| {
                 let e = props[1].as_expression()?;
                 if e.kind() != ml_style_vm::Kind::Composite || inputs.is_empty() {
                     return None;
@@ -277,70 +261,32 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         Value::Color(c) => c.rgba(),
         _ => panic!("expected color"),
     };
-    // Keep the per-layer scan order of a renderer. Build plans and select
-    // the features once, but start every timed scan with a cold dictionary.
-    if let Some(tile) = tile {
-        let mut scans = Vec::new();
-        for layer in doc.layers().iter().filter(|l| l.layer_type() == &LayerType::Line && selected(l)) {
-            if layer.filter().is_some_and(|f| f.needs_geometry()) {
-                continue;
-            }
-            let (Some(full), Some(fixed)) = (LineProgram::build(layer), LineProgram::build_at_zoom(layer, zoom)) else {
-                continue;
-            };
-            let features = tile.layers[layer.source_layer().unwrap()]
-                .iter()
-                .filter(|f| {
-                    let mut ctx = EvalContext::default().with_feature(f);
-                    ctx.set_zoom(zoom);
-                    ctx = ctx.with_global_state(doc.global_state().clone());
-
-                    layer.filter().is_none_or(|e| predicate(e, &mut ctx))
-                })
-                .collect::<Vec<_>>();
-            scans.push((features, full, fixed));
-        }
-        compare("line scan", ["single", "batch", "fixed zoom batch"], |mode, out| {
-            let mut hits = 0;
-            for (features, full, fixed) in &scans {
-                let mut batch = if mode == 2 { fixed } else { full }.batch(zoom);
-                for f in features {
-                    let input = EvalContext::at_zoom(zoom).with_feature(f);
-                    let result = if mode == 0 { full.evaluate(&input) } else { batch.evaluate(&input) };
-                    out.push(result.map(|v| {
-                        hits += 1;
-                        ([v.opacity, v.width, v.gap, v.offset, v.blur].map(f64::to_bits), rgb(v.color))
-                    }));
-                }
-            }
-            hits
-        });
-    }
-    compare("six line properties", ["single", "full", "allow partial"], |mode, out| {
-        let mut hits = 0;
-        let mut ctx = EvalContext::default();
-        for (inputs, programs) in &mut lines {
-            for &(zoom, feature) in inputs.iter() {
-                ctx.set_zoom(zoom);
-                ctx.set_feature(feature);
-                for (props, color, program, partial) in programs.iter_mut() {
-                    let result = match (mode, program, partial) {
-                        (0, _, _) => None,
-                        (_, Some(p), _) => p.evaluate(&ctx),
-                        (2, None, Some(p)) => p.evaluate(&ctx),
-                        _ => None,
-                    };
-                    if let Some(v) = result {
-                        out.push(([v.opacity, v.width, v.gap, v.offset, v.blur], rgb(v.color)));
-                        hits += 1;
+    compare("six line properties", ["single", "property scan"], |mode, out| {
+        for (inputs, programs) in &lines {
+            for (props, color, plan) in programs {
+                let mut scan = None;
+                let mut current = None;
+                for &(z, f) in inputs {
+                    if mode == 0 {
+                        let ctx = EvalContext::at_zoom(z).with_feature(f).with_global_state(doc.global_state().clone());
+                        out.push((
+                            props.map(|p| p.evaluate(&ctx).as_f64().unwrap().to_bits()),
+                            rgb(&color.evaluate(&ctx)),
+                        ));
                     } else {
-                        let eval = |p: &ml_style_vm::PropValue| p.evaluate(&ctx);
-                        out.push((props.map(|p| eval(p).as_f64().unwrap()), rgb(&eval(color))));
+                        if current != Some(z) {
+                            current = Some(z);
+                            scan = Some(plan.scan(
+                                &ml_style_vm::Environment::at_zoom(z).with_global_state(doc.global_state().clone()),
+                            ));
+                        }
+                        let row = scan.as_mut().unwrap().evaluate(f);
+                        out.push((std::array::from_fn(|i| row[i].as_f64().unwrap().to_bits()), rgb(&row[5])));
                     }
                 }
             }
         }
-        hits
+        out.len()
     });
 }
 

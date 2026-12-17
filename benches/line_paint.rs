@@ -1,14 +1,11 @@
-//! Six line paint properties per feature, comparing the line programs with the
+//! Six line paint properties per feature, comparing individual evaluation with the
 //! general property and layer scans. Preparation, new scans and reused scans are timed apart.
 #[path = "support/timing.rs"]
 mod timing;
 
 use ml_style_vm::{
     Environment, EvalContext, Feature, Properties, TagTable, Value,
-    plan::{
-        LayerPlan, LayerScan, LineBatch, LineProgram, LineValues, PartialLinePlan, PartialLineProgram, PropertyPlan,
-        PropertyScan,
-    },
+    plan::{LayerPlan, LayerScan, PropertyPlan, PropertyScan},
     style::{CompiledLayers, Layer, Paint},
 };
 use serde_json::{Value as J, json};
@@ -21,14 +18,10 @@ const KEYS: [Paint; 6] = {
     use Paint::*;
     [LineOpacity, LineWidth, LineGapWidth, LineOffset, LineBlur, LineColor]
 };
-const METHODS: [(&str, bool); 9] = [
+const METHODS: [(&str, bool); 5] = [
     ("individual", false),
-    ("line program", false),
-    ("fixed-zoom line batch", true),
-    ("partial line scan", true),
     ("property scan", true),
     ("filters, individual", false),
-    ("filters, fixed-zoom line batch", true),
     ("filters, layer scan per feature", true),
     ("filters, layer scan in bulk", true),
 ];
@@ -91,27 +84,19 @@ struct Setup<'a> {
     layers: &'a CompiledLayers,
     features: &'a [Feature],
     buckets: &'a [Vec<usize>],
-    programs: &'a [Option<LineProgram>],
-    fixed: &'a [Option<LineProgram>],
-    partial: &'a [Option<PartialLinePlan>],
     properties: &'a [PropertyPlan],
     plan: &'a LayerPlan,
 }
 
 // Scans kept between passes, one set per method that has any.
 struct Scans<'a> {
-    batches: [Vec<Option<LineBatch<'a>>>; 2],
-    partial: Vec<Option<PartialLineProgram<'a>>>,
     properties: Vec<PropertyScan<'a>>,
     layers: [LayerScan<'a>; 2],
 }
 
 impl<'a> Scans<'a> {
     fn new(s: &Setup<'a>) -> Self {
-        let batches = || s.fixed.iter().map(|p| p.as_ref().map(|p| p.batch(ZOOM))).collect();
         Self {
-            batches: [batches(), batches()],
-            partial: s.partial.iter().map(|p| p.as_ref().map(PartialLinePlan::scan)).collect(),
             properties: s.properties.iter().map(|p| p.scan(&ml_style_vm::Environment::at_zoom(ZOOM))).collect(),
             layers: std::array::from_fn(|_| s.plan.scan(&Environment::at_zoom(ZOOM))),
         }
@@ -128,61 +113,35 @@ fn individual(layer: &Layer, ctx: &EvalContext, feature: usize, sink: Sink) {
     sink(feature, numbers, color);
 }
 
-// A line program declines some inputs. The caller then evaluates each property, as a renderer would.
-fn line(values: Option<LineValues>, layer: &Layer, ctx: &EvalContext, feature: usize, sink: Sink) -> usize {
-    let Some(v) = values else {
-        individual(layer, ctx, feature, sink);
-        return 0;
-    };
-    sink(feature, [v.opacity, v.width, v.gap, v.offset, v.blur], v.color);
-    1
-}
-
-// Run one method over every feature. Methods 0 to 4 start from the features each
-// filter accepted. The others also decide which layer a feature belongs to.
-// Returns the number of rows that a line program produced.
-fn run<'a>(method: usize, fresh: bool, s: &Setup<'a>, kept: &mut Scans<'a>, sink: Sink) -> usize {
+// The first two methods use prefiltered buckets. Layer scans include filter evaluation.
+fn run<'a>(method: usize, fresh: bool, s: &Setup<'a>, kept: &mut Scans<'a>, sink: Sink) {
     let mut ctx = EvalContext::at_zoom(ZOOM);
-    let mut fast = 0;
-    if method < 5 {
+    if method < 2 {
         for (index, (layer, bucket)) in s.layers.iter().zip(s.buckets).enumerate() {
-            let mut batch = s.fixed[index].as_ref().filter(|_| fresh && method == 2).map(|p| p.batch(ZOOM));
-            let mut partial = s.partial[index].as_ref().filter(|_| fresh && method == 3).map(PartialLinePlan::scan);
-            let mut properties =
-                (fresh && method == 4).then(|| s.properties[index].scan(&ml_style_vm::Environment::at_zoom(ZOOM)));
+            let mut new = (fresh && method == 1).then(|| s.properties[index].scan(ctx.environment()));
+            let scan = new.as_mut().unwrap_or(&mut kept.properties[index]);
             for &i in bucket {
-                ctx.set_feature(&s.features[i]);
-                match method {
-                    0 => individual(layer, &ctx, i, sink),
-                    1 => fast += line(s.programs[index].as_ref().and_then(|p| p.evaluate(&ctx)), layer, &ctx, i, sink),
-                    2 => {
-                        let batch = if fresh { &mut batch } else { &mut kept.batches[0][index] };
-                        fast += line(batch.as_mut().and_then(|b| b.evaluate(&ctx)), layer, &ctx, i, sink);
-                    }
-                    3 => {
-                        let scan = if fresh { &mut partial } else { &mut kept.partial[index] };
-                        fast += line(scan.as_mut().and_then(|p| p.evaluate(&ctx)), layer, &ctx, i, sink);
-                    }
-                    _ => {
-                        let scan = if fresh { properties.as_mut().unwrap() } else { &mut kept.properties[index] };
-                        let (numbers, color) = row(scan.evaluate(&s.features[i]));
-                        sink(i, numbers, color);
-                    }
+                if method == 0 {
+                    ctx.set_feature(&s.features[i]);
+                    individual(layer, &ctx, i, sink);
+                } else {
+                    let (numbers, color) = row(scan.evaluate(&s.features[i]));
+                    sink(i, numbers, color);
                 }
             }
         }
-        return fast;
+        return;
     }
-    if method >= 7 {
+    if method >= 3 {
         let mut new = fresh.then(|| s.plan.scan(ctx.environment()));
-        let scan = new.as_mut().unwrap_or(&mut kept.layers[method - 7]);
-        if method == 8 {
+        let scan = new.as_mut().unwrap_or(&mut kept.layers[method - 3]);
+        if method == 4 {
             scan.evaluate_many(s.features, |i, _, values| {
                 let (numbers, color) = row(values);
                 sink(i, numbers, color);
             })
             .unwrap();
-            return 0;
+            return;
         }
         for (i, feature) in s.features.iter().enumerate() {
             scan.evaluate(feature, |_, values| {
@@ -191,28 +150,16 @@ fn run<'a>(method: usize, fresh: bool, s: &Setup<'a>, kept: &mut Scans<'a>, sink
             })
             .unwrap();
         }
-        return 0;
+        return;
     }
-    let mut new: Vec<_> = if fresh && method == 6 {
-        s.fixed.iter().map(|p| p.as_ref().map(|p| p.batch(ZOOM))).collect()
-    } else {
-        Vec::new()
-    };
     for (i, feature) in s.features.iter().enumerate() {
         ctx.set_feature(feature);
-        for (index, layer) in s.layers.iter().enumerate() {
-            if layer.filter().is_some_and(|filter| !filter.evaluate(&ctx).is_truthy()) {
-                continue;
-            }
-            if method == 5 {
+        for layer in s.layers.iter() {
+            if layer.filter().is_none_or(|filter| filter.evaluate(&ctx).is_truthy()) {
                 individual(layer, &ctx, i, sink);
-                continue;
             }
-            let batch = if fresh { &mut new[index] } else { &mut kept.batches[1][index] };
-            fast += line(batch.as_mut().and_then(|b| b.evaluate(&ctx)), layer, &ctx, i, sink);
         }
     }
-    fast
 }
 
 fn section(count: u32, order: &str) {
@@ -225,11 +172,6 @@ fn section(count: u32, order: &str) {
     // Build what each method needs for all layers. Expressions keep their
     // programs for a zoom interval, so repeated builds exclude that first cost.
     let build = [
-        |layers: &CompiledLayers| drop(black_box(layers.iter().map(LineProgram::build).collect::<Vec<_>>())),
-        |layers: &CompiledLayers| {
-            drop(black_box(layers.iter().map(|l| LineProgram::build_at_zoom(l, ZOOM)).collect::<Vec<_>>()))
-        },
-        |layers: &CompiledLayers| drop(black_box(layers.iter().map(PartialLinePlan::build).collect::<Vec<_>>())),
         |layers: &CompiledLayers| {
             drop(black_box(layers.iter().map(|l| l.prepare_properties(KEYS).unwrap()).collect::<Vec<_>>()))
         },
@@ -239,10 +181,10 @@ fn section(count: u32, order: &str) {
             drop(black_box(plan.scan(&Environment::at_zoom(ZOOM))));
         },
     ];
-    let mut times = [[0.; 5]; 9];
+    let mut times = [[0.; 2]; 9];
     for (round, slot) in times.iter_mut().enumerate() {
-        for k in 0..5 {
-            let which = (round + k) % 5;
+        for k in 0..2 {
+            let which = (round + k) % 2;
             let start = now();
             for _ in 0..16 {
                 build[which](&layers);
@@ -250,47 +192,33 @@ fn section(count: u32, order: &str) {
             slot[which] = (now() - start) * 1e3 / 16.;
         }
     }
-    let [a, b, c, d, e] = std::array::from_fn(|which| median(times.map(|round| round[which])));
+    let [d, e] = std::array::from_fn(|which| median(times.map(|round| round[which])));
     report(&format!("{count} features, {order}"));
     report(&format!(
-        "  preparation of {LAYERS} layers: line program {a:.1} us, fixed zoom {b:.1} us, partial {c:.1} us, \
+        "  preparation of {LAYERS} layers: \
          property plans {d:.1} us, layer plan + first scan {e:.1} us"
     ));
 
-    let programs: Vec<_> = layers.iter().map(LineProgram::build).collect();
-    let fixed: Vec<_> = layers.iter().map(|l| LineProgram::build_at_zoom(l, ZOOM)).collect();
-    let partial: Vec<_> = layers.iter().map(PartialLinePlan::build).collect();
     let properties: Vec<_> = layers.iter().map(|l| l.prepare_properties(KEYS).unwrap()).collect();
     let plan = LayerPlan::new(layers.iter(), KEYS).unwrap();
-    let setup = Setup {
-        layers: &layers,
-        features: &features,
-        buckets: &buckets,
-        programs: &programs,
-        fixed: &fixed,
-        partial: &partial,
-        properties: &properties,
-        plan: &plan,
-    };
+    let setup = Setup { layers: &layers, features: &features, buckets: &buckets, properties: &properties, plan: &plan };
     let mut kept = Scans::new(&setup);
 
     // Every method and both kinds of scan must return the same six values for each feature.
     let mut collect = |method, fresh| {
         let mut rows: Vec<Row> = Vec::new();
-        let fast = run(method, fresh, &setup, &mut kept, &mut |i, numbers, color| {
+        run(method, fresh, &setup, &mut kept, &mut |i, numbers, color| {
             rows.push((i, numbers.map(f64::to_bits), color.to_json()))
         });
         rows.sort_by_key(|row| row.0);
-        (rows, fast)
+        rows
     };
-    let (expected, _) = collect(0, false);
+    let expected = collect(0, false);
     assert_eq!(expected.len(), features.len());
-    let mut fast = [0; METHODS.len()];
     for (method, (name, scans)) in METHODS.iter().enumerate() {
         for fresh in [false, true, false] {
-            let (rows, hits) = collect(method, fresh);
+            let rows = collect(method, fresh);
             assert!(rows == expected, "{name} differs from individual evaluation");
-            fast[method] = hits;
             if !scans {
                 break;
             }
@@ -327,15 +255,10 @@ fn section(count: u32, order: &str) {
     }
     for (method, (name, scans)) in METHODS.iter().enumerate() {
         let [reused, new] = std::array::from_fn(|kind| median(times.map(|round| round[method][kind])));
-        let programs = if matches!(method, 1 | 2 | 3 | 6) {
-            format!(", {} of {} rows from a line program", fast[method], features.len())
-        } else {
-            String::new()
-        };
         if *scans {
-            report(&format!("  {name}: new scan {new:.1} ns, reused scan {reused:.1} ns{programs}"));
+            report(&format!("  {name}: new scan {new:.1} ns, reused scan {reused:.1} ns"));
         } else {
-            report(&format!("  {name}: {reused:.1} ns{programs}"));
+            report(&format!("  {name}: {reused:.1} ns"));
         }
     }
 }

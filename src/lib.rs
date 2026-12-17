@@ -59,14 +59,10 @@ mod dependencies;
 mod errors;
 /// Reusable plans and worker-local scans for filters, properties and layers.
 ///
-/// Start with [`plan::LayerPlan`] for matching layers. The optional `renderer`
-/// feature exposes lower-level batches for specialized renderers.
+/// Start with [`plan::LayerPlan`] for matching layers. Reuse the plan across filter zooms.
 pub mod plan {
-    #[cfg(any(test, feature = "renderer"))]
-    pub use crate::compiler::fused::{
-        FilterBatch, FilterResult, FilterSet, FilterSlot, LineBatch, LineProgram, LineValues, PartialLinePlan,
-        PartialLineProgram,
-    };
+    #[cfg(any(test, feature = "internal-testing"))]
+    pub use crate::compiler::fused::{FilterBatch, FilterResult, FilterSet, FilterSlot};
     pub use crate::compiler::fused::{FilterPlan, FilterScan};
     pub use crate::style::batch::{
         LayerPlan, LayerPlanError, LayerPlanErrorKind, LayerScan, LayerScanError, PropertyPlan, PropertyScan,
@@ -119,7 +115,7 @@ pub mod internal_testing {
     #[cfg(feature = "internal-testing")]
     pub use crate::compiler::{
         Backend, MODE, VM_ENABLED, backend,
-        fused::{FILTERS, FUSION, PAINT},
+        fused::{FILTERS, FUSION},
         tile_inputs::STRATEGY,
     };
 }
@@ -188,13 +184,9 @@ pub use expr::{
 };
 pub use filter::compile_filter;
 pub use parse::ParseError;
-#[cfg(any(test, feature = "renderer"))]
-pub use property::NumberEvaluator;
 pub use property::PropValue;
 pub use value::{Object, Value};
 
-#[cfg(any(test, feature = "renderer", feature = "archive"))]
-use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -233,8 +225,6 @@ pub struct Expression {
     zoom_programs: compiler::zoom::ZoomPrograms,
     compiled: Option<alloc::sync::Arc<compiler::Program>>,
     label: Option<Arc<compiler::label::Label>>,
-    #[cfg(any(test, feature = "renderer", feature = "archive"))]
-    number_input: Option<Box<property::NumberInput>>,
     expr: Expr,
     kind: Kind,
     dependencies: Dependencies,
@@ -468,7 +458,6 @@ variants!(Kind {
 record!(Expression {
     compiled,
     label,
-    number_input,
     expr,
     kind,
     dependencies,

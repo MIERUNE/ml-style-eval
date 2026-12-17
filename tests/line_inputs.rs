@@ -1,7 +1,5 @@
-#![cfg(feature = "renderer")]
 use ml_style_vm::{
     EvalContext, Feature, Properties, Value,
-    plan::LineProgram,
     style::{CompiledLayers, Paint},
 };
 use serde_json::json;
@@ -17,14 +15,14 @@ fn numeric_endpoints_use_runtime_overrides() {
     let Value::Object(props) = Value::from_json(&json!({"w":7})) else { unreachable!() };
     let Value::Object(state) = Value::from_json(&json!({"scale":99})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
-    let mut numbers = p.number_evaluator_at_zoom(5.);
+    let mut numbers = p.scan();
     for zoom in [5., 6., 5.] {
         let ctx = EvalContext::at_zoom(zoom).with_feature(&feature).with_global_state(state.clone().into());
         let expected = p.evaluate(&ctx).as_f64();
         if zoom == 5. {
             assert_eq!(expected, Some(53.));
         }
-        assert_eq!(numbers.evaluate(&ctx), expected);
+        assert_eq!(numbers.evaluate(&ctx).as_f64(), expected);
     }
 }
 
@@ -42,21 +40,18 @@ fn line_batches_do_not_reuse_values_at_another_zoom() {
     assert!(matches!(width.curve().stops, Cow::Borrowed([0., 10.])));
     let table = Arc::new(TagTable::new(vec!["w".into()], vec![Value::Number(2.)], vec![0, 0]));
     let feature = Feature::new(Properties::tags(table, 0..2));
-    let program = LineProgram::build(layer).unwrap();
-    let mut batch = program.batch(3.);
-    let empty = EvalContext::at_zoom(3.);
-    assert!(program.evaluate(&empty).is_none());
-    assert!(batch.evaluate(&empty).is_none());
+    let program = layer.prepare_properties([Paint::LineWidth]).unwrap();
+    let mut batch = width.scan();
     for zoom in [3., 7., 3., 7., 3.] {
         let ctx = EvalContext::at_zoom(zoom).with_feature(&feature);
         let expected = width.evaluate(&ctx).as_f64().unwrap();
-        assert_eq!(program.evaluate(&ctx).unwrap().width, expected);
-        assert_eq!(batch.evaluate(&ctx).unwrap().width, expected);
+        assert_eq!(program.scan(ctx.environment()).evaluate(&feature)[0].as_f64(), Some(expected));
+        assert_eq!(batch.evaluate(&ctx).as_f64(), Some(expected));
     }
 }
 
 #[test]
-fn partial_and_numeric_evaluation_observe_image_changes() {
+fn property_and_expression_evaluation_observe_image_changes() {
     let style = json!({"layers":[{"type":"line","paint":{
         "line-width":["number",["get","w"],1],
         "line-opacity":["number",["get","o"],1],
@@ -68,15 +63,15 @@ fn partial_and_numeric_evaluation_observe_image_changes() {
     let Value::Object(props) = Value::from_json(&json!({"w":5,"o":0.5})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
     let blur = layer.paint(Paint::LineBlur);
-    let mut numbers = blur.number_evaluator_at_zoom(4.);
-    let mut partial = LineProgram::build_partial(layer).unwrap();
+    let mut numbers = blur.scan();
+    let plan = layer.prepare_properties([Paint::LineBlur]).unwrap();
     for available in [false, true, false] {
         let lookup = |name: &str| name == "default" || available;
         let ctx = EvalContext::at_zoom(4.).with_feature(&feature).with_image_lookup(&lookup);
         let expected = if available { 7. } else { 1. };
         assert_eq!(blur.evaluate(&ctx).as_f64(), Some(expected));
-        assert_eq!(numbers.evaluate(&ctx), Some(expected));
-        assert_eq!(partial.evaluate(&ctx).unwrap().blur, expected);
+        assert_eq!(numbers.evaluate(&ctx).as_f64(), Some(expected));
+        assert_eq!(plan.scan(ctx.environment()).evaluate(&feature)[0].as_f64(), Some(expected));
     }
 }
 
@@ -92,19 +87,15 @@ fn line_progress_is_neither_shared_nor_cached_by_feature() {
     ]});
     let (layers, issues) = CompiledLayers::compile(&style);
     assert!(issues.is_empty(), "{issues:?}");
-    assert!(!LineProgram::is_shared(&layers[0]));
     let layer = &layers[1];
-    assert!(LineProgram::build(layer).is_none());
-    let mut partial = LineProgram::build_partial(layer).unwrap();
     let opacity = layer.paint(Paint::LineOpacity);
-    let mut numbers = opacity.number_evaluator();
+    let mut numbers = opacity.scan();
     let Value::Object(props) = Value::from_json(&json!({"width":3,"offset":1})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
     let mut ctx = EvalContext::at_zoom(8.).with_feature(&feature);
     for progress in [0.25, 0.75, 0.25] {
         ctx.line_progress = Some(progress);
         assert_eq!(opacity.evaluate(&ctx).as_f64(), Some(progress));
-        assert_eq!(numbers.evaluate(&ctx), Some(progress));
-        assert_eq!(partial.evaluate(&ctx).unwrap().opacity, progress);
+        assert_eq!(numbers.evaluate(&ctx).as_f64(), Some(progress));
     }
 }

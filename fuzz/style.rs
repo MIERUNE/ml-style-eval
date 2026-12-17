@@ -8,7 +8,7 @@ use ml_style_vm::{
     analysis::Dependencies,
     analysis::PropertyKeys,
     compile_filter, compile_property_expression,
-    plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
+    plan::{FilterBatch, FilterPlan, FilterSet},
     style::{Style, optimize},
 };
 use serde_json::{Value as Json, json};
@@ -171,13 +171,16 @@ fn check_filter(input: &Json, features: &[Feature]) {
     filters.extend(fixed.iter().map(|f| Arc::new(compile_filter(f, None).unwrap())));
     let refs: Vec<&_> = filters.iter().map(Arc::as_ref).collect();
     let batches = FilterBatch::compile(&refs);
+    let plan = FilterPlan::new(&filters);
     for z in ZOOMS {
-        let plan = FilterPlan::new(&filters);
         let mut ctx = EvalContext::at_zoom(z);
-        let mut scan = plan.scan();
+        let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(z));
         let mut expression = filter.scan();
         let mut many = vec![true; features.len() * filters.len()];
         timed("evaluate_many", || plan.evaluate_many(&ctx, features, &mut many));
+        let mut scanned = vec![false; many.len()];
+        scan.evaluate_many(features, &mut scanned);
+        assert_eq!(scanned, many, "scan.evaluate_many z={z}");
         for (feature, row) in features.iter().zip(many.chunks_exact(filters.len())) {
             ctx.set_feature(feature);
             let expected: Vec<bool> =
@@ -189,7 +192,7 @@ fn check_filter(input: &Json, features: &[Feature]) {
             plan.evaluate(&ctx, &mut single);
             assert_eq!(single, expected, "plan.evaluate z={z} {feature:?}");
             let mut local = vec![true; filters.len()];
-            scan.evaluate(&ctx, &mut local);
+            scan.evaluate(feature, &mut local);
             assert_eq!(local, expected, "plan scan z={z} {feature:?}");
             assert_eq!(matches!(expression.evaluate(&ctx), Value::Bool(true)), expected[0]);
             for (range, batch) in &batches {
@@ -249,31 +252,18 @@ fn check_line(doc: &Style, features: &[Feature]) {
         }
     }
     for (i, layer) in doc.layers().iter().enumerate() {
-        let general = timed("building a line program", || LineProgram::build(layer));
-        let width = layer.paint("line-width");
-        let mut cached = width.number_evaluator();
+        use ml_style_vm::style::Paint::*;
+        let Some(plan) =
+            layer.prepare_properties([LineOpacity, LineWidth, LineGapWidth, LineOffset, LineBlur, LineColor])
+        else {
+            continue;
+        };
         for z in ZOOMS {
-            let specialized = if general.is_none() { LineProgram::build_at_zoom(layer, z) } else { None };
-            let line = general.as_ref().or(specialized.as_ref());
-            let mut scan = line.map(|program| program.batch(z));
+            let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(z));
             for feature in features {
-                let number = cached.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).map(f64::to_bits);
-                let plain = width.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits);
-                assert_eq!(number, plain, "number_evaluator z={z} {feature:?}");
-                let (Some(line), Some(scan)) = (line, scan.as_mut()) else { continue };
                 let want = paint_values(doc, i, feature, z);
-                let line_ctx = EvalContext::at_zoom(z).with_feature(feature);
-                let individual = line.evaluate(&line_ctx);
-                let grouped = scan.evaluate(&line_ctx);
-                assert_eq!(individual.is_some(), grouped.is_some(), "line batch z={z}");
-                for v in [individual, grouped].into_iter().flatten() {
-                    let got: Vec<String> = [v.opacity, v.width, v.gap, v.offset, v.blur]
-                        .iter()
-                        .map(|&n| bits(&Value::Number(n)))
-                        .chain([bits(v.color)])
-                        .collect();
-                    assert_eq!(got, want, "line program layer {i} z={z} {feature:?}");
-                }
+                let got: Vec<_> = scan.evaluate(feature).iter().map(bits).collect();
+                assert_eq!(got, want, "line properties layer {i} z={z} {feature:?}");
             }
         }
     }

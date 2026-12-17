@@ -192,7 +192,7 @@ fn successful_evaluations_are_never_pruned() {
 
 #[test]
 fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "internal-testing")]
     use ml_style_vm::plan::FilterBatch;
     use ml_style_vm::plan::FilterPlan;
     let predicate = Arc::new(
@@ -207,9 +207,9 @@ fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
     let ctx = EvalContext::new(&feature);
     assert!(predicate.try_evaluate(&ctx).is_err());
     assert!(predicate.evaluate(&ctx).is_truthy());
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "internal-testing")]
     assert!(!FilterBatch::supports(&predicate));
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "internal-testing")]
     assert!(FilterBatch::compile(&[&predicate, &predicate]).is_empty());
     assert!(predicate.filter_equality().is_none());
     let plan = FilterPlan::new(&[predicate.clone(), predicate]);

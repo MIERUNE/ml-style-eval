@@ -97,10 +97,8 @@ fn traits() {
     share::<Layer>();
     share::<StyleCompiler>();
     share::<FilterPlan>();
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "internal-testing")]
     share::<ml_style_vm::plan::FilterBatch>();
-    #[cfg(feature = "renderer")]
-    share::<ml_style_vm::plan::LineProgram>();
     share::<Feature>();
     share::<Value>();
     share::<GlobalState>();
@@ -108,8 +106,6 @@ fn traits() {
     share::<PropertyPlan>();
     share::<Source>();
     share::<ParseErrors>();
-    #[cfg(feature = "renderer")]
-    share::<ml_style_vm::NumberEvaluator>();
     share::<PropValue>();
 }
 

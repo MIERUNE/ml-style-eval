@@ -1,8 +1,7 @@
-#![cfg(feature = "renderer")]
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
     EvalContext, Feature, Properties, Value,
-    plan::{FilterPlan, LineProgram},
+    plan::FilterPlan,
     style::{Paint::*, Style},
 };
 use serde_json::json;
@@ -36,8 +35,8 @@ fn prepared_properties_and_filters_agree_with_fixed_zoom_batches() {
         let keys = [LineOpacity, LineWidth, LineGapWidth, LineOffset, LineBlur];
         let mut numbers = keys.map(|key| layer.paint(key).scan());
         let mut color = layer.paint(LineColor).scan();
-        let program = LineProgram::build_at_zoom(layer, zoom).unwrap();
-        let mut batch = program.batch(zoom);
+        let plan = layer.prepare_properties(keys.into_iter().chain([LineColor])).unwrap();
+        let mut batch = plan.scan(ctx.environment());
         for (feature, row) in features.iter().zip(rows.chunks_exact(filters.len())) {
             ctx.set_feature(feature);
             for ((filter, predicate), &actual) in filters.iter().zip(&mut predicates).zip(row) {
@@ -50,12 +49,9 @@ fn prepared_properties_and_filters_agree_with_fixed_zoom_batches() {
             assert_eq!(numbers.each_mut().map(|p| p.evaluate(&ctx).as_f64().unwrap().to_bits()), expected);
             let expected_color = individual(LineColor).to_json();
             assert_eq!(color.evaluate(&ctx).to_json(), expected_color);
-            if let Some(v) = batch.evaluate(&ctx) {
-                assert_eq!([v.opacity, v.width, v.gap, v.offset, v.blur].map(f64::to_bits), expected);
-                assert_eq!(v.color.to_json(), expected_color);
-            } else {
-                assert!(feature.properties.get("width").is_none());
-            }
+            let v = batch.evaluate(feature);
+            assert_eq!(core::array::from_fn(|i| v[i].as_f64().unwrap().to_bits()), expected);
+            assert_eq!(v[5].to_json(), expected_color);
         }
     }
 }

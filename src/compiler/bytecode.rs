@@ -758,7 +758,7 @@ mod tests {
     #[test]
     fn deep_line_width_falls_back_to_individual_evaluation() {
         use crate::analysis::ExecutionPath;
-        use crate::plan::{LayerPlan, LineProgram};
+        use crate::plan::LayerPlan;
         use crate::style::{Paint, Style};
         use serde_json::json;
 
@@ -769,8 +769,6 @@ mod tests {
         let layer = &doc.layers()[0];
         let property = layer.paint(Paint::LineWidth);
         assert_eq!(property.as_expression().unwrap().explain().execution, ExecutionPath::Interpreted);
-        assert!(LineProgram::build(layer).is_none());
-        assert!(LineProgram::build_at_zoom(layer, 12.).is_none());
         let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
         let feature = crate::compiler::checks::feature(json!({"n": 2}));
         let ctx = crate::EvalContext::at_zoom(12.).with_feature(&feature);

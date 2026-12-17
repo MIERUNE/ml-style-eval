@@ -69,20 +69,12 @@ fn expression_scans_do_not_reuse_results_across_non_property_inputs() {
     for (json, spec) in expressions() {
         let expr = compile_expression(&json, &spec, None).unwrap();
         let mut scan = expr.scan();
-        #[cfg(feature = "renderer")]
-        let numbers = (spec["type"] == "number").then(|| ml_style_vm::PropValue::from(expr.clone()));
-        #[cfg(feature = "renderer")]
-        let mut number = numbers.as_ref().map(|p| p.number_evaluator());
         for (zoom, state) in contexts() {
             for f in &features {
                 let ctx = ctx(zoom, &state, f);
                 let expected = reference(&json, &spec, &ctx);
                 assert_eq!(expr.evaluate(&ctx).to_json(), expected, "{json} at {zoom} {state} {f:?}");
                 assert_eq!(scan.evaluate(&ctx).to_json(), expected, "scan {json} at {zoom} {state} {f:?}");
-                #[cfg(feature = "renderer")]
-                if let Some(n) = &mut number {
-                    assert_eq!(n.evaluate(&ctx), expected.as_f64(), "number {json} at {zoom} {state}");
-                }
             }
         }
     }
@@ -131,13 +123,6 @@ fn line_style(paint: J) -> J {
     })
 }
 
-#[cfg(feature = "renderer")]
-fn line_values(v: ml_style_vm::plan::LineValues) -> Vec<J> {
-    let mut out: Vec<J> = [v.opacity, v.width, v.gap, v.offset, v.blur].iter().map(|x| json!(x)).collect();
-    out.push(v.color.to_json());
-    out
-}
-
 #[test]
 fn layer_scans_do_not_reuse_results_across_non_property_inputs() {
     let features = features();
@@ -164,8 +149,6 @@ fn layer_scans_do_not_reuse_results_across_non_property_inputs() {
         json!({"line-color": ["case", ["==", ["global-state", "g"], "b"], "blue", "green"]}),
         json!({"line-color": ["match", ["geometry-type"], "Polygon", "blue", "green"]}),
     ];
-    #[cfg(feature = "renderer")]
-    let (mut full, mut partial) = (0, 0);
     for variant in variants {
         let mut paint = base.clone();
         for (k, v) in variant.as_object().unwrap() {
@@ -177,44 +160,19 @@ fn layer_scans_do_not_reuse_results_across_non_property_inputs() {
             let layers = compile();
             let layer = &layers[0];
             let properties = layer.prepare_properties(keys).unwrap();
-            #[cfg(feature = "renderer")]
-            let program = ml_style_vm::plan::LineProgram::build(layer);
-            #[cfg(feature = "renderer")]
-            let partial_plan = ml_style_vm::plan::PartialLinePlan::build(layer);
-            #[cfg(feature = "renderer")]
-            {
-                full += program.is_some() as usize;
-                partial += partial_plan.is_some() as usize;
-            }
-            for scan_zoom in [3., 7.] {
-                #[cfg(feature = "renderer")]
-                let mut batch = program.as_ref().map(|p| p.batch(scan_zoom));
-                #[cfg(feature = "renderer")]
-                let mut partial_scan = partial_plan.as_ref().map(|p| p.scan());
-                for (zoom, state) in contexts() {
-                    let state = if dynamic { state } else { json!({}) };
-                    let mut scan = properties.scan(ctx(zoom, &state, &features[0]).environment());
-                    for f in &features {
-                        let ctx = ctx(zoom, &state, f);
-                        let fresh = compile();
-                        let want: Vec<J> = keys.iter().map(|&k| fresh[0].paint(k).evaluate(&ctx).to_json()).collect();
-                        let at = format!("{variant} dynamic={dynamic} at {scan_zoom}/{zoom} {state} {f:?}");
-                        let got: Vec<J> = scan.evaluate(f).iter().map(Value::to_json).collect();
-                        assert_eq!(got, want, "property scan {at}");
-                        #[cfg(feature = "renderer")]
-                        if let Some(batch) = &mut batch {
-                            assert_eq!(line_values(batch.evaluate(&ctx).unwrap()), want, "line batch {at}");
-                        }
-                        #[cfg(feature = "renderer")]
-                        if let Some(scan) = &mut partial_scan {
-                            assert_eq!(line_values(scan.evaluate(&ctx).unwrap()), want, "partial line scan {at}");
-                        }
-                    }
+            for (zoom, state) in contexts() {
+                let state = if dynamic { state } else { json!({}) };
+                let mut scan = properties.scan(ctx(zoom, &state, &features[0]).environment());
+                for f in &features {
+                    let ctx = ctx(zoom, &state, f);
+                    let fresh = compile();
+                    let want: Vec<J> = keys.iter().map(|&k| fresh[0].paint(k).evaluate(&ctx).to_json()).collect();
+                    let at = format!("{variant} dynamic={dynamic} at {zoom} {state} {f:?}");
+                    let got: Vec<J> = scan.evaluate(f).iter().map(Value::to_json).collect();
+                    assert_eq!(got, want, "property scan {at}");
                 }
             }
         }
     }
     // Keep the test meaningful if eligibility changes.
-    #[cfg(feature = "renderer")]
-    assert!(full >= 4 && partial >= 8, "full={full} partial={partial}");
 }

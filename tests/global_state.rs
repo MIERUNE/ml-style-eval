@@ -120,10 +120,6 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
     assert!(filter.dependencies().contains(Dependencies::GLOBAL_STATE));
     let mut scan = width.scan();
     let properties = layer.prepare_properties([Paint::LineWidth]).unwrap();
-    #[cfg(feature = "renderer")]
-    let mut numbers = width.number_evaluator_at_zoom(5.);
-    #[cfg(feature = "renderer")]
-    let mut partial = ml_style_vm::plan::LineProgram::build_partial(layer).unwrap();
     let plan = FilterPlan::new(std::slice::from_ref(filter));
     let Value::Object(props) = Value::from_json(&json!({"w":7,"kind":"road"})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
@@ -142,14 +138,6 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
         assert_eq!(width.evaluate(&ctx).as_f64(), Some(expected));
         assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
         assert_eq!(props_scan.evaluate(&feature)[0].as_f64(), Some(expected));
-        #[cfg(feature = "renderer")]
-        assert_eq!(numbers.evaluate(&ctx), Some(expected));
-        #[cfg(feature = "renderer")]
-        {
-            let line = partial.evaluate(&ctx).unwrap();
-            assert_eq!(line.width, expected);
-            assert_eq!(line.blur, 8.);
-        }
         assert!(matches!(filter.evaluate(&ctx), Value::Bool(b) if b == matches));
         let mut out = [!matches];
         filters.evaluate(&feature, &mut out);

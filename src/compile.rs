@@ -1,7 +1,5 @@
 //! Parse and type-check expressions, check zoom curves and prepare defaults.
 use super::*;
-#[cfg(any(test, feature = "renderer", feature = "archive"))]
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -373,8 +371,6 @@ fn compile_with_default(
     let enum_values = (property && spec.ty == "enum").then(|| spec.enum_values());
     let expression = Expression {
         zoom_programs: Default::default(),
-        #[cfg(any(test, feature = "renderer", feature = "archive"))]
-        number_input: None,
         compiled: compiler::Program::build(&parsed, global_state.as_ref()),
         label: compiler::label::Label::build(&parsed),
         expr: parsed,
@@ -388,8 +384,6 @@ fn compile_with_default(
         global_state,
         dynamic_defaults: None,
     };
-    #[cfg(any(test, feature = "renderer", feature = "archive"))]
-    let expression = Expression { number_input: property::NumberInput::new(&expression).map(Box::new), ..expression };
     Ok(expression)
 }
 

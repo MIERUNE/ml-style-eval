@@ -60,14 +60,6 @@ impl Arena {
         nodes.push(op);
         id
     }
-    #[cfg(any(test, feature = "renderer"))]
-    pub(super) fn checkpoint(&self) -> usize {
-        self.0.borrow().len()
-    }
-    #[cfg(any(test, feature = "renderer"))]
-    pub(super) fn rewind(&self, mark: usize) {
-        self.0.borrow_mut().truncate(mark);
-    }
     pub(super) fn same(&self, a: NodeId, b: NodeId) -> bool {
         let nodes = self.nodes();
         same(&nodes, &nodes[a], &nodes[b])
@@ -326,26 +318,6 @@ impl Op {
             _ => (),
         }
         Some(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rewind_preserves_earlier_outputs_across_reallocation() {
-        let arena = Arena::default();
-        let a = arena.lit(3.);
-        let mark = arena.checkpoint();
-        for i in 0..MAX_OPS {
-            arena.lit(i as f64);
-        }
-        arena.rewind(mark);
-        let b = arena.lit(4.);
-        assert_eq!(arena.nodes().len(), mark + 1);
-        let sum = arena.bin(Bin::Add, a, b);
-        let nodes = arena.into_nodes();
-        assert_eq!(nodes.as_slice()[sum].run(&nodes, &[[0.; 2]; CAP]), Some(7.));
     }
 }
 

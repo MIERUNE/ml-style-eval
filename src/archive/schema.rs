@@ -28,8 +28,7 @@ macro_rules! schema {
 pub(super) const SCHEMA: u64 = for_backend(cfg!(feature = "std"));
 
 pub(super) const fn for_backend(std: bool) -> u64 {
-    let h = hash(SOURCE, if std { b"std" } else { b"libm" });
-    hash(h, if cfg!(feature = "renderer") { b"renderer" } else { b"core" })
+    hash(SOURCE, if std { b"std" } else { b"libm" })
 }
 
 const SOURCE: u64 = schema!(

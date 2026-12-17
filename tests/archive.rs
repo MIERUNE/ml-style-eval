@@ -17,11 +17,7 @@ fn style() -> Style {
 }
 
 fn snapshot() -> Archive {
-    #[cfg(feature = "renderer")]
-    use ml_style_vm::plan::{FilterBatch, LineProgram, PartialLinePlan};
     let doc = style();
-    #[cfg(feature = "renderer")]
-    let layer = &doc.layers()[0];
     let filters: Vec<_> = doc.layers().iter().map(|l| l.filter().unwrap().clone()).collect();
     let mut b = ArchiveBuilder::default();
     b.document(&doc).unwrap();
@@ -30,13 +26,6 @@ fn snapshot() -> Archive {
     let distinct = Arc::new((*filters[0]).clone());
     assert_ne!(b.expression(&distinct).unwrap(), 0);
     b.filter_plan(&FilterPlan::new(&filters)).unwrap();
-    #[cfg(feature = "renderer")]
-    {
-        let batches = FilterBatch::compile(&[&filters[0], &filters[1], &filters[0]]);
-        b.filter_batch(&batches[0].1).unwrap();
-        b.line_program(&LineProgram::build(layer).unwrap()).unwrap();
-        b.partial_line_plan(&PartialLinePlan::build(layer).unwrap()).unwrap();
-    }
     b.finish()
 }
 
@@ -57,22 +46,11 @@ fn shared_plans() {
     assert!(!Arc::ptr_eq(e, out.expressions.last().unwrap()));
     let Value::Object(props) = Value::from_json(&json!({"class":"road","w":2})) else { unreachable!() };
     let props = Properties::Object(props);
-    #[cfg(feature = "renderer")]
-    {
-        use ml_style_vm::GeometryType;
-        let batch = &out.filter_batches[0];
-        let bits = batch.evaluate(5., GeometryType::LineString, &props);
-        assert_eq!(batch.slots().map(|s| bits.get(s)).collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
-    }
     let f = Feature::new(props);
     let ctx = EvalContext::at_zoom(5.).with_feature(&f);
     let mut mask = [false; 2];
     out.filter_plans[0].evaluate(&ctx, &mut mask);
     assert_eq!(mask, [true, false]);
-    #[cfg(feature = "renderer")]
-    assert_eq!(out.line_programs[0].evaluate(&ctx).unwrap().width, 7.);
-    #[cfg(feature = "renderer")]
-    assert_eq!(out.partial_line_plans[0].scan().evaluate(&ctx).unwrap().width, 7.);
 }
 
 #[test]

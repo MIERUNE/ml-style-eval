@@ -242,7 +242,7 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalContext, compile_expression, compiler::checks::feature, plan::LineProgram, style::Style};
+    use crate::{EvalContext, compile_expression, compiler::checks::feature};
     use serde_json::json;
 
     fn bits(v: &Value) -> [u64; 4] {
@@ -269,14 +269,10 @@ mod tests {
             ]);
             let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
             let vm = e.compiled.as_ref().unwrap();
-            let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
             let mut scan = e.scan();
-            let mut partial = LineProgram::build_partial(&doc.layers[0]).unwrap();
-            assert_eq!(partial.individual_count(), 0);
             for z in [-1., -0., 0., 1.5, 4f64.next_down(), 4., 4f64.next_up(), 7., 8., 9., 10., 11.] {
                 let prepared = e.prepare_zoom(z);
                 assert!(prepared.palette.is_some());
-                let line = LineProgram::build_at_zoom(&doc.layers[0], z).unwrap();
                 for x in [json!(null), json!(false), json!(1), json!("a"), json!("b"), json!("c"), json!("other")] {
                     let f = feature(json!({"class":x}));
                     let mut ctx = EvalContext { feature: Some(&f), ..Default::default() };
@@ -284,9 +280,7 @@ mod tests {
                     let expected = bits(&e.expr.evaluate(&ctx).unwrap());
                     assert_eq!(bits(&vm.eval(&ctx).unwrap()), expected);
                     assert_eq!(bits(&scan.evaluate(&ctx)), expected);
-                    assert_eq!(bits(partial.evaluate(&ctx).unwrap().color), expected);
                     assert_eq!(bits(&prepared.try_evaluate(&ctx).unwrap()), expected);
-                    assert_eq!(bits(line.evaluate(&ctx).unwrap().color), expected);
                 }
             }
             let mut ctx = EvalContext::default();
@@ -294,7 +288,6 @@ mod tests {
             ctx.set_feature(&f);
             ctx.environment.globals.zoom = f64::NAN;
             assert!(vm.eval(&ctx).is_none());
-            assert!(partial.evaluate(&ctx).is_none());
             assert_eq!(scan.evaluate(&ctx).to_json(), e.evaluate(&ctx).to_json());
             assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.expr.evaluate(&ctx).unwrap_err());
         }
@@ -319,12 +312,9 @@ mod tests {
         assert!(Arc::ptr_eq(a.program.as_ref().unwrap(), b.program.as_ref().unwrap()));
         assert!(!Arc::ptr_eq(a.palette.as_ref().unwrap(), b.palette.as_ref().unwrap()));
         assert!(Arc::ptr_eq(e.compiled.as_ref().unwrap(), a.program.as_ref().unwrap()));
-        let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
         let mut bindings = crate::PreparedBindings::default();
         let mut ordinary = e.scan();
-        let mut partial = LineProgram::build_partial(&doc.layers[0]).unwrap();
         for z in [10., 14., 9., 15., 10.] {
-            let line = LineProgram::build_at_zoom(&doc.layers[0], z).unwrap();
             for props in [
                 json!({"class":"extra"}),
                 json!({"class":"rail","subclass":"cable"}),
@@ -337,11 +327,9 @@ mod tests {
                 ctx.environment.globals.zoom = z;
                 let expected = bits(&e.expr.evaluate(&ctx).unwrap());
                 assert_eq!(bits(&ordinary.evaluate(&ctx)), expected);
-                assert_eq!(bits(partial.evaluate(&ctx).unwrap().color), expected);
                 assert_eq!(bits(&e.compiled.as_ref().unwrap().eval(&ctx).unwrap()), expected);
                 assert_eq!(bits(&a.evaluate_local(&ctx, Some(&mut bindings)).unwrap()), expected);
                 assert_eq!(bits(&b.try_evaluate(&ctx).unwrap()), expected);
-                assert_eq!(bits(line.evaluate(&ctx).unwrap().color), expected);
             }
         }
     }
@@ -369,14 +357,8 @@ mod tests {
             stop("#1234", "yellow", "purple")
         ]);
         let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
-        let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
-        let layer = &doc.layers[0];
-        assert!(LineProgram::build(layer).is_none());
-        let mut partial = LineProgram::build_partial(layer).unwrap();
-        assert_eq!(partial.individual_count(), 0);
         let mut scan = e.scan();
         for z in [1., 3.5, 5., 7., 9., 10., 3.5] {
-            let fixed = LineProgram::build_at_zoom(layer, z).unwrap();
             let prepared = e.prepare_zoom(z);
             assert!(prepared.palette.is_some());
             for props in [json!({}), json!({"kind":"road"}), json!({"kind":"road","x":1}), json!({"kind":"road","x":2})]
@@ -387,8 +369,6 @@ mod tests {
                 let expected = bits(&e.expr.evaluate(&ctx).unwrap());
                 assert_eq!(bits(&scan.evaluate(&ctx)), expected);
                 assert_eq!(bits(&prepared.evaluate(&ctx)), expected);
-                assert_eq!(bits(partial.evaluate(&ctx).unwrap().color), expected);
-                assert_eq!(bits(fixed.evaluate(&ctx).unwrap().color), expected);
             }
         }
     }

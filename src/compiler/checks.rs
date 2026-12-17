@@ -820,35 +820,6 @@ fn large_numeric_match_uses_lookup_in_a_zoom_curve() {
 }
 
 #[test]
-fn failed_lowering_preserves_existing_inputs_and_releases_new_slots() {
-    let mut inputs = InputLayout::default();
-    inputs.field(InputField::Zoom).unwrap();
-    inputs.global("existing", None).unwrap();
-    inputs.string("kept");
-    inputs.nodes = 7;
-    let result: Option<()> = inputs.try_lower(|layout| {
-        layout.field(InputField::Property("class".into()))?;
-        layout.field(InputField::Geometry)?;
-        layout.global("temporary", None)?;
-        layout.string("unused");
-        layout.literals.push(Value::Null);
-        layout.nodes += 2;
-        None
-    });
-    assert!(result.is_none());
-    assert_eq!(inputs.fields, [InputField::Zoom]);
-    assert_eq!(inputs.zoom_slot, Some(0));
-    assert_eq!(inputs.geometry_slot, None);
-    assert!(!inputs.properties);
-    assert!(inputs.uses_globals);
-    assert_eq!(inputs.context_inputs.len(), 1);
-    assert!(matches!(&inputs.context_inputs[0], ContextInput::Global { key, .. } if &**key == "existing"));
-    assert_eq!(inputs.strings, [Arc::<str>::from("kept")]);
-    assert!(inputs.literals.is_empty());
-    assert_eq!(inputs.nodes, 7);
-}
-
-#[test]
 fn scaled_interpolation_stops_share_work_without_reordering_arithmetic() {
     let labels: Vec<_> = (0..32).collect();
     let base = json!(["match", ["get", "kind"], labels, ["number", ["get", "width"]], -0.0]);

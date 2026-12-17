@@ -12,11 +12,8 @@ use ml_style_vm::{
 use serde_json::{Value as J, json};
 use std::sync::Arc;
 
-#[cfg(feature = "renderer")]
-use ml_style_vm::{
-    analysis::Dependencies,
-    plan::{FilterBatch, LineProgram, PartialLinePlan},
-};
+#[cfg(feature = "internal-testing")]
+use ml_style_vm::{analysis::Dependencies, plan::FilterBatch};
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -213,14 +210,6 @@ fn key(v: &Value) -> String {
     format!("{}", v.to_json())
 }
 
-#[cfg(feature = "renderer")]
-fn num(v: Option<f64>) -> String {
-    match v {
-        Some(x) => key(&Value::Number(x)),
-        None => "none".into(),
-    }
-}
-
 fn paint_keys(layer: &Layer) -> Vec<Paint> {
     [
         Paint::LineWidth,
@@ -258,7 +247,7 @@ fn merged_state(
     merged
 }
 
-#[cfg(feature = "renderer")]
+#[cfg(feature = "internal-testing")]
 fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_vm::Expression {
     oracle.iter().filter_map(|l| l.filter()).nth(i).unwrap()
 }
@@ -266,9 +255,7 @@ fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_vm::Expression {
 #[test]
 fn dynamic_overrides_match_static_recompilation() {
     let mut checked = 0usize;
-    #[cfg(feature = "renderer")]
-    let mut line_used = 0usize;
-    #[cfg(feature = "renderer")]
+    #[cfg(feature = "internal-testing")]
     let mut batch_used = 0usize;
     for seed in 1..=40u64 {
         let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -291,34 +278,14 @@ fn dynamic_overrides_match_static_recompilation() {
             .zip(&pkeys)
             .map(|(l, ks)| ks.iter().map(|k| l.paint(*k).as_expression().map(|e| e.scan())).collect())
             .collect();
-        #[cfg(feature = "renderer")]
-        let mut number_evals: Vec<Vec<Vec<_>>> = zooms
-            .iter()
-            .map(|&z| {
-                layers
-                    .iter()
-                    .zip(&pkeys)
-                    .map(|(l, ks)| ks.iter().map(|k| l.paint(*k).number_evaluator_at_zoom(z)).collect())
-                    .collect()
-            })
-            .collect();
-        #[cfg(feature = "renderer")]
-        let line_full: Vec<_> = layers.iter().map(LineProgram::build).collect();
-        #[cfg(feature = "renderer")]
-        let line_at: Vec<Vec<_>> =
-            zooms.iter().map(|&z| layers.iter().map(|l| LineProgram::build_at_zoom(l, z)).collect()).collect();
-        #[cfg(feature = "renderer")]
-        let partial_plans: Vec<_> = layers.iter().map(PartialLinePlan::build).collect();
-        #[cfg(feature = "renderer")]
-        let mut partial_scans: Vec<_> = partial_plans.iter().map(|p| p.as_ref().map(|p| p.scan())).collect();
         let width = vec![Paint::LineWidth];
         let line_layers: Vec<&Layer> =
             layers.iter().filter(|l| l.paint_properties().get(Paint::LineWidth).is_some()).collect();
         let layer_plan = LayerPlan::new(line_layers.iter().copied(), width.clone()).unwrap();
 
-        #[cfg(feature = "renderer")]
+        #[cfg(feature = "internal-testing")]
         let refs: Vec<_> = filters.iter().map(|f| &**f).collect();
-        #[cfg(feature = "renderer")]
+        #[cfg(feature = "internal-testing")]
         let batches = FilterBatch::compile(&refs);
 
         // Include repeats and the empty override to catch values left over from earlier states.
@@ -332,9 +299,7 @@ fn dynamic_overrides_match_static_recompilation() {
             let state = GlobalState::from_values(&J::Object(st.clone())).unwrap();
             let env = ml_style_vm::Environment::at_zoom(5.).with_global_state(state.clone());
             let mut layer_scans = [layer_plan.scan(&env)];
-            for (zi, &z) in zooms.iter().enumerate() {
-                #[cfg(not(feature = "renderer"))]
-                let _ = zi;
+            for &z in &zooms {
                 let env = ml_style_vm::Environment::at_zoom(z).with_global_state(state.clone());
                 let mut filter_scan = filter_plan.scan(&env);
                 let mut prop_scans: Vec<_> = prop_plans.iter().map(|p| p.scan(&env)).collect();
@@ -348,7 +313,7 @@ fn dynamic_overrides_match_static_recompilation() {
                     );
                 }
                 // Batches never take state filters, so they need no state.
-                #[cfg(feature = "renderer")]
+                #[cfg(feature = "internal-testing")]
                 if z == 5.0 {
                     for (range, batch) in &batches {
                         for f in &feats {
@@ -394,28 +359,7 @@ fn dynamic_overrides_match_static_recompilation() {
                             if let Some(s) = expr_scans[li][ki].as_mut() {
                                 assert_eq!(key(&s.evaluate(&ctx)), want, "expression scan {msg}");
                             }
-                            #[cfg(feature = "renderer")]
-                            if let Some(n) = number_evals[zi][li][ki].evaluate(&ctx) {
-                                assert_eq!(num(Some(n)), want, "number {msg}");
-                            }
                             checked += 1;
-                        }
-                        #[cfg(feature = "renderer")]
-                        {
-                            let Some(want) =
-                                o.paint_properties().get(Paint::LineWidth).map(|p| key(&p.evaluate(&octx)))
-                            else {
-                                continue;
-                            };
-                            let widths = [
-                                line_full[li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
-                                line_at[zi][li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
-                                partial_scans[li].as_mut().map(|s| s.evaluate(&ctx).map(|v| v.width)),
-                            ];
-                            for w in widths.into_iter().flatten().flatten() {
-                                assert_eq!(num(Some(w)), want, "line width {} {msg}", l.id());
-                                line_used += 1;
-                            }
                         }
                     }
                     // Layer scans were prepared at zoom 5.
@@ -438,8 +382,8 @@ fn dynamic_overrides_match_static_recompilation() {
     }
     // Guard against a generator change that silently skips the batch paths.
     assert!(checked > 100_000);
-    #[cfg(feature = "renderer")]
-    assert!(line_used > 1_000 && batch_used > 0, "{checked} {line_used} {batch_used}");
+    #[cfg(feature = "internal-testing")]
+    assert!(batch_used > 0, "{checked} {batch_used}");
 }
 
 #[test]
@@ -479,12 +423,6 @@ fn override_scans_match_recompiled_defaults() {
                             key(&o.paint(k).evaluate(&plain)),
                             "{k:?} seed {seed}"
                         );
-                    }
-                    #[cfg(feature = "renderer")]
-                    if let (Some(p), Some(w)) = (LineProgram::build(l), o.paint_properties().get(Paint::LineWidth))
-                        && let Some(v) = p.evaluate(&ctx)
-                    {
-                        assert_eq!(num(Some(v.width)), key(&w.evaluate(&plain)), "line width seed {seed}");
                     }
                 }
             }

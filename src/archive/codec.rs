@@ -33,9 +33,6 @@ tags! {
     Object,
     Tape,
     Style,
-    Filter,
-    Line,
-    Partial,
     FilterPlan,
     PropertyKeys,
 }
