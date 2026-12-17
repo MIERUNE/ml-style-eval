@@ -1,6 +1,6 @@
 #![no_main]
 
-use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, GeometryType, Properties, Value, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalContext, Feature, GeometryType, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::time::{Duration, Instant};
 
@@ -49,7 +49,7 @@ pub unsafe extern "C" fn LLVMFuzzerTestOneInput(data: *const u8, size: usize) ->
         for feature in &features {
             for zoom in [0., 2., 14.5] {
                 let ctx = {
-                    let mut input = EvalCtx::at_zoom(zoom).with_feature(feature);
+                    let mut input = EvalContext::at_zoom(zoom).with_feature(feature);
                     input.canonical = canonical;
                     input
                 };

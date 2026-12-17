@@ -135,15 +135,11 @@ pub(crate) fn concat(ctx: &TreeContext, args: &[Expr], key: &str) -> Result<Stri
             _ => (arg, None),
         };
         let evaluated;
-        let value = match &arg.node {
-            Node::Literal(v) => PropertyRef::from(v),
-            Node::Compound { evaluator: Evaluator::GetProperty(k), .. } => {
-                ctx.feature.and_then(|f| f.properties.get(k)).unwrap_or(PropertyRef::Null)
-            }
-            _ => {
-                evaluated = arg.eval(ctx)?;
-                PropertyRef::from(&evaluated)
-            }
+        let value = if let Some(value) = arg.borrowed_value(ctx) {
+            value
+        } else {
+            evaluated = arg.eval(ctx)?;
+            PropertyRef::from(&evaluated)
         };
         if let Some(path) = conversion
             && !matches!(value, PropertyRef::String(_))
@@ -369,19 +365,19 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
         "properties" => one(Reads(D::FEATURE_PROPERTIES), OBJECT, vec![], |ctx, _, _| Ok(Value::Object(feature_properties(ctx)))),
         "geometry-type" => one(Reads(D::GEOMETRY_TYPE), STRING, vec![], |ctx, _, _| Ok(geometry_type(ctx))),
         "id" => one(Reads(D::FEATURE_ID), VALUE, vec![], |ctx, _, _| Ok(feature_id(ctx))),
-        "pitch" => one(Reads(D::PITCH), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.globals.pitch))),
-        "bearing" => one(Reads(D::BEARING), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.globals.bearing))),
-        "zoom" => one(Reads(D::ZOOM), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.globals.zoom))),
+        "pitch" => one(Reads(D::PITCH), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.pitch))),
+        "bearing" => one(Reads(D::BEARING), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.bearing))),
+        "zoom" => one(Reads(D::ZOOM), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.zoom))),
         "heatmap-density" => one(Reads(D::HEATMAP_DENSITY), NUMBER, vec![], |ctx, _, _| {
-            Ok(Value::Number(ctx.globals.heatmap_density.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0)))
+            Ok(Value::Number(ctx.heatmap_density.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0)))
         }),
         "elevation" => one(Reads(D::ELEVATION), NUMBER, vec![], |ctx, _, _| {
-            Ok(Value::Number(ctx.globals.elevation.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0)))
+            Ok(Value::Number(ctx.elevation.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0)))
         }),
         "line-progress" => one(Reads(D::LINE_PROGRESS), NUMBER, vec![], |ctx, _, _| {
-            Ok(Value::Number(ctx.globals.line_progress.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0)))
+            Ok(Value::Number(ctx.line_progress.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0)))
         }),
-        "accumulated" => one(Reads(D::ACCUMULATED), VALUE, vec![], |ctx, _, _| Ok(ctx.globals.accumulated.clone().unwrap_or(Value::Null))),
+        "accumulated" => one(Reads(D::ACCUMULATED), VALUE, vec![], |ctx, _, _| Ok(ctx.accumulated.clone().unwrap_or(Value::Null))),
         "+" => va(Pure, NUMBER, NUMBER, |ctx, a, _| {
             let mut r = 0.0;
             for e in a {

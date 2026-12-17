@@ -10,7 +10,7 @@ mod timing;
 
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
-    EvalCtx, Expression, Feature, Properties, Value,
+    EvalContext, Expression, Feature, Properties, Value,
     plan::{FilterBatch, FilterPlan, LineProgram},
     style::{Document, LayerType, Paint},
 };
@@ -35,7 +35,7 @@ fn features() -> Vec<Feature> {
         .collect()
 }
 
-fn predicate(e: &Expression, ctx: &mut EvalCtx) -> bool {
+fn predicate(e: &Expression, ctx: &mut EvalContext) -> bool {
     matches!(e.evaluate(ctx), Value::Bool(true))
 }
 
@@ -121,9 +121,9 @@ fn compare_filters<'a>(
         let mut hits = 0;
         for (inputs, filters, batches, plans) in &groups {
             for &(zoom, feature, plan) in inputs {
-                let mut ctx = EvalCtx::default().with_feature(feature);
-                ctx.globals.zoom = zoom;
-                ctx.globals.global_state = Some(doc.global_state().clone());
+                let mut ctx = EvalContext::default().with_feature(feature);
+                ctx.set_zoom(zoom);
+                ctx = ctx.with_global_state(doc.global_state().clone());
 
                 if mode == 2 {
                     let start = out.len();
@@ -205,15 +205,15 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
             let features = &tile.layers[name];
             let plan = FilterPlan::compile(filters, tile.zoom);
             let width = filters.len();
-            let mut ctx = EvalCtx::default();
-            ctx.globals.zoom = tile.zoom;
-            ctx.globals.global_state = Some(doc.global_state().clone());
+            let mut ctx = EvalContext::default();
+            ctx.set_zoom(tile.zoom);
+            ctx = ctx.with_global_state(doc.global_state().clone());
 
-            let mut scan = plan.scan();
+            let mut scan = plan.scan(ctx.environment());
             compare(&format!("filter plan {name}"), ["single", "many", "reused scan"], |mode, out| {
                 out.resize(features.len() * width, false);
                 if mode == 2 {
-                    return scan.evaluate_many(&ctx, features, out) * width;
+                    return scan.evaluate_many(features, out) * width;
                 }
                 if mode == 1 {
                     return plan.evaluate_many(&ctx, features, out) * width;
@@ -267,48 +267,13 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
         })
         .collect();
     if !widths.is_empty() {
-        let prepare = || widths.iter().map(|(_, e)| e.prepare_zoom(zoom)).collect::<Vec<_>>();
-        let mut setup = [0.; 9];
-        for t in &mut setup {
-            let start = now();
-            let plans = prepare();
-            *t = now() - start;
-            black_box(plans);
-        }
-        setup.sort_unstable_by(f64::total_cmp);
-        report(&format!("  line-width z{zoom}: {:.2} us setup per expression", setup[4] * 1000. / widths.len() as f64));
-        // CI also builds this WASM harness against revisions predating Document::prepare_zoom.
-        #[cfg(not(target_arch = "wasm32"))]
-        let plans = {
-            let shared = || {
-                let prepared = doc.prepare_zoom(zoom);
-                let plans = widths.iter().map(|(_, e)| prepared.expression(e)).collect::<Vec<_>>();
-                (prepared, plans)
-            };
-            let mut times = [0.; 9];
-            for t in &mut times {
-                let start = now();
-                let result = shared();
-                *t = now() - start;
-                black_box(result);
-            }
-            times.sort_unstable_by(f64::total_cmp);
-            report(&format!(
-                "  z{zoom} setup: {:.1} us for {} widths separately, {:.1} us for document and width handles",
-                setup[4] * 1000.,
-                widths.len(),
-                times[4] * 1000.
-            ));
-            shared().1
-        };
-        #[cfg(target_arch = "wasm32")]
-        let plans = prepare();
-        compare("line-width", ["single", "prepared"], |mode, out| {
-            let mut ctx = EvalCtx::default();
-            ctx.globals.zoom = zoom;
-            ctx.globals.global_state = Some(doc.global_state().clone());
+        let mut plans = widths.iter().map(|(_, e)| e.scan()).collect::<Vec<_>>();
+        compare("line-width", ["single", "scan"], |mode, out| {
+            let mut ctx = EvalContext::default();
+            ctx.set_zoom(zoom);
+            ctx = ctx.with_global_state(doc.global_state().clone());
 
-            for ((inputs, expr), plan) in widths.iter().zip(&plans) {
+            for ((inputs, expr), plan) in widths.iter().zip(&mut plans) {
                 for &(_, feature) in inputs.iter() {
                     ctx.set_feature(feature);
                     let v = if mode == 0 { expr.evaluate(&ctx) } else { plan.evaluate(&ctx) };
@@ -336,9 +301,9 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
             let features = tile.layers[layer.source_layer().unwrap()]
                 .iter()
                 .filter(|f| {
-                    let mut ctx = EvalCtx::default().with_feature(f);
-                    ctx.globals.zoom = zoom;
-                    ctx.globals.global_state = Some(doc.global_state().clone());
+                    let mut ctx = EvalContext::default().with_feature(f);
+                    ctx.set_zoom(zoom);
+                    ctx = ctx.with_global_state(doc.global_state().clone());
 
                     layer.filter().is_none_or(|e| predicate(e, &mut ctx))
                 })
@@ -350,7 +315,7 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
             for (features, full, fixed) in &scans {
                 let mut batch = if mode == 2 { fixed } else { full }.batch(zoom);
                 for f in features {
-                    let input = EvalCtx::at_zoom(zoom).with_feature(f);
+                    let input = EvalContext::at_zoom(zoom).with_feature(f);
                     let result = if mode == 0 { full.evaluate(&input) } else { batch.evaluate(&input) };
                     out.push(result.map(|v| {
                         hits += 1;
@@ -363,10 +328,10 @@ fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     }
     compare("six line properties", ["single", "full", "allow partial"], |mode, out| {
         let mut hits = 0;
-        let mut ctx = EvalCtx::default();
+        let mut ctx = EvalContext::default();
         for (inputs, programs) in &mut lines {
             for &(zoom, feature) in inputs.iter() {
-                ctx.globals.zoom = zoom;
+                ctx.set_zoom(zoom);
                 ctx.set_feature(feature);
                 for (props, color, program, partial) in programs.iter_mut() {
                     let result = match (mode, program, partial) {

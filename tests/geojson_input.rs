@@ -1,5 +1,5 @@
 use ml_style_vm::GeometryType;
-use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, Value, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalContext, Feature, Value, compile_expression};
 use serde_json::json;
 
 const TILE: CanonicalTileId = CanonicalTileId { z: 1, x: 1, y: 1 };
@@ -24,7 +24,7 @@ fn geographic_and_tile_features_match_for_spatial_predicates() {
     let distance = compile_expression(&json!(["distance", point]), &json!({"type":"number"}), None).unwrap();
     for f in [&from_geojson, &from_tile] {
         assert_eq!(f.geometry_tile(), Some(TILE));
-        let ctx = EvalCtx::new(f);
+        let ctx = EvalContext::new(f);
         assert!(within.try_evaluate(&ctx).unwrap().is_truthy());
         assert_eq!(distance.try_evaluate(&ctx).unwrap().as_f64(), Some(0.));
         let other = CanonicalTileId { z: 1, x: 0, y: 1 };
@@ -87,5 +87,5 @@ fn distance_flattens_multipart_feature_lines_like_maplibre() {
         None,
     )
     .unwrap();
-    assert_eq!(distance.try_evaluate(&EvalCtx::new(&feature)).unwrap().as_f64(), Some(0.));
+    assert_eq!(distance.try_evaluate(&EvalContext::new(&feature)).unwrap().as_f64(), Some(0.));
 }

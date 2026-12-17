@@ -242,7 +242,7 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalCtx, compile_expression, compiler::checks::feature, plan::LineProgram, style::Document};
+    use crate::{EvalContext, compile_expression, compiler::checks::feature, plan::LineProgram, style::Document};
     use serde_json::json;
 
     fn bits(v: &Value) -> [u64; 4] {
@@ -279,8 +279,8 @@ mod tests {
                 let line = LineProgram::build_at_zoom(&doc.layers[0], z).unwrap();
                 for x in [json!(null), json!(false), json!(1), json!("a"), json!("b"), json!("c"), json!("other")] {
                     let f = feature(json!({"class":x}));
-                    let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-                    ctx.globals.zoom = z;
+                    let mut ctx = EvalContext { feature: Some(&f), ..Default::default() };
+                    ctx.environment.globals.zoom = z;
                     let expected = bits(&e.expr.evaluate(&ctx).unwrap());
                     assert_eq!(bits(&vm.eval(&ctx).unwrap()), expected);
                     assert_eq!(bits(&scan.evaluate(&ctx)), expected);
@@ -289,10 +289,10 @@ mod tests {
                     assert_eq!(bits(line.evaluate(&ctx).unwrap().color), expected);
                 }
             }
-            let mut ctx = EvalCtx::default();
+            let mut ctx = EvalContext::default();
             let f = feature(json!({"class":"a"}));
             ctx.set_feature(&f);
-            ctx.globals.zoom = f64::NAN;
+            ctx.environment.globals.zoom = f64::NAN;
             assert!(vm.eval(&ctx).is_none());
             assert!(partial.evaluate(&ctx).is_none());
             assert_eq!(scan.evaluate(&ctx).to_json(), e.evaluate(&ctx).to_json());
@@ -320,7 +320,7 @@ mod tests {
         assert!(!Arc::ptr_eq(a.palette.as_ref().unwrap(), b.palette.as_ref().unwrap()));
         assert!(Arc::ptr_eq(e.compiled.as_ref().unwrap(), a.program.as_ref().unwrap()));
         let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
-        let mut scan = a.scan();
+        let mut bindings = crate::PreparedBindings::default();
         let mut ordinary = e.scan();
         let mut partial = LineProgram::build_partial(&doc.layers[0]).unwrap();
         for z in [10., 14., 9., 15., 10.] {
@@ -333,13 +333,13 @@ mod tests {
                 json!({}),
             ] {
                 let f = feature(props);
-                let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-                ctx.globals.zoom = z;
+                let mut ctx = EvalContext { feature: Some(&f), ..Default::default() };
+                ctx.environment.globals.zoom = z;
                 let expected = bits(&e.expr.evaluate(&ctx).unwrap());
                 assert_eq!(bits(&ordinary.evaluate(&ctx)), expected);
                 assert_eq!(bits(partial.evaluate(&ctx).unwrap().color), expected);
                 assert_eq!(bits(&e.compiled.as_ref().unwrap().eval(&ctx).unwrap()), expected);
-                assert_eq!(bits(&scan.try_evaluate(&ctx).unwrap()), expected);
+                assert_eq!(bits(&a.evaluate_local(&ctx, Some(&mut bindings)).unwrap()), expected);
                 assert_eq!(bits(&b.try_evaluate(&ctx).unwrap()), expected);
                 assert_eq!(bits(line.evaluate(&ctx).unwrap().color), expected);
             }
@@ -382,8 +382,8 @@ mod tests {
             for props in [json!({}), json!({"kind":"road"}), json!({"kind":"road","x":1}), json!({"kind":"road","x":2})]
             {
                 let f = feature(props);
-                let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
-                ctx.globals.zoom = z;
+                let mut ctx = EvalContext { feature: Some(&f), ..Default::default() };
+                ctx.environment.globals.zoom = z;
                 let expected = bits(&e.expr.evaluate(&ctx).unwrap());
                 assert_eq!(bits(&scan.evaluate(&ctx)), expected);
                 assert_eq!(bits(&prepared.evaluate(&ctx)), expected);

@@ -2,7 +2,7 @@
 
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
-    CanonicalTileId, EvalCtx, Feature, MAX_BOUND_BYTES, MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, Value,
+    CanonicalTileId, EvalContext, Feature, MAX_BOUND_BYTES, MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, Value,
     compile_expression,
 };
 use serde_json::{Value as Json, json};
@@ -15,7 +15,7 @@ fn feature(props: Json) -> Feature {
 fn eval(expr: &Json, ty: &str, props: Json) -> Result<Json, String> {
     let compiled = compile_expression(expr, &json!({ "type": ty }), None).map_err(|e| e[0].message.clone())?;
     let feature = feature(props);
-    let ctx = EvalCtx::at_zoom(1.0).with_feature(&feature);
+    let ctx = EvalContext::at_zoom(1.0).with_feature(&feature);
     compiled.try_evaluate(&ctx).map(|v| v.to_json()).map_err(|e| e.message)
 }
 
@@ -40,7 +40,7 @@ fn bindings_referenced_twice_at_every_level_evaluate_once() {
         let expr = chain(40, json!(["to-number", ["get", "x"]]), |v| json!(["+", v.clone(), v]));
         let compiled = compile_expression(&expr, &json!({"type": "number"}), None).unwrap();
         let inputs = [feature(json!({"x": 1})), feature(json!({"x": "bad"})), feature(json!({"x": 3}))];
-        let mut ctx = EvalCtx::default();
+        let mut ctx = EvalContext::default();
         // Reuse both the context and the compiled expression across a failed evaluation.
         for (input, expected) in inputs.iter().zip([Some(1.), None, Some(3.)]) {
             ctx.set_feature(input);
@@ -117,7 +117,7 @@ fn generated_strings_count_utf8_bytes_and_include_join_separators() {
         let compiled = compile_expression(&input, &spec, None).unwrap();
         let fits = feature(json!({"s": "x".repeat(MAX_BUILT_STRING - 4)}));
         let over = feature(json!({"s": "x".repeat(MAX_BUILT_STRING - 3)}));
-        let mut ctx = EvalCtx::default().with_feature(&fits);
+        let mut ctx = EvalContext::default().with_feature(&fits);
         let text = compiled.try_evaluate(&ctx).unwrap();
         assert_eq!(text.as_str().unwrap().len(), MAX_BUILT_STRING);
         ctx.set_feature(&over);
@@ -143,7 +143,7 @@ fn bound_values_held_at_once_are_limited() {
     expr.push(json!(["+"].into_iter().map(Json::from).chain(lengths).collect::<Vec<_>>()));
     let compiled = compile_expression(&Json::Array(expr), &json!({"type": "number"}), None).unwrap();
     let input = feature(json!({"s": text}));
-    let ctx = EvalCtx::default().with_feature(&input);
+    let ctx = EvalContext::default().with_feature(&input);
     let error = compiled.try_evaluate(&ctx).unwrap_err();
     // The third array exceeds the limit. The path leads to its first reference.
     let limit = format!("{} MiB", MAX_BOUND_BYTES >> 20);
@@ -160,7 +160,7 @@ fn distance_to_far_longitudes_ends() {
     feature.geometry_type = Some(GeometryType::Point);
     feature = feature.with_geometry(vec![vec![[4096.0, 4096.0]]]);
 
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(CanonicalTileId { z: 3, x: 4, y: 2 });
 
     let distance = compiled.try_evaluate(&ctx).unwrap().as_f64().unwrap();
@@ -173,7 +173,7 @@ fn bound_values_are_released_when_their_let_ends() {
     let expr = json!(["let", "a", ["split", ["get", "s"], ""], ["length", ["var", "a"]]]);
     let compiled = compile_expression(&expr, &json!({"type": "number"}), None).unwrap();
     let input = feature(json!({"s": "x".repeat(MAX_SPLIT_PARTS)}));
-    let ctx = EvalCtx::default().with_feature(&input);
+    let ctx = EvalContext::default().with_feature(&input);
     for _ in 0..8 {
         let length = compiled.try_evaluate(&ctx).unwrap();
         assert_eq!(length.as_f64(), Some(MAX_SPLIT_PARTS as f64));
@@ -191,14 +191,14 @@ fn image_candidates_preserve_concat_limits_and_short_circuiting() {
     let suffix = "x".repeat(MAX_BUILT_STRING - "駅".len());
     let fits = feature(json!({"id": suffix}));
     let over = feature(json!({"id": format!("{suffix}x")}));
-    let mut ctx = EvalCtx::default().with_feature(&fits);
+    let mut ctx = EvalContext::default().with_feature(&fits);
     let images = [format!("駅{suffix}")];
-    ctx.available_images = Some(&images);
+    ctx = ctx.with_available_images(&images);
     let Value::ResolvedImage(image) = expr.try_evaluate(&ctx).unwrap() else { panic!() };
     assert_eq!(image.name, images[0]);
     assert!(image.available);
 
-    ctx.available_images = None;
+    ctx = EvalContext::new(&fits);
     assert_eq!(expr.try_evaluate(&ctx).unwrap().as_str(), Some("pin"));
     ctx.set_feature(&over);
     let err = expr.try_evaluate(&ctx).unwrap_err();
@@ -206,7 +206,7 @@ fn image_candidates_preserve_concat_limits_and_short_circuiting() {
     assert!(err.message.contains("concat"));
 
     let pins = ["pin".to_owned()];
-    ctx.available_images = Some(&pins);
+    ctx = ctx.with_available_images(&pins);
     let Value::ResolvedImage(image) = expr.try_evaluate(&ctx).unwrap() else { panic!() };
     assert_eq!(image.name, "pin");
 }
@@ -222,7 +222,7 @@ fn image_name_conversion_reports_the_innermost_exceeded_limit() {
         (json!("a".repeat(MAX_BUILT_STRING + 1)), "[1]", "concat"),
     ] {
         let f = feature(json!({"id":id}));
-        let ctx = EvalCtx::default().with_feature(&f);
+        let ctx = EvalContext::default().with_feature(&f);
         let err = expr.try_evaluate(&ctx).unwrap_err();
         assert_eq!(err.path, path);
         assert!(err.message.contains(op));
@@ -253,7 +253,7 @@ fn the_binding_limit_names_the_shadowing_variable_and_its_path() {
     let expr = json!(["let", "a", big, "b", big, ["+", ["length", ["var", "a"]], ["length", ["var", "b"]], inner]]);
     let compiled = compile_expression(&expr, &json!({"type": "number"}), None).unwrap();
     let input = feature(json!({"s": "x".repeat(MAX_SPLIT_PARTS)}));
-    let ctx = EvalCtx::default().with_feature(&input);
+    let ctx = EvalContext::default().with_feature(&input);
     let error = compiled.try_evaluate(&ctx).unwrap_err();
     assert!(error.message.contains("evaluating \"a\""), "{}", error.message);
     assert_eq!(error.path, "[5][3][3][1][1][1]");

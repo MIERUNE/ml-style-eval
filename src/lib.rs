@@ -4,14 +4,14 @@
 //! Parse MapLibre styles and evaluate their typed expressions.
 //!
 //! Use [`style::Document`] for a complete style or [`style::StyleCompiler`] to compile layer declarations.
-//! For a single expression, compile the JSON once and supply an [`EvalCtx`] for each evaluation.
+//! For a single expression, compile the JSON once and supply an [`EvalContext`] for each evaluation.
 //!
 //! ```
-//! use ml_style_vm::{EvalCtx, compile_expression};
+//! use ml_style_vm::{EvalContext, compile_expression};
 //! use serde_json::json;
 //!
 //! let expr = compile_expression(&json!(["+", ["zoom"], 1]), &json!({"type": "number"}), None)?;
-//! assert_eq!(expr.evaluate(&EvalCtx::at_zoom(12.)).as_f64(), Some(13.));
+//! assert_eq!(expr.evaluate(&EvalContext::at_zoom(12.)).as_f64(), Some(13.));
 //! # Ok::<(), ml_style_vm::ParseErrors>(())
 //! ```
 //!
@@ -67,7 +67,9 @@ pub mod plan {
         FilterBatch, FilterPlan, FilterResult, FilterScan, FilterSet, FilterSlot, LineBatch, LineProgram, LineValues,
         PartialLinePlan, PartialLineProgram,
     };
-    pub use crate::style::batch::{LayerPlan, LayerPlanError, LayerScan, PropertyPlan, PropertyScan};
+    pub use crate::style::batch::{
+        LayerPlan, LayerPlanError, LayerPlanErrorKind, LayerScan, LayerScanError, PropertyPlan, PropertyScan,
+    };
 }
 
 /// Expression metadata and conservative constraints for selecting input data.
@@ -179,9 +181,9 @@ pub mod js {
 }
 
 pub use expr::{
-    CanonicalTileId, ColorRamp, EvalCtx, Feature, GeometryType, Globals, Interpolation, MAX_BOUND_BYTES,
-    MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, PropertyRef, PropertyString, RuntimeError, TagRange, TagTable,
-    TagValue,
+    CanonicalTileId, ColorRamp, Environment, EvalContext, Feature, GeometryType, Globals, Interpolation,
+    MAX_BOUND_BYTES, MAX_BUILT_STRING, MAX_SPLIT_PARTS, Properties, PropertyRef, PropertyString, RuntimeError,
+    TagRange, TagTable, TagValue,
 };
 pub use filter::compile_filter;
 pub use parse::ParseError;
@@ -249,8 +251,9 @@ use compile::{
     create_filter_with_state, decode_property_value, spec_default, state_from_json,
 };
 pub use compile::{compile_expression, compile_filter_expression, compile_property_expression, is_expression};
+pub use scan::ExpressionScan;
 use scan::PreparedBindings;
-pub use scan::{ExpressionScan, PreparedExpression, PreparedExpressionScan};
+use scan::PreparedExpression;
 
 impl Expression {
     /// Classification by feature and zoom only. See [`Self::dependencies`] for other inputs.
@@ -272,7 +275,7 @@ impl Expression {
     /// tests compare the compiled programs with.
     #[cfg(feature = "internal-testing")]
     #[doc(hidden)]
-    pub fn evaluate_tree(&self, ctx: &EvalCtx) -> Result<Value, RuntimeError> {
+    pub fn evaluate_tree(&self, ctx: &EvalContext) -> Result<Value, RuntimeError> {
         self.eval_tree(ctx)
     }
 
@@ -371,31 +374,27 @@ impl Expression {
     }
 
     // A binding belongs to this expression, even when the caller reuses the context.
-    fn with_bound_state<T>(&self, ctx: &EvalCtx, evaluate: impl FnOnce(&EvalCtx) -> T) -> T {
+    fn with_bound_state<T>(&self, ctx: &EvalContext, evaluate: impl FnOnce(&EvalContext) -> T) -> T {
         if let Some(state) = &self.global_state
-            && !ctx.globals.global_state.as_ref().is_some_and(|s| Arc::ptr_eq(&s.0, state))
+            && !ctx.environment.globals.global_state.as_ref().is_some_and(|s| Arc::ptr_eq(&s.0, state))
         {
-            return evaluate(&EvalCtx {
-                globals: Globals { global_state: Some(GlobalState(state.clone())), ..ctx.globals.clone() },
-                ..*ctx
-            });
+            return evaluate(&ctx.clone().with_global_state(GlobalState(state.clone())));
         }
         if let Some(defaults) = &self.dynamic_defaults {
-            return evaluate(&EvalCtx {
-                globals: Globals { state_defaults: Some(defaults.clone()), ..ctx.globals.clone() },
-                ..*ctx
-            });
+            let mut local = ctx.clone();
+            local.environment.globals.state_defaults = Some(defaults.clone());
+            return evaluate(&local);
         }
         evaluate(ctx)
     }
 
-    fn eval_tree(&self, ctx: &EvalCtx) -> expr::EvalResult {
+    fn eval_tree(&self, ctx: &EvalContext) -> expr::EvalResult {
         self.with_bound_state(ctx, |ctx| self.expr.evaluate(ctx))
     }
 
     /// Return the raw evaluation result, including null or NaN, or a runtime error.
     /// Use [`Self::evaluate`] to apply property defaults.
-    pub fn try_evaluate(&self, ctx: &EvalCtx) -> Result<Value, RuntimeError> {
+    pub fn try_evaluate(&self, ctx: &EvalContext) -> Result<Value, RuntimeError> {
         // The compiled program already embeds bound globals. Only a tree
         // evaluation needs to overlay them on the caller's context.
         match compiler::dispatch(self, ctx) {
@@ -406,7 +405,7 @@ impl Expression {
 
     /// Substitute the property's default if evaluation yields null, NaN or an error.
     /// For parallel MVT evaluation, use [`Self::scan`] once per worker to avoid dictionary contention.
-    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
+    pub fn evaluate(&self, ctx: &EvalContext) -> Value {
         self.with_default(self.try_evaluate(ctx))
     }
 

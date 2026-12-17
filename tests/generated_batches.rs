@@ -1,7 +1,7 @@
 #![cfg(feature = "internal-testing")]
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
-    EvalCtx, Feature, Properties, TagTable, Value, compile_filter,
+    EvalContext, Feature, Properties, TagTable, Value, compile_filter,
     plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
     style::Document,
 };
@@ -88,11 +88,11 @@ fn check_batches(
     }
     let width = layer.paint("line-width");
     let mut cached = width.number_evaluator();
-    let mut filter_scan = plan.scan();
     let edge = stop as f64;
     for z in [edge - 0.5, edge.next_down(), edge, edge.next_up(), edge - 0.5] {
-        let mut ctx = EvalCtx::default();
-        ctx.globals.zoom = z;
+        let mut ctx = EvalContext::default();
+        ctx.set_zoom(z);
+        let mut filter_scan = plan.scan(ctx.environment());
         let mut many = vec![true; features.len() * filters.len()];
         plan.evaluate_many(&ctx, &features, &mut many);
         let mut scan = line.batch(z);
@@ -105,7 +105,7 @@ fn check_batches(
             let count = plan.evaluate(&ctx, &mut single);
             prop_assert_eq!(&single, &expected);
             single.iter_mut().for_each(|v| *v = !*v);
-            prop_assert_eq!(filter_scan.evaluate(&ctx, &mut single), count);
+            prop_assert_eq!(filter_scan.evaluate(feature, &mut single), count);
             prop_assert_eq!(&single, &expected);
             for (range, batch) in &batches {
                 let result = batch.evaluate(z, feature.geometry_type.unwrap(), &feature.properties);
@@ -135,9 +135,12 @@ fn check_batches(
             };
             let expected_width = reference("line-width");
             let defaulted = expected_width
-                .or_else(|| width.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits));
-            prop_assert_eq!(cached.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).map(f64::to_bits), defaulted);
-            let line_ctx = EvalCtx::at_zoom(z).with_feature(feature);
+                .or_else(|| width.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits));
+            prop_assert_eq!(
+                cached.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).map(f64::to_bits),
+                defaulted
+            );
+            let line_ctx = EvalContext::at_zoom(z).with_feature(feature);
             let individual = line.evaluate(&line_ctx);
             let grouped = scan.evaluate(&line_ctx);
             prop_assert_eq!(individual.is_some(), grouped.is_some());
@@ -212,8 +215,8 @@ fn check_dictionary_width(rows: &[[u8; 8]], offset: usize) -> Result<(), proptes
             });
         }
     }
-    let mut ctx = EvalCtx::default();
-    ctx.globals.zoom = 0.;
+    let mut ctx = EvalContext::default();
+    ctx.set_zoom(0.);
     let mut output = vec![true; features.len() * filters.len()];
     plan.evaluate_many(&ctx, &features, &mut output);
     for (i, (f, row)) in features.iter().zip(output.chunks_exact(filters.len())).enumerate() {
@@ -243,7 +246,6 @@ proptest! {
         let offset = layer.paint(Paint::LineOffset);
         let expr = offset.as_expression().unwrap();
         let plan = layer.prepare_properties([Paint::LineOffset]).unwrap();
-        let mut properties = plan.scan(8.);
         let mut numbers = offset.number_evaluator_at_zoom(8.);
         let mut partial = LineProgram::build_partial(layer).unwrap();
         let table = TagTable::new(
@@ -258,9 +260,10 @@ proptest! {
                 state.insert("offset".into(), Value::Number(f64::from(v)));
             }
             for z in [8., f64::from(half_zoom) / 2., 8.] {
-                let ctx = EvalCtx::at_zoom(z).with_feature(&feature).with_feature_state(&state);
+                let ctx = EvalContext::at_zoom(z).with_feature(&feature).with_feature_state(&state);
+let mut properties=plan.scan(ctx.environment());
                 let expected = expr.evaluate_tree(&ctx).unwrap().as_f64().unwrap().to_bits();
-                prop_assert_eq!(properties.evaluate(&ctx)[0].as_f64().unwrap().to_bits(), expected);
+                prop_assert_eq!(properties.evaluate_with_state(&feature,&state)[0].as_f64().unwrap().to_bits(), expected);
                 prop_assert_eq!(numbers.evaluate(&ctx).unwrap().to_bits(), expected);
                 prop_assert_eq!(partial.evaluate(&ctx).unwrap().offset.to_bits(), expected);
             }

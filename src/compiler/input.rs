@@ -35,7 +35,7 @@ pub(super) enum InputTransform {
     Number,
 }
 
-// Slots filled from EvalCtx at the end of the frame. Batches that receive
+// Slots filled from EvalContext at the end of the frame. Batches that receive
 // only dictionary values and geometry cannot supply these inputs.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ContextInput {
@@ -66,7 +66,7 @@ pub(super) struct InputLayout {
 }
 impl InputLayout {
     // Fused programs receive only raw properties, geometry type and zoom.
-    // Bound globals are constants, but a tail slot needs the full EvalCtx.
+    // Bound globals are constants, but a tail slot needs the full EvalContext.
     pub(super) fn supports_batch(&self) -> bool {
         self.context_inputs.is_empty()
     }
@@ -190,7 +190,12 @@ impl InputLayout {
         self.fill_fields(zoom, geometry, props, frame)
     }
 
-    pub(super) fn fill_context(&self, ctx: &EvalCtx, defaults: Option<&Object>, frame: &mut InputFrame) -> Option<()> {
+    pub(super) fn fill_context(
+        &self,
+        ctx: &EvalContext,
+        defaults: Option<&Object>,
+        frame: &mut InputFrame,
+    ) -> Option<()> {
         if self.context_inputs.is_empty() {
             return Some(());
         }
@@ -223,7 +228,7 @@ impl InputLayout {
                     }
                 }
                 ContextInput::Global { key, compare_with } => {
-                    let value = ctx.globals.lookup_state(key, defaults);
+                    let value = ctx.environment.globals.lookup_state(key, defaults);
                     if let Some(other) = compare_with {
                         [BOOL, flag(property(other).strict_eq(value))]
                     } else {

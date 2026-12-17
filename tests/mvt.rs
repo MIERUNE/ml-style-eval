@@ -2,7 +2,7 @@
 mod mvt;
 
 use ml_style_vm::GeometryType;
-use ml_style_vm::{EvalCtx, Feature, Properties, TagRange, TagTable, Value, compile_expression};
+use ml_style_vm::{EvalContext, Feature, Properties, TagRange, TagTable, Value, compile_expression};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -41,7 +41,7 @@ fn invalid_tag_ranges_behave_like_empty_properties() {
         assert!(!properties.contains_key("k"));
         assert!(properties.to_object().is_empty());
         let feature = Feature::new(properties);
-        let ctx = EvalCtx::default().with_feature(&feature);
+        let ctx = EvalContext::default().with_feature(&feature);
         assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(42.));
     }
 }

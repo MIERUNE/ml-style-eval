@@ -268,7 +268,7 @@ fn repeated_numeric_stops_in_a_composite_function_are_valid() {
 
 #[test]
 fn composite_categories_interpolate_between_zoom_tables() {
-    use ml_style_vm::{EvalCtx, Feature, Kind, Properties, style::Paint};
+    use ml_style_vm::{EvalContext, Feature, Kind, Properties, style::Paint};
     let doc = Document::parse(line(json!({"line-width":{"type":"categorical","property":"x","stops":[
         [{"zoom":0,"value":"a"},1],[{"zoom":10,"value":"a"},11]
     ]}})))
@@ -281,7 +281,7 @@ fn composite_categories_interpolate_between_zoom_tables() {
     assert_eq!(t, 0.5);
     let ml_style_vm::Value::Object(props) = ml_style_vm::Value::from_json(&json!({"x":"a"})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
-    assert_eq!(prop.evaluate(&EvalCtx::at_zoom(5.).with_feature(&feature)).as_f64(), Some(1. + 10. * t));
+    assert_eq!(prop.evaluate(&EvalContext::at_zoom(5.).with_feature(&feature)).as_f64(), Some(1. + 10. * t));
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn geojson_expression_errors_preserve_valid_cluster_properties() {
 
 #[test]
 fn document_binds_state_in_geojson_filters_and_cluster_expressions() {
-    use ml_style_vm::{EvalCtx, GlobalState, source::Source, style::IncrementalCompiler};
+    use ml_style_vm::{EvalContext, GlobalState, source::Source, style::IncrementalCompiler};
     let mut style = json!({"version":8,"layers":[],"state":{"scale":{"default":3}},
         "sources":{"points":{"type":"geojson","data":"points.json","cluster":true,
             "filter":["==",["global-state","scale"],3],
@@ -322,7 +322,7 @@ fn document_binds_state_in_geojson_filters_and_cluster_expressions() {
         }}
     });
     let mut incremental = IncrementalCompiler::default();
-    let ctx = EvalCtx::default().with_global_state(GlobalState::from_values(&json!({"scale":99})).unwrap());
+    let ctx = EvalContext::default().with_global_state(GlobalState::from_values(&json!({"scale":99})).unwrap());
     for scale in [3, 7] {
         style["state"]["scale"]["default"] = json!(scale);
         for doc in [
@@ -393,7 +393,7 @@ fn geojson_invalid_legacy_comparison_explains_expression_syntax() {
 
 #[test]
 fn composite_symbol_blending_is_linear_even_with_an_exponential_base() {
-    use ml_style_vm::{EvalCtx, Feature, Interpolation, Properties, style::Layout};
+    use ml_style_vm::{EvalContext, Feature, Interpolation, Properties, style::Layout};
     let function = json!({"type":"exponential","base":2,"property":"x","stops":[
         [{"zoom":0,"value":0},1],[{"zoom":0,"value":1},2],
         [{"zoom":2,"value":0},10],[{"zoom":2,"value":1},11]
@@ -405,7 +405,7 @@ fn composite_symbol_blending_is_linear_even_with_an_exponential_base() {
         [("x".into(), ml_style_vm::Value::Number(0.))].into_iter().collect(),
     )));
     let spec: serde_json::Value = serde_json::from_str(include_str!("../reference/v8.json")).unwrap();
-    let ctx = EvalCtx::at_zoom(1.).with_feature(&feature);
+    let ctx = EvalContext::at_zoom(1.).with_feature(&feature);
     for (key, name) in [(Layout::IconSize, "icon-size"), (Layout::TextSize, "text-size")] {
         let prop = doc.layers()[0].layout(key);
         let curve = prop.curve();

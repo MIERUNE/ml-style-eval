@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Feature, Properties, TagTable, Value, analysis::FilterConstraints, analysis::PropertyKeys,
+    EvalContext, Feature, Properties, TagTable, Value, analysis::FilterConstraints, analysis::PropertyKeys,
     compile_expression, compile_filter, style::Document,
 };
 use serde_json::{Value as J, json};
@@ -117,7 +117,7 @@ fn preserve_fallbacks_and_unknown_inputs() {
         None,
     )
     .unwrap();
-    assert!(custom.evaluate(&EvalCtx::default()).is_truthy());
+    assert!(custom.evaluate(&EvalContext::default()).is_truthy());
     assert!(!custom.filter_constraints(0.0..24.).is_impossible());
 }
 
@@ -178,7 +178,7 @@ fn successful_evaluations_are_never_pruned() {
                         let entries = x.clone().map(|v| (Arc::from("x"), v)).into_iter().collect();
                         let feature = Feature::new(Properties::Object(Arc::new(entries)));
                         for zoom in [0., 8f64.next_down(), 8., 8f64.next_up(), 12.] {
-                            let ctx = EvalCtx::at_zoom(zoom).with_feature(&feature);
+                            let ctx = EvalContext::at_zoom(zoom).with_feature(&feature);
                             if filter.evaluate(&ctx).is_truthy() {
                                 assert!(c.may_match(zoom, &feature.properties), "{input} on {x:?} at {zoom}");
                             }
@@ -202,7 +202,7 @@ fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
         .unwrap(),
     );
     let feature = Feature::default();
-    let ctx = EvalCtx::new(&feature);
+    let ctx = EvalContext::new(&feature);
     assert!(predicate.try_evaluate(&ctx).is_err());
     assert!(predicate.evaluate(&ctx).is_truthy());
     assert!(!FilterBatch::supports(&predicate));

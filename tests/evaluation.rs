@@ -1,4 +1,4 @@
-use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, GeometryType, Value, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalContext, Feature, GeometryType, Value, compile_expression};
 use serde_json::json;
 
 const WORLD: CanonicalTileId = CanonicalTileId { z: 0, x: 0, y: 0 };
@@ -13,7 +13,7 @@ fn to_number_uses_the_same_string_rules_for_constants_and_attributes() {
         let folded = compile_expression(&json!(["to-number", text, -1]), &spec, None).unwrap();
         let Value::Object(props) = Value::from_json(&json!({"n": text})) else { unreachable!() };
         let feature = Feature::new(ml_style_vm::Properties::Object(props));
-        let ctx = EvalCtx::new(&feature);
+        let ctx = EvalContext::new(&feature);
         for expr in [&folded, &dynamic] {
             assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(expected), "{text:?}");
         }
@@ -28,21 +28,21 @@ fn ordinary_and_prepared_properties_use_the_same_runtime_inputs() {
         "line-gap-width":{"stops":[[0,0],[10,4]]},
         "line-offset":1
     }}]}));
-    let prepared = doc.prepare_zoom(10.);
     let feature = Feature::default();
     let state = [("active".into(), Value::Bool(true))].into_iter().collect();
-    let mut ctx = EvalCtx::default().with_feature(&feature);
-    ctx.globals.zoom = 10.;
+    let mut ctx = EvalContext::default().with_feature(&feature);
+    ctx.set_zoom(10.);
     for (key, active, inactive) in
         [(Paint::LineWidth, 8., 2.), (Paint::LineGapWidth, 4., 4.), (Paint::LineOffset, 1., 1.)]
     {
         let p = doc.layers()[0].paint(key);
         assert_eq!(p.is_zoom_constant(), key != Paint::LineGapWidth);
         assert_eq!(p.is_input_independent(), key == Paint::LineOffset);
+        let mut scan = p.scan();
         for (input, expected) in [(Some(&state), active), (None, inactive)] {
             ctx.set_feature_state(input);
             assert_eq!(p.evaluate(&ctx).as_f64(), Some(expected));
-            assert_eq!(prepared.property(p).evaluate(&ctx).as_f64(), Some(expected));
+            assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
         }
     }
 }
@@ -66,14 +66,14 @@ fn property_image_lookup_follows_sprite_changes() {
             names.remove("special");
         }
         let lookup = |name: &str| names.contains(name);
-        let mut ctx = EvalCtx::at_zoom(12.);
-        ctx.image_lookup = Some(&lookup);
+        let mut ctx = EvalContext::at_zoom(12.);
+        ctx = ctx.with_image_lookup(&lookup);
         let value = icon.evaluate(&ctx);
         let Value::ResolvedImage(image) = value else { panic!() };
         assert_eq!(image.name, expected);
         assert!(image.available);
     }
-    assert_eq!(icon.evaluate(&EvalCtx::at_zoom(12.)).as_str(), Some("special"));
+    assert_eq!(icon.evaluate(&EvalContext::at_zoom(12.)).as_str(), Some("special"));
 }
 
 #[test]
@@ -82,12 +82,12 @@ fn image_fallback_preserves_order_across_direct_and_conditional_candidates() {
     let direct = json!(["image", ["concat", "mark-", ["to-string", ["zoom"]]]]);
     for (a, b, first) in [(conditional.clone(), direct.clone(), "pin"), (direct, conditional, "mark-0")] {
         let e = compile_expression(&json!(["coalesce", a, b]), &json!(null), None).unwrap();
-        let ctx = EvalCtx::default();
+        let ctx = EvalContext::default();
         assert_eq!(e.try_evaluate(&ctx).unwrap().as_str(), Some(first));
         for name in ["pin", "mark-0"] {
             let names = [name.to_owned()];
-            let mut ctx = EvalCtx::default();
-            ctx.available_images = Some(&names);
+            let mut ctx = EvalContext::default();
+            ctx = ctx.with_available_images(&names);
 
             let Value::ResolvedImage(image) = e.try_evaluate(&ctx).unwrap() else { panic!() };
             assert!(image.available);
@@ -118,7 +118,7 @@ fn interpolation_errors_identify_the_stop_outputs_and_expression_path() {
             unreachable!()
         };
         let feature = Feature::new(ml_style_vm::Properties::Object(properties));
-        let ctx = EvalCtx::at_zoom(5.).with_feature(&feature);
+        let ctx = EvalContext::at_zoom(5.).with_feature(&feature);
         let error = expr.try_evaluate(&ctx).unwrap_err();
         assert_eq!(error.path, "[2]");
         assert!(error.message.contains(detail), "{error:?}");
@@ -139,7 +139,7 @@ fn within_tracks_the_canonical_zoom_and_tile_across_calls() {
         feature = feature.with_geometry(vec![vec![point]]);
 
         expr.evaluate(&{
-            let mut input = EvalCtx::default().with_feature(&feature);
+            let mut input = EvalContext::default().with_feature(&feature);
             input.canonical = Some(tile);
             input
         })
@@ -170,7 +170,7 @@ fn within_wraps_short_lines_and_rejects_lines_crossing_a_hole() {
         feature = feature.with_geometry(vec![vec![[a, 4096.], [b, 4096.]]]);
 
         expr.evaluate(&{
-            let mut input = EvalCtx::default().with_feature(&feature);
+            let mut input = EvalContext::default().with_feature(&feature);
             input.canonical = Some(WORLD);
             input
         })
@@ -198,7 +198,7 @@ fn spatial_expressions_accept_different_layer_extents_on_the_same_tile() {
     let distance = distance_to(json!({"type":"Point","coordinates":[60,-60]}));
     let tile = CanonicalTileId { z: 1, x: 1, y: 1 };
     let evaluate = |feature: &Feature| {
-        let ctx = EvalCtx::new(feature).with_canonical(tile);
+        let ctx = EvalContext::new(feature).with_canonical(tile);
         let inside = within.try_evaluate(&ctx).unwrap().is_truthy();
         let meters = distance.try_evaluate(&ctx).unwrap().as_f64().unwrap();
         assert!(meters.is_finite() && meters > 0.);
@@ -247,7 +247,7 @@ fn origin() -> Feature {
 #[test]
 fn distance_to_no_geometries_keeps_the_initial_infinity() {
     let feature = origin();
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(WORLD);
 
     for target in [
@@ -264,7 +264,7 @@ fn distance_to_no_geometries_keeps_the_initial_infinity() {
 #[test]
 fn distance_to_an_empty_component_fails_when_reached() {
     let feature = origin();
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(WORLD);
 
     for target in [
@@ -287,7 +287,7 @@ fn distance_to_an_empty_component_fails_when_reached() {
 #[test]
 fn distance_zero_short_circuits_before_a_later_empty_component() {
     let feature = origin();
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(WORLD);
 
     for target in [
@@ -304,7 +304,7 @@ fn distance_zero_short_circuits_before_a_later_empty_component() {
 #[test]
 fn distance_to_polygon_does_not_index_an_empty_interior_ring() {
     let feature = origin();
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(WORLD);
 
     let expr = distance_to(json!({"type":"Polygon", "coordinates":[[[10,10],[20,10],[20,20],[10,10]], []]}));
@@ -318,7 +318,7 @@ fn distance_from_polygon_to_empty_line_is_an_error() {
     feature.geometry_type = Some(GeometryType::Polygon);
     feature = feature.with_geometry(vec![vec![[0., 0.], [10., 0.], [10., 10.], [0., 0.]]]);
 
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(WORLD);
 
     let expr = distance_to(json!({"type":"LineString", "coordinates":[]}));
@@ -329,7 +329,7 @@ fn distance_from_polygon_to_empty_line_is_an_error() {
 #[test]
 fn nested_assertion_keeps_its_runtime_error_path() {
     let expr = compile_expression(&json!(["+", 1, ["number", ["get", "missing"]]]), &json!({}), None).unwrap();
-    let error = expr.try_evaluate(&EvalCtx::default()).unwrap_err();
+    let error = expr.try_evaluate(&EvalContext::default()).unwrap_err();
     assert_eq!(error.path, "[2]");
 }
 
@@ -341,7 +341,7 @@ fn distance_with_only_zero_area_rings_uses_the_property_fallback() {
     feature.geometry_type = Some(GeometryType::Polygon);
     feature = feature.with_geometry(vec![ring.clone(), ring]);
 
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(WORLD);
 
     assert!(expr.try_evaluate(&ctx).is_err());
@@ -357,11 +357,11 @@ fn bound_state_does_not_leak_to_the_next_expression() {
             .unwrap();
     let runtime = compile_expression(&input, &spec, None).unwrap();
     let Value::Object(state) = Value::from_json(&json!({"n": 7})) else { unreachable!() };
-    let mut ctx = EvalCtx::default();
-    ctx.globals.global_state = Some(state.clone().into());
+    let mut ctx = EvalContext::default();
+    ctx = ctx.with_global_state(state.clone().into());
     assert_eq!(bound.evaluate(&ctx).as_f64(), Some(42.));
     assert_eq!(runtime.evaluate(&ctx).as_f64(), Some(7.));
-    assert!(std::ptr::eq(ctx.globals.global_state.as_ref().unwrap().values(), state.as_ref()));
+    assert!(std::ptr::eq(ctx.globals().global_state.as_ref().unwrap().values(), state.as_ref()));
 }
 
 #[test]
@@ -372,11 +372,11 @@ fn failing_expression_leaves_absent_state_absent() {
         Some(&ml_style_vm::GlobalState::from_values(&json!({"message": "bound"})).unwrap()),
     )
     .unwrap();
-    let ctx = EvalCtx::default();
+    let ctx = EvalContext::default();
     assert_eq!(expr.try_evaluate(&ctx).unwrap_err().message, "bound");
-    assert!(ctx.globals.global_state.is_none());
+    assert!(ctx.globals().global_state.is_none());
     assert_eq!(expr.evaluate(&ctx).as_f64(), Some(-1.));
-    assert!(ctx.globals.global_state.is_none());
+    assert!(ctx.globals().global_state.is_none());
 }
 
 #[test]
@@ -388,7 +388,7 @@ fn nested_distance_reports_the_failing_expression_path() {
     )
     .unwrap();
     let feature = origin();
-    let mut ctx = EvalCtx::default().with_feature(&feature);
+    let mut ctx = EvalContext::default().with_feature(&feature);
     ctx.canonical = Some(WORLD);
 
     let error = expr.try_evaluate(&ctx).unwrap_err();
@@ -405,7 +405,7 @@ fn array_conversion_identifies_the_first_invalid_item() {
         let expr = compile_expression(&json!(["get", "values"]), &json!({"type":ty}), None).unwrap();
         let Value::Object(props) = Value::from_json(&json!({"values":items})) else { unreachable!() };
         let feature = Feature::new(ml_style_vm::Properties::Object(props));
-        let ctx = EvalCtx::default().with_feature(&feature);
+        let ctx = EvalContext::default().with_feature(&feature);
         let error = expr.try_evaluate(&ctx).unwrap_err();
         assert!(error.message.contains("index 1") && error.message.contains(expected), "{error:?}");
     }
@@ -414,11 +414,11 @@ fn array_conversion_identifies_the_first_invalid_item() {
 #[test]
 fn mvt_geometry_codes_distinguish_unknown_and_missing() {
     let expr = compile_expression(&json!(["geometry-type"]), &json!(null), None).unwrap();
-    assert!(expr.try_evaluate(&EvalCtx::new(&Feature::default())).unwrap().is_null());
+    assert!(expr.try_evaluate(&EvalContext::new(&Feature::default())).unwrap().is_null());
     for (code, name) in [(0, "Unknown"), (1, "Point"), (2, "LineString"), (3, "Polygon")] {
         let kind = GeometryType::from_mvt(code).unwrap();
         let feature = Feature::default().with_geometry_type(kind);
-        assert_eq!(expr.evaluate(&EvalCtx::new(&feature)).as_str(), Some(name));
+        assert_eq!(expr.evaluate(&EvalContext::new(&feature)).as_str(), Some(name));
     }
     assert_eq!(GeometryType::from_mvt(4), None);
 }
@@ -435,7 +435,7 @@ fn numeric_defaults_respect_inclusive_property_bounds() {
         for n in [0., 0.5, 1.] {
             spec["default"] = json!(n);
             let expr = compile(&input, &spec, None).unwrap();
-            assert_eq!(expr.evaluate(&EvalCtx::default()).as_f64(), Some(n));
+            assert_eq!(expr.evaluate(&EvalContext::default()).as_f64(), Some(n));
         }
         let spec = json!({"type":"array","value":"number","minimum":0,"default":[0,-1]});
         assert_eq!(compile(&input, &spec, None).unwrap_err()[0].path, "default[1]");
@@ -461,6 +461,6 @@ fn caller_defaults_must_match_the_declared_type() {
         }
         let spec = json!({"type":"number","default":3,"property-type":"data-driven"});
         let expr = compile(&input, &spec, None).unwrap();
-        assert_eq!(expr.evaluate(&EvalCtx::default()).as_f64(), Some(3.));
+        assert_eq!(expr.evaluate(&EvalContext::default()).as_f64(), Some(3.));
     }
 }

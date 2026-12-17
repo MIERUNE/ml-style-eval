@@ -151,11 +151,11 @@ pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState
 /// and `bearing`. [`style::StyleCompiler`] restricts those to symbol filters.
 ///
 /// ```
-/// use ml_style_vm::{EvalCtx, Feature, compile_filter, compile_filter_expression};
+/// use ml_style_vm::{EvalContext, Feature, compile_filter, compile_filter_expression};
 /// use serde_json::json;
 ///
 /// let feature = Feature::default();
-/// let ctx = EvalCtx::new(&feature);
+/// let ctx = EvalContext::new(&feature);
 /// let input = json!(["==", "class", "class"]);
 /// // Legacy syntax reads the missing property named "class".
 /// assert!(!compile_filter(&input, None)?.evaluate(&ctx).is_truthy());

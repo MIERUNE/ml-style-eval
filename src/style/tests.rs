@@ -1,6 +1,6 @@
 use super::programs::{Syntax, compile_non_expression};
 use super::*;
-use crate::{EvalCtx, Properties, Spec};
+use crate::{EvalContext, Properties, Spec};
 use serde_json::json;
 
 // The layout and paint sections of the bundled reference for the layer types the crate compiles.
@@ -92,8 +92,8 @@ fn optimize_keeps_nonconstant_inputs_errors_and_layer_groups() {
             (b.layout_group_index, b.layout_zoom_group_index)
         );
         for (name, _) in a.paint.declarations() {
-            let a = a.paint[name].evaluate(&crate::EvalCtx::at_zoom(10.0));
-            let b = b.paint[name].evaluate(&crate::EvalCtx::at_zoom(10.0));
+            let a = a.paint[name].evaluate(&crate::EvalContext::at_zoom(10.0));
+            let b = b.paint[name].evaluate(&crate::EvalContext::at_zoom(10.0));
             if let (Value::Number(a), Value::Number(b)) = (&a, &b) {
                 assert_eq!(a.to_bits(), b.to_bits());
             } else {
@@ -137,9 +137,9 @@ fn diagnostics_come_from_the_compilation_they_describe() {
     assert_eq!(compiled.len(), 1);
     // The reported values compile to their defaults. `null` is not reported.
     let road = &layers[0];
-    let paint = |key| road.paint(key).evaluate(&crate::EvalCtx::at_zoom(0.));
+    let paint = |key| road.paint(key).evaluate(&crate::EvalContext::at_zoom(0.));
     let default = Layer::with_defaults("", LayerType::Line, "");
-    let default_paint = |key| default.paint(key).evaluate(&crate::EvalCtx::at_zoom(0.));
+    let default_paint = |key| default.paint(key).evaluate(&crate::EvalContext::at_zoom(0.));
     for key in [Paint::LineColor, Paint::LineOpacity] {
         assert_eq!(paint(key).to_json(), default_paint(key).to_json());
     }
@@ -203,7 +203,9 @@ fn optimize_combines_scalar_match_arms_without_removing_explicit_values() {
         let Value::Object(props) = Value::from_json(&properties) else { unreachable!() };
         let feature = crate::Feature { properties: Properties::Object(props), ..Default::default() };
         let eval = |layers: &[Layer]| {
-            layers[0].paint[Paint::LineColor].evaluate(&crate::EvalCtx::at_zoom(10.0).with_feature(&feature)).to_json()
+            layers[0].paint[Paint::LineColor]
+                .evaluate(&crate::EvalContext::at_zoom(10.0).with_feature(&feature))
+                .to_json()
         };
         assert_eq!(eval(&a), eval(&b));
     }
@@ -223,7 +225,7 @@ fn null_uses_defaults_without_erasing_the_declaration() {
     let compiler = StyleCompiler::new(&style);
     let (layers, diagnostics) = compiler.compile_with_diagnostics();
     assert!(diagnostics.is_empty());
-    let eval = |p: &PropValue| p.evaluate(&crate::EvalCtx::at_zoom(0.)).to_json();
+    let eval = |p: &PropValue| p.evaluate(&crate::EvalContext::at_zoom(0.)).to_json();
     for key in [Paint::LineWidth, Paint::LineColor] {
         assert_eq!(layers[0].paint.declared(key), Some(Declared::Null));
         assert_eq!(layers[1].paint.declared(key), None);
@@ -248,9 +250,9 @@ fn structured_constants_match_literal_expressions() {
         for value in values.as_array().unwrap() {
             let expected = crate::compile_with_spec(&json!(["literal", value]), &spec, None, true)
                 .ok()
-                .map(|e| e.evaluate(&EvalCtx::default()).to_json());
+                .map(|e| e.evaluate(&EvalContext::default()).to_json());
             let actual =
-                compile_non_expression(value, &spec).map(|p| p.evaluate(&crate::EvalCtx::at_zoom(0.)).to_json());
+                compile_non_expression(value, &spec).map(|p| p.evaluate(&crate::EvalContext::at_zoom(0.)).to_json());
             assert_eq!(actual, expected, "{ty} {value}");
         }
     }
@@ -339,7 +341,7 @@ fn compiled_layers_outlive_borrowed_style_and_spec() {
         assert_eq!(child.source_layer.as_deref(), Some("roads"));
         assert_eq!((child.min_zoom, child.max_zoom), (3., 12.));
         assert!(child.filter.is_none());
-        assert_eq!(child.paint("line-width").evaluate(&crate::EvalCtx::at_zoom(0.)).as_f64(), Some(3.));
+        assert_eq!(child.paint("line-width").evaluate(&crate::EvalContext::at_zoom(0.)).as_f64(), Some(3.));
     }
 }
 
@@ -410,7 +412,7 @@ fn programs_are_shared_within_one_compilation_and_declaration() {
     let gap = expr(ls[0].paint(Paint::LineGapWidth));
     assert!(!std::ptr::eq(width, gap));
     let feature = crate::Feature::default();
-    let ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+    let ctx = EvalContext { feature: Some(&feature), ..Default::default() };
     assert_eq!(width.evaluate(&ctx).as_f64(), Some(1.));
     assert_eq!(gap.evaluate(&ctx).as_f64(), Some(0.));
     assert!(!std::ptr::eq(width, expr(compiler.compile()[0].paint(Paint::LineWidth))));
@@ -423,7 +425,7 @@ fn programs_are_shared_within_one_compilation_and_declaration() {
 #[test]
 fn array_defaults_keep_their_layer_identity() {
     let ls = layers(json!([{"type": "symbol"}, {"type": "symbol"}]));
-    let font = |layer: &Layer| layer.layout(Layout::TextFont).evaluate(&crate::EvalCtx::at_zoom(0.));
+    let font = |layer: &Layer| layer.layout(Layout::TextFont).evaluate(&crate::EvalContext::at_zoom(0.));
     let first = font(&ls[0]);
     let second = font(&ls[1]);
     assert!(matches!(first, Value::Array(_)));
@@ -445,7 +447,7 @@ fn sharing_preserves_literal_order_and_signed_zero() {
     for (layer, expected) in ls.iter().zip([0.0f64, -0.0]) {
         let n = layer
             .paint(Paint::LineOffset)
-            .evaluate(&crate::EvalCtx::at_zoom(0.).with_feature(&crate::Feature::default()));
+            .evaluate(&crate::EvalContext::at_zoom(0.).with_feature(&crate::Feature::default()));
         assert_eq!(n.as_f64().unwrap().to_bits(), expected.to_bits());
     }
 }
@@ -461,7 +463,7 @@ fn layout_groups_preserve_observable_expression_syntax() {
         {"type":"line","filter":["==",ba,r#"{"a":1,"b":2}"#]}
     ]));
     let feature = crate::Feature::default();
-    let ctx = EvalCtx::new(&feature);
+    let ctx = EvalContext::new(&feature);
     for (i, layer) in filters.iter().enumerate() {
         assert_eq!(layer.filter().unwrap().try_evaluate(&ctx).unwrap().is_truthy(), i % 2 == 0);
         assert_eq!((layer.layout_group_index(), layer.layout_zoom_group_index()), (i, i));
@@ -628,7 +630,7 @@ fn generated_keys_match_the_reference_table() {
 fn properties_are_found_by_key_or_by_name() {
     let l = &layers(json!([{"id": "l", "type": "line", "paint": {"line-width": 2, "line-blur": null}}]))[0];
     assert!(std::ptr::eq(&l.paint[Paint::LineWidth], &l.paint["line-width"]));
-    assert_eq!(l.paint(Paint::LineWidth).evaluate(&crate::EvalCtx::at_zoom(0.0)).as_f64(), Some(2.0));
+    assert_eq!(l.paint(Paint::LineWidth).evaluate(&crate::EvalContext::at_zoom(0.0)).as_f64(), Some(2.0));
     assert_eq!(l.paint.declared(Paint::LineBlur), Some(Declared::Null));
     assert!(l.paint.get(Paint::FillColor).is_none() && l.paint.get("fill-color").is_none());
     assert!(l.layout.get(Layout::Visibility).is_some() && l.layout.get("line-cap").is_some());
@@ -646,7 +648,7 @@ fn properties_are_found_by_key_or_by_name() {
         {"id": "e", "type": "fill-extrusion", "paint": {"fill-extrusion-height": 7}}
     ]});
     let ls = StyleCompiler::with_spec(&style, &table).compile();
-    let at = |p: &PropValue| p.evaluate(&crate::EvalCtx::at_zoom(0.0)).as_f64();
+    let at = |p: &PropValue| p.evaluate(&crate::EvalContext::at_zoom(0.0)).as_f64();
     assert_eq!((at(&ls[0].paint["line-glow"]), ls[0].paint.declared("line-glow")), (Some(5.0), Some(Declared::Value)));
     assert_eq!(at(ls[0].paint(Paint::LineWidth)), Some(1.0));
     assert!(ls[0].paint.get(Paint::LineColor).is_none() && ls[0].layout.get(Layout::Visibility).is_some());

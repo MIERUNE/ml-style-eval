@@ -12,6 +12,8 @@ cargo bench --bench compile -- /absolute/path/to/style.json
 cargo bench --bench spatial
 cargo bench --bench feature_ops
 cargo bench --bench zoom
+cargo bench --bench global_state
+cargo bench --bench line_paint
 cargo bench --bench evaluate
 cargo bench --bench evaluate --features internal-testing
 ```
@@ -67,9 +69,9 @@ All paths must agree before timing. Each round rotates their order and covers at
 
 The line rows share the same individual baseline. The `full` row uses only complete programs. The `allow partial` row also tries a partial plan when a full program cannot be built. Both rows count complete tuples, even if a partial plan evaluates some of the six properties individually. The Node runner uses a fresh instance per style and reports the final size of linear memory in 64 KiB pages, including benchmark input and scratch storage.
 
-The native `line-width` benchmark compares repeated preparation of each composite width separately with preparation of the entire document plus the cost of resolving the same widths. These medians include reuse of previously compiled intervals. It evaluates those widths at zoom 15.5 for synthetic inputs or at the supplied tile zoom. The timed evaluation compares ordinary and prepared expressions, including any fallbacks. WebAssembly uses per-expression preparation for this benchmark.
+The `line-width` benchmark compares individual evaluation with reused scans at zoom 15.5 for synthetic inputs or at the supplied tile zoom.
 
-For the first preparation cost, run `cargo bench --bench zoom` or `node benches/wasm.ts --zoom`. The benchmark starts with fresh copies of a five-stop numeric interpolation. It then compares ordinary evaluation, preparation plus one evaluation, and preparation alone at fixed, continuously increasing and pseudorandom zooms. Each workload checks results bit for bit before timing, warming the intervals it visits. Times are medians of nine rounds.
+Run `cargo bench --bench zoom` or `node benches/wasm.ts --zoom` to measure the first scan and evaluation of a five-stop interpolation. It then compares ordinary evaluation, a reused scan and a fresh scan per feature at fixed, continuously increasing and pseudorandom zooms. Each workload checks results bit for bit before timing. Times are medians of nine rounds.
 
 #### Local vector tiles
 
@@ -97,6 +99,10 @@ Single-section text fields can read properties directly, select the first non-nu
 For literal arrays containing only strings or only numbers, `index-of` without a start offset builds a lookup table at 24 or more items. The `in` operator builds one at 65 or more items, keeping shorter lists eligible for bytecode. Each table uses extra memory proportional to the list length and preserves the first position of each value.
 
 ### Spatial expressions
+
+`cargo bench --bench global_state` or `node benches/wasm.ts --global_state` times layer scans whose expressions read global state. Each row compares state bound at compilation with state read during evaluation, first with the declared defaults and then with overrides that repeat them. Rows differ in what reads the state: the filter, a color that depends on state alone, a number that also reads the feature, all three or none. The row without state reads is a control in which all columns should agree. The 4,096 synthetic features share one dictionary and take 30 attribute combinations in three orders: contiguous runs, a fixed shuffle and a cycle in which every combination appears before any repeats. The benchmark reports distinct combinations in the first 32 features. For batches of at least 512 features the scan checks 64 features. If some combinations repeat but fewer than a quarter of the rows are cache hits, it checks again at 128 features before deciding whether to keep sharing rows. Further rows use four line layers and ten fill layers, which take other paths through a scan. Before timing, every path must match individual evaluation. A separate scan uses changed overrides, and the original scans must still return their original results. Times are medians of nine rounds in nanoseconds per feature. Under WebAssembly each row first runs untimed for 200 ms, because an engine can still be optimizing a path when it first becomes hot.
+
+`cargo bench --bench line_paint` or `node benches/wasm.ts --line_paint` evaluates six line paint properties for ten synthetic layers at zoom 14.5. It compares individual evaluation, `LineProgram`, a fixed-zoom `LineBatch`, a `PartialLinePlan` scan, a `PropertyPlan` scan and a `LayerPlan` scan. The first five rows start from the features each layer's filter accepted. Rows named `filters` also evaluate the filters, so the two groups are not comparable with each other. The width reads two attributes and the zoom. Preparation is timed separately in microseconds for all ten layers. The layer plan timing includes the first scan, which compiles the filters. Repeated builds can reuse programs cached on the expressions. A new scan is created once per layer and pass, or once per pass for a layer scan, and a reused scan is kept across passes. The cases use 16 and 4,096 features in a fixed shuffle and in a cycle over all attribute combinations. Before timing, every method and both kinds of scan must return the same bits for the five numbers and the same color as individual evaluation. Times are medians of nine rounds in nanoseconds per feature, after a 400 ms warm-up under WebAssembly.
 
 `cargo bench --bench spatial` times `within` for a point and a line, and `distance` for a polygon. Each case uses a 256-edge polygon and reports the median of nine rounds of 10,000 evaluations after one warm-up. The expression and tile stay fixed. Each `within` expression caches one projected polygon set at the most recent canonical zoom. Bounds on groups of up to 16 consecutive edges let repeated point and line queries skip edges outside the test ray or segment.
 

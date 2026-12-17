@@ -5,7 +5,7 @@ use super::{
     programs::{Declaration, Programs},
     properties::Storage,
 };
-use crate::{EvalCtx, Node, PropValue, Value};
+use crate::{EvalContext, Node, PropValue, Value};
 use alloc::vec::Vec;
 use serde_json::Value as J;
 
@@ -83,7 +83,7 @@ impl FilteredLayer {
     /// feature and context. Visibility and layer zoom limits remain caller checks.
     ///
     /// ```
-    /// use ml_style_vm::{EvalCtx, Feature, Properties, Value, style::{Paint, StyleCompiler}};
+    /// use ml_style_vm::{EvalContext, Feature, Properties, Value, style::{Paint, StyleCompiler}};
     /// use serde_json::json;
     /// let style = json!({"layers":[{"type":"line","filter":["==",["get","class"],"road"],
     ///     "paint":{"line-width":["match",["get","class"],"road",6,1]}}]});
@@ -91,15 +91,15 @@ impl FilteredLayer {
     /// let feature = Feature::new(Properties::Object(std::sync::Arc::new(
     ///     [("class".into(), Value::from("road"))].into_iter().collect()
     /// )));
-    /// let ctx = EvalCtx::new(&feature);
+    /// let ctx = EvalContext::new(&feature);
     /// let paint = layers[0].select(&ctx).unwrap();
     /// assert_eq!(paint.evaluate(Paint::LineWidth).unwrap().as_f64(), Some(6.));
     /// ```
-    pub fn select<'a, 'f>(&'a self, ctx: &'a EvalCtx<'f>) -> Option<MatchedPaint<'a, 'f>> {
+    pub fn select<'a, 'f>(&'a self, ctx: &'a EvalContext<'f>) -> Option<MatchedPaint<'a, 'f>> {
         if self.layer.filter.as_ref().is_some_and(|filter| !filter.evaluate(ctx).is_truthy()) {
             return None;
         }
-        let overrides = if ctx.globals.zoom.is_finite() { self.overrides.as_slice() } else { &[] };
+        let overrides = if ctx.environment.globals.zoom.is_finite() { self.overrides.as_slice() } else { &[] };
         Some(MatchedPaint { layer: &self.layer, overrides, ctx })
     }
 }
@@ -108,7 +108,7 @@ impl FilteredLayer {
 pub struct MatchedPaint<'a, 'f> {
     layer: &'a Layer,
     overrides: &'a [(Paint, PropValue)],
-    ctx: &'a EvalCtx<'f>,
+    ctx: &'a EvalContext<'f>,
 }
 
 impl MatchedPaint<'_, '_> {
@@ -146,7 +146,7 @@ mod tests {
         style["layers"][0]["filter"][2] = json!("path");
         let paths = StyleCompiler::new(&style).compile_filtered();
         let path = feature("path");
-        let ctx = EvalCtx { feature: Some(&path), ..Default::default() };
+        let ctx = EvalContext { feature: Some(&path), ..Default::default() };
         assert!(roads[0].select(&ctx).is_none());
         let original = roads[0].layer().paint(Paint::LineWidth).as_expression().unwrap();
         assert_eq!(original.evaluate(&ctx).as_f64(), Some(2.));
@@ -167,7 +167,7 @@ mod tests {
         assert!(layers[0].specialized(Paint::LineWidth).is_some());
         let road = feature("road");
         for (values, expected) in [(json!({}), 5.), (json!({"base":9}), 11.)] {
-            let ctx = EvalCtx::new(&road).with_global_state(crate::GlobalState::from_values(&values).unwrap());
+            let ctx = EvalContext::new(&road).with_global_state(crate::GlobalState::from_values(&values).unwrap());
             let paint = layers[0].select(&ctx).unwrap();
             assert_eq!(paint.evaluate(Paint::LineWidth).unwrap().as_f64(), Some(expected));
         }
@@ -211,9 +211,9 @@ mod tests {
         assert_eq!(layers[1].overrides.len(), 1);
         assert!(layers[2].overrides.is_empty() && layers[3].overrides.is_empty());
         let road = feature("road");
-        let mut ctx = EvalCtx { feature: Some(&road), ..Default::default() };
+        let mut ctx = EvalContext { feature: Some(&road), ..Default::default() };
         for zoom in [0., 3.75, 10., 12., f64::NAN] {
-            ctx.globals.zoom = zoom;
+            ctx.environment.globals.zoom = zoom;
             let original = layers[1].layer().paint(Paint::LineWidth).as_expression().unwrap();
             let expected = original.evaluate(&ctx);
             let paint = layers[1].select(&ctx).unwrap();

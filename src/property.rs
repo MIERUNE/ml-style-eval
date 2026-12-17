@@ -1,7 +1,7 @@
 //! Evaluation of compiled style properties with camera and feature inputs.
 
 use crate::function::LegacyFunction;
-use crate::{Dependencies, EvalCtx, Expression, Interpolation, Kind, Value};
+use crate::{Dependencies, EvalContext, Expression, Interpolation, Kind, Value};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use alloc::{borrow::Cow, sync::Arc};
@@ -123,7 +123,7 @@ impl PropValue {
 
     /// Evaluate with all runtime inputs, including feature state and image availability.
     /// Expressions apply the same defaults as [`Expression::evaluate`].
-    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
+    pub fn evaluate(&self, ctx: &EvalContext) -> Value {
         match &self.0 {
             PropertyRepr::Constant(value) => value.clone(),
             PropertyRepr::Expr(expression) => expression.evaluate(ctx),
@@ -134,7 +134,7 @@ impl PropValue {
     /// Return the raw expression result or its runtime error before default substitution.
     /// Constants and legacy functions return their normal values, including any
     /// fallback selected by the legacy function itself.
-    pub fn try_evaluate(&self, ctx: &EvalCtx) -> Result<Value, crate::RuntimeError> {
+    pub fn try_evaluate(&self, ctx: &EvalContext) -> Result<Value, crate::RuntimeError> {
         match &self.0 {
             PropertyRepr::Expr(expression) => expression.try_evaluate(ctx),
             PropertyRepr::Constant(value) => Ok(value.clone()),
@@ -359,8 +359,8 @@ impl PropValue {
 }
 
 impl<'a> Specialization<'a> {
-    fn eval(&mut self, property: &'a PropValue, ctx: &EvalCtx) -> Option<f64> {
-        let zoom = ctx.globals.zoom;
+    fn eval(&mut self, property: &'a PropValue, ctx: &EvalContext) -> Option<f64> {
+        let zoom = ctx.environment.globals.zoom;
         // Direct reads and cached endpoints never reach this fallback.
         // Consume the request even if lowering fails, but only at its own zoom.
         if let Specialization::Pending(z) = *self
@@ -384,8 +384,8 @@ impl<'a> Specialization<'a> {
 impl NumberEvaluator<'_> {
     /// Equivalent to calling [PropValue::evaluate] with this context and
     /// extracting the number with [Value::as_f64], including property defaults.
-    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Option<f64> {
-        let zoom = ctx.globals.zoom;
+    pub fn evaluate(&mut self, ctx: &EvalContext) -> Option<f64> {
+        let zoom = ctx.environment.globals.zoom;
         let mut evaluate = || self.specialization.eval(self.property, ctx);
         let (Some(input), Some(feature)) = (self.input, ctx.feature) else {
             return evaluate();
@@ -422,8 +422,8 @@ impl NumberEvaluator<'_> {
 
     // Keep the endpoint evaluation context off the WASM stack on cache hits.
     #[inline(never)]
-    fn miss(&mut self, ctx: &EvalCtx, bits: u64) -> Option<f64> {
-        let zoom = ctx.globals.zoom;
+    fn miss(&mut self, ctx: &EvalContext, bits: u64) -> Option<f64> {
+        let zoom = ctx.environment.globals.zoom;
         let mut evaluate = || self.specialization.eval(self.property, ctx);
         let value = if let Some(c) = &mut self.curve
             && let Some((i, t)) = c.select(zoom)
@@ -463,13 +463,13 @@ mod tests {
         use crate::Feature;
         let Value::Object(props) = Value::from_json(&json!({"v": 8})) else { unreachable!() };
         let f = Feature { properties: crate::Properties::Object(props), ..Default::default() };
-        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(2.).with_feature(&f)), Some(4.));
-        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(2.).with_feature(&f)), Some(4.));
+        assert_eq!(scan.evaluate(&EvalContext::at_zoom(2.).with_feature(&f)), Some(4.));
+        assert_eq!(scan.evaluate(&EvalContext::at_zoom(2.).with_feature(&f)), Some(4.));
         assert!(other.results.is_empty());
         let missing = Feature::default();
-        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(4.).with_feature(&missing)), Some(13.));
+        assert_eq!(scan.evaluate(&EvalContext::at_zoom(4.).with_feature(&missing)), Some(13.));
         assert!(matches!(scan.specialization, Specialization::Pending(_)));
-        assert_eq!(scan.evaluate(&EvalCtx::at_zoom(2.).with_feature(&missing)), Some(13.));
+        assert_eq!(scan.evaluate(&EvalContext::at_zoom(2.).with_feature(&missing)), Some(13.));
         assert!(matches!(scan.specialization, Specialization::Ready(_)));
     }
 

@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use serde_json::Value as Json;
 
-/// A shared snapshot of global state. Pass it to [`crate::EvalCtx::with_global_state`].
+/// A shared snapshot of global state. Pass it to [`crate::EvalContext::with_global_state`].
 /// Missing keys and keys explicitly set to null are distinct.
 #[derive(Debug, Clone, Default)]
 pub struct GlobalState(pub(crate) Arc<Object>);

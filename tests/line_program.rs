@@ -1,6 +1,6 @@
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
-    CanonicalTileId, EvalCtx, Feature, Properties, Value,
+    CanonicalTileId, EvalContext, Feature, Properties, Value,
     plan::{LineProgram, PartialLinePlan},
     style::{Document, Paint},
 };
@@ -23,7 +23,7 @@ fn compare(doc: &Document, missing: usize, features: &[Feature]) {
     assert_eq!(partial.individual_count(), missing);
     for zoom in [0., 3.5, 8., 15., 3.5] {
         for f in features {
-            let ctx = EvalCtx::at_zoom(zoom).with_feature(f);
+            let ctx = EvalContext::at_zoom(zoom).with_feature(f);
             let values = partial.evaluate(&ctx).unwrap();
             let reference = |key: Paint| layer.paint(key).evaluate(&ctx);
             let expected = [LineOpacity, LineWidth, LineGapWidth, LineOffset, LineBlur]
@@ -52,10 +52,10 @@ fn partial_plan_owns_inputs_and_keeps_scan_colors_independent() {
     let mut a = plan.scan();
     let mut b = plan.scan();
     let f = feature(json!({"w":3}));
-    let red = a.evaluate(&EvalCtx::at_zoom(0.).with_feature(&f)).unwrap();
-    let blue = b.evaluate(&EvalCtx::at_zoom(8.).with_feature(&f)).unwrap();
+    let red = a.evaluate(&EvalContext::at_zoom(0.).with_feature(&f)).unwrap();
+    let blue = b.evaluate(&EvalContext::at_zoom(8.).with_feature(&f)).unwrap();
     assert_ne!(red.color.to_json(), blue.color.to_json());
-    assert_eq!(a.evaluate(&EvalCtx::at_zoom(8.).with_feature(&f)).unwrap().color.to_json(), blue.color.to_json());
+    assert_eq!(a.evaluate(&EvalContext::at_zoom(8.).with_feature(&f)).unwrap().color.to_json(), blue.color.to_json());
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn partial_scan_passes_tile_to_individual_properties() {
     f = f.with_geometry(vec![vec![[4096., 4096.], [4097., 4097.]]]);
     for (z, expected) in [(0, 2.), (1, 0.), (0, 2.)] {
         let tile = CanonicalTileId { z, x: 0, y: 0 };
-        let values = scan.evaluate(&EvalCtx::at_zoom(5.).with_feature(&f).with_canonical(tile)).unwrap();
+        let values = scan.evaluate(&EvalContext::at_zoom(5.).with_feature(&f).with_canonical(tile)).unwrap();
         assert_eq!(values.offset, expected);
     }
 }
@@ -86,8 +86,8 @@ fn compiled_ramp_keeps_transparent_endpoints_and_runtime_guards() {
     }));
     compare(&doc, 0, &[feature(json!({"w":2}))]);
     let mut partial = LineProgram::build_partial(&doc.layers()[0]).unwrap();
-    assert!(partial.evaluate(&EvalCtx::at_zoom(3.).with_feature(&feature(json!({})))).is_none());
-    assert_eq!(partial.evaluate(&EvalCtx::at_zoom(3.).with_feature(&feature(json!({"w":5})))).unwrap().width, 5.);
+    assert!(partial.evaluate(&EvalContext::at_zoom(3.).with_feature(&feature(json!({})))).is_none());
+    assert_eq!(partial.evaluate(&EvalContext::at_zoom(3.).with_feature(&feature(json!({"w":5})))).unwrap().width, 5.);
 }
 
 #[test]
@@ -155,19 +155,19 @@ fn numeric_and_partial_scans_follow_the_current_feature_state() {
     let mut fixed = prop.number_evaluator_at_zoom(5.);
     let mut partial = LineProgram::build_partial(layer).unwrap();
     let plan = layer.prepare_properties([Paint::LineOffset]).unwrap();
-    let mut scan = plan.scan(5.);
+    let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(5.));
     let f = feature(json!({"w":3, "alpha":0.5}));
     let Value::Object(state) = Value::from_json(&json!({"offset":8})) else { unreachable!() };
     for (state, expected) in [(None, 2.), (Some(state.as_ref()), 8.), (None, 2.)] {
-        let mut ctx = EvalCtx::at_zoom(5.).with_feature(&f);
+        let mut ctx = EvalContext::at_zoom(5.).with_feature(&f);
         ctx.set_feature_state(state);
         assert_eq!(prop.evaluate(&ctx).as_f64(), Some(expected));
-        assert_eq!(scan.evaluate(&ctx)[0].as_f64(), Some(expected));
+        assert_eq!(scan.evaluate_with_state(&f, state)[0].as_f64(), Some(expected));
         assert_eq!(numeric.evaluate(&ctx), Some(expected));
         assert_eq!(fixed.evaluate(&ctx), Some(expected));
         assert_eq!(partial.evaluate(&ctx).unwrap().offset, expected);
     }
-    let empty = EvalCtx::at_zoom(5.);
+    let empty = EvalContext::at_zoom(5.);
     assert_eq!(numeric.evaluate(&empty), prop.evaluate(&empty).as_f64());
     assert!(partial.evaluate(&empty).is_none());
 }

@@ -9,7 +9,7 @@ Runs on native targets and WebAssembly.
 ## Example
 
 ```rust
-use ml_style_vm::{EvalCtx, Feature, Object, Properties, Value, compile_filter};
+use ml_style_vm::{EvalContext, Feature, Object, Properties, Value, compile_filter};
 use serde_json::json;
 
 let filter = compile_filter(&json!(["==", ["get", "class"], "primary"]), None).unwrap();
@@ -17,7 +17,7 @@ let filter = compile_filter(&json!(["==", ["get", "class"], "primary"]), None).u
 let matches = |class: &str| {
     let props = Object::from_iter([("class".into(), Value::from(class))]);
     let feature = Feature::new(Properties::Object(props.into()));
-    let ctx = EvalCtx::new(&feature);
+    let ctx = EvalContext::new(&feature);
     filter.evaluate(&ctx).is_truthy()
 };
 
@@ -45,13 +45,15 @@ On runtime errors, `evaluate` returns a fallback value. `try_evaluate` returns t
 
 The compiler folds constants and shares repeated filters across layers. `Expression::explain()` reports the plan before zoom specialization.
 
+Build a `LayerPlan` once for a group of layers. Layer, property and filter plans all use `plan.scan(&env)` to bind an environment per worker. Set `Environment::with_filter_zoom` to the tile's integer zoom when it differs from the display zoom. Paint uses the display zoom.
+
 | Workload | API |
 | --- | --- |
-| Many features at one zoom | [`prepare_zoom`](docs/usage.md#evaluate-expressions-at-a-fixed-zoom) |
+| One expression or property across features | [`scan()`](docs/usage.md#evaluate-expressions-at-a-fixed-zoom) |
 | Multiple filters at one zoom | [`FilterPlan`](docs/usage.md#evaluate-multiple-filters-at-a-known-zoom) |
 | Selected paint and layout properties | [`PropertyPlan`](docs/usage.md#evaluate-selected-properties) |
 | Filtered layers from one source layer | [`LayerPlan`](docs/usage.md#evaluate-a-group-of-layers) |
-| Successive style edits | [`IncrementalCompiler`](docs/usage.md#compile-successive-revisions) |
+| Successive style edits with diagnostics | [`IncrementalCompiler`](docs/usage.md#compile-successive-revisions) |
 | Line paint properties | [`LineProgram`](docs/usage.md#evaluate-line-properties) |
 | One numeric property across a tile | [`number_evaluator`](docs/usage.md#evaluate-a-numeric-property) |
 

@@ -6,7 +6,7 @@ mod style_runner;
 #[path = "support/timing.rs"]
 mod timing;
 use ml_style_vm::{
-    EvalCtx, Value,
+    EvalContext, Value,
     plan::LayerPlan,
     style::{Document, IncrementalCompiler, LayerType, Paint, StyleCompiler},
 };
@@ -80,17 +80,18 @@ fn scan(style: &J, tile: &mvt::Input) {
                         && l.source() == Some(&tile.source)
                         && l.source_layer() == Some(source_layer)
                         && !l.needs_geometry()
-                        && !l.is_hidden(&EvalCtx::at_zoom(tile.zoom))
+                        && !l.is_hidden(&EvalContext::at_zoom(tile.zoom))
                 })
                 .collect();
             if group.is_empty() {
                 continue;
             }
-            let plan = LayerPlan::new(group.iter().copied(), keys.iter().copied(), tile.zoom).unwrap();
-            let mut scan = plan.scan(tile.zoom);
-            let mut ctx = EvalCtx::default();
-            ctx.globals.zoom = tile.zoom;
-            ctx.globals.global_state = Some(compiler.global_state().clone());
+            let plan = LayerPlan::new(group.iter().copied(), keys.iter().copied()).unwrap();
+
+            let mut ctx = EvalContext::default();
+            ctx.set_zoom(tile.zoom);
+            ctx = ctx.with_global_state(compiler.global_state().clone());
+            let mut scan = plan.scan(ctx.environment());
             let mut times = [vec![], vec![], vec![]];
             let mut reference = vec![];
             for round in 0..10 {
@@ -111,12 +112,12 @@ fn scan(style: &J, tile: &mvt::Input) {
                         count += 1;
                     };
                     if mode == 2 {
-                        scan.evaluate_many(&ctx, features, accept);
+                        scan.evaluate_many(features, accept).unwrap();
                     } else {
                         for (i, f) in features.iter().enumerate() {
                             ctx.set_feature(f);
                             if mode == 1 {
-                                scan.evaluate(&ctx, |index, v| accept(i, index, v));
+                                scan.evaluate(f, |index, v| accept(i, index, v)).unwrap();
                                 continue;
                             }
                             for (index, entry) in group.iter().enumerate() {

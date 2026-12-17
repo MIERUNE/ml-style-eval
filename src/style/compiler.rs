@@ -47,7 +47,7 @@ impl Layer {
 /// });
 /// let compiled = StyleCompiler::new(&style);
 /// let water = &compiled.compile()[0];
-/// let opacity = water.paint(Paint::FillOpacity).evaluate(&ml_style_vm::EvalCtx::at_zoom(8.));
+/// let opacity = water.paint(Paint::FillOpacity).evaluate(&ml_style_vm::EvalContext::at_zoom(8.));
 /// assert!(matches!(opacity, Value::Number(value) if value == 0.6));
 /// ```
 pub struct StyleCompiler<'a> {

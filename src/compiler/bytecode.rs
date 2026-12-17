@@ -771,13 +771,13 @@ mod tests {
         assert_eq!(property.as_expression().unwrap().explain().execution, ExecutionPath::Interpreted);
         assert!(LineProgram::build(layer).is_none());
         assert!(LineProgram::build_at_zoom(layer, 12.).is_none());
-        let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth], 12.).unwrap();
+        let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth]).unwrap();
         let feature = crate::compiler::checks::feature(json!({"n": 2}));
-        let ctx = crate::EvalCtx::at_zoom(12.).with_feature(&feature);
+        let ctx = crate::EvalContext::at_zoom(12.).with_feature(&feature);
         let expected = 2. * (TEMPS + 2) as f64;
         assert_eq!(property.evaluate(&ctx).as_f64(), Some(expected));
         let mut results = Vec::new();
-        plan.scan(12.).evaluate(&ctx, |_, row| results.push(row[0].as_f64()));
+        plan.scan(ctx.environment()).evaluate(&feature, |_, row| results.push(row[0].as_f64())).unwrap();
         assert_eq!(results, [Some(expected)]);
     }
 }

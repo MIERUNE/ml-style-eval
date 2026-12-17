@@ -2,7 +2,7 @@
 #[path = "support/timing.rs"]
 mod timing;
 
-use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_vm::{EvalContext, Feature, Properties, Value, compile_expression};
 use serde_json::json;
 use std::hint::black_box;
 use timing::{now, report};
@@ -45,12 +45,17 @@ pub extern "C" fn run_benchmarks() {
     let cold = median(std::array::from_fn(|_| {
         let fresh = vec![expr.clone(); 64];
         let mut plans = Vec::with_capacity(fresh.len());
+        let ctx = EvalContext::at_zoom(14.25).with_feature(&features[0]);
         let start = now();
-        plans.extend(fresh.iter().map(|e| e.prepare_zoom(14.25)));
+        plans.extend(fresh.iter().map(|e| {
+            let mut scan = e.scan();
+            black_box(scan.evaluate(&ctx));
+            scan
+        }));
         let elapsed = now() - start;
         elapsed * 1000. / black_box(plans).len() as f64
     }));
-    report(&format!("first preparation: {cold:.2} us"));
+    report(&format!("first scan + evaluation: {cold:.2} us"));
     let mut seed = 7u32;
     for name in ["fixed", "continuous", "random"] {
         let zooms: Vec<_> = (0..1024)
@@ -63,19 +68,17 @@ pub extern "C" fn run_benchmarks() {
                 }
             })
             .collect();
-        let mut ctx = EvalCtx::default();
+        let mut ctx = EvalContext::default();
         let mut output = vec![0; zooms.len()];
+        let mut scan = expr.scan();
         let mut run = |mode, out: &mut [u64]| {
             for (i, &zoom) in zooms.iter().enumerate() {
                 ctx.set_feature(&features[i % features.len()]);
-                ctx.globals.zoom = zoom;
+                ctx.set_zoom(zoom);
                 let v = match mode {
                     0 => expr.evaluate(&ctx),
-                    1 => expr.prepare_zoom(zoom).evaluate(&ctx),
-                    _ => {
-                        black_box(expr.prepare_zoom(zoom));
-                        continue;
-                    }
+                    1 => scan.evaluate(&ctx),
+                    _ => expr.scan().evaluate(&ctx),
                 };
                 out[i] = v.as_f64().unwrap().to_bits();
             }
@@ -84,6 +87,8 @@ pub extern "C" fn run_benchmarks() {
         run(0, &mut output);
         let expected = output.clone();
         run(1, &mut output);
+        assert_eq!(expected, output);
+        run(2, &mut output);
         assert_eq!(expected, output);
         let mut times = [[0.; 3]; 9];
         for (i, round) in times.iter_mut().enumerate() {
@@ -94,10 +99,8 @@ pub extern "C" fn run_benchmarks() {
                 round[mode] = (now() - start) * 1e6 / zooms.len() as f64;
             }
         }
-        let [ordinary, combined, prepare] = std::array::from_fn(|mode| median(times.map(|round| round[mode])));
-        report(&format!(
-            "{name}: evaluate {ordinary:.1} ns, prepare + evaluate {combined:.1} ns, prepare {prepare:.1} ns"
-        ));
+        let [ordinary, reused, fresh] = std::array::from_fn(|mode| median(times.map(|round| round[mode])));
+        report(&format!("{name}: evaluate {ordinary:.1} ns, reused scan {reused:.1} ns, fresh scan {fresh:.1} ns"));
     }
 }
 

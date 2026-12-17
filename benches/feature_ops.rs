@@ -1,5 +1,5 @@
 //! Literal filters and label expressions evaluated against varying properties.
-use ml_style_vm::{EvalCtx, Expression, Feature, Properties, Value, compile_expression, compile_filter};
+use ml_style_vm::{EvalContext, Expression, Feature, Properties, Value, compile_expression, compile_filter};
 use serde_json::{Value as Json, json};
 use std::hint::black_box;
 
@@ -17,7 +17,7 @@ fn measure(name: &str, expr: &Expression, features: &[Feature], repeats: usize) 
     let run = || {
         for _ in 0..repeats {
             for feature in black_box(features) {
-                let ctx = EvalCtx::default().with_feature(feature);
+                let ctx = EvalContext::default().with_feature(feature);
                 black_box(expr.try_evaluate(&ctx).unwrap());
             }
         }
@@ -54,7 +54,7 @@ fn main() {
             for (i, feature) in features.iter().enumerate() {
                 let value = label((i * 73) % (2 * n));
                 let expected = items.iter().position(|item| *item == value).map_or(-1., |pos| pos as f64);
-                let ctx = EvalCtx::default().with_feature(feature);
+                let ctx = EvalContext::default().with_feature(feature);
                 assert_eq!(expr.evaluate(&ctx).as_f64(), Some(expected));
             }
             measure(&format!("index-of/{ty}/{n}"), &expr, &features, repeats);
@@ -63,8 +63,10 @@ fn main() {
             legacy.extend(items);
             for (op, filter) in [("in", modern), ("legacy", Json::Array(legacy))] {
                 let expr = compile_filter(&filter, None).unwrap();
-                let count =
-                    features.iter().filter(|f| expr.evaluate(&EvalCtx::default().with_feature(f)).is_truthy()).count();
+                let count = features
+                    .iter()
+                    .filter(|f| expr.evaluate(&EvalContext::default().with_feature(f)).is_truthy())
+                    .count();
                 assert_eq!(count, n);
                 measure(&format!("{op}/{ty}/{n}"), &expr, &features, repeats);
             }
@@ -104,7 +106,7 @@ fn main() {
     ]);
     let label = compile_expression(&input, &json!({"type":"formatted"}), None).unwrap();
     for (feature, expected) in labels.iter().zip(["Tokyo\n東京", "Cologne", "Dublin", ""]) {
-        let ctx = EvalCtx::default().with_feature(feature);
+        let ctx = EvalContext::default().with_feature(feature);
         assert_eq!(label.try_evaluate(&ctx).unwrap().to_js_string(), expected);
     }
     measure("label/multilingual", &label, &labels, 8192);

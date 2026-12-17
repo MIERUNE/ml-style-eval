@@ -1,6 +1,6 @@
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
-    EvalCtx, Expression, Feature, Object, Properties, RuntimeError, Value, compile_expression, compile_filter,
+    EvalContext, Expression, Feature, Object, Properties, RuntimeError, Value, compile_expression, compile_filter,
 };
 use serde_json::{Value as Json, json};
 
@@ -11,7 +11,7 @@ fn evaluate(expr: &Expression, value: Value) -> Result<Value, RuntimeError> {
     feature.id = Some(value);
     feature.geometry_type = Some(GeometryType::LineString);
 
-    expr.try_evaluate(&EvalCtx::default().with_feature(&feature))
+    expr.try_evaluate(&EvalContext::default().with_feature(&feature))
 }
 
 fn legacy(key: &str, values: &[Json]) -> Expression {
@@ -36,7 +36,7 @@ fn membership_is_strict_on_both_sides_of_the_cutoffs() {
             ] {
                 assert_eq!(evaluate(&expr, needle).unwrap().is_truthy(), hit);
             }
-            assert!(!expr.try_evaluate(&EvalCtx::default()).unwrap().is_truthy());
+            assert!(!expr.try_evaluate(&EvalContext::default()).unwrap().is_truthy());
         }
     }
 }
@@ -50,7 +50,7 @@ fn strings_and_non_scalar_needles_keep_filter_semantics() {
     assert!(evaluate(&modern, object.clone()).unwrap_err().message.contains("first argument"));
     assert!(!evaluate(&legacy("v", &values), object).unwrap().is_truthy());
     assert!(evaluate(&legacy("$type", &values), Value::Null).unwrap().is_truthy());
-    assert!(!legacy("$type", &values).evaluate(&EvalCtx::default()).is_truthy());
+    assert!(!legacy("$type", &values).evaluate(&EvalContext::default()).is_truthy());
     for expr in [modern, legacy("v", &values), legacy("$id", &values)] {
         assert!(evaluate(&expr, Value::from("LineString")).unwrap().is_truthy());
         assert!(!evaluate(&expr, Value::from("linestring")).unwrap().is_truthy());

@@ -32,7 +32,7 @@ impl GroupKeys {
         {
             return None;
         }
-        let allowed = D::FEATURE_PROPERTIES | D::GEOMETRY_TYPE | D::ZOOM;
+        let allowed = D::FEATURE_PROPERTIES | D::GEOMETRY_TYPE | D::ZOOM | D::GLOBAL_STATE;
         let mut names = alloc::collections::BTreeSet::new();
         let expressions = filters.iter().chain(properties.programs.iter().map(|p| &p.expr));
         let direct = properties.direct.iter().filter(|p| p.as_literal().is_none());
@@ -58,15 +58,14 @@ impl LayerScan<'_> {
     // the normal bulk evaluator on a dictionary change or a cache limit.
     pub(super) fn grouped_prefix<'a>(
         &mut self,
-        ctx: &mut EvalCtx<'a>,
+        ctx: &mut EvalContext<'a>,
         features: &'a [Feature],
         visit: &mut impl FnMut(usize, usize, &[Value]),
     ) -> usize {
         let Some(names) = &self.plan.group_keys else {
             return 0;
         };
-        if features.len() < SAMPLE || !ctx.globals.zoom.is_finite() || self.filter_zoom.is_some_and(|z| !z.is_finite())
-        {
+        if features.len() < SAMPLE || !ctx.environment.globals.zoom.is_finite() || !self.filter_zoom.is_finite() {
             return 0;
         }
         let Properties::Tags(first) = &features[0].properties else {
@@ -82,11 +81,19 @@ impl LayerScan<'_> {
         let mut values = Vec::new();
         let width = self.plan.width;
         let mut tile_key = Vec::new();
-        self.tiles.prepare(ctx.globals.zoom, self.filter_zoom.unwrap_or(ctx.globals.zoom));
+        self.tiles.prepare(ctx.environment.globals.zoom, self.filter_zoom);
+        let mut sample = if features.len() >= 16 * SAMPLE { 2 * SAMPLE } else { SAMPLE };
         for (i, feature) in features.iter().enumerate() {
-            // If fewer than a quarter of the sample were hits, use bulk filters.
-            if (i == SAMPLE && cache.len() > SAMPLE * 3 / 4) || cache.len() == MAX_GROUPS {
+            if cache.len() == MAX_GROUPS {
                 return i;
+            }
+            if i == sample && cache.len() > sample * 3 / 4 {
+                // A cycle nearly as long as the sample has only just begun to
+                // repeat. Allow one more block on long runs with some hits.
+                if sample != 2 * SAMPLE || cache.len() == sample {
+                    return i;
+                }
+                sample *= 2;
             }
             let Properties::Tags(tags) = &feature.properties else {
                 return i;
@@ -123,7 +130,7 @@ impl LayerScan<'_> {
                 values.extend_from_slice(&hit.values);
             } else {
                 ctx.set_feature(feature);
-                self.evaluate(ctx, |layer, row| {
+                self.evaluate_context(ctx, |layer, row| {
                     visit(i, layer, row);
                     if values.len() + width <= MAX_VALUES {
                         layers.push(layer);
@@ -161,7 +168,7 @@ mod tests {
             })
             .collect();
         let doc = Document::parse_lenient(json!({"layers": layers}));
-        LayerPlan::from_layers(doc.layers(), [Paint::LineWidth, Paint::LineOffset], 10.).unwrap()
+        LayerPlan::from_layers(doc.layers(), [Paint::LineWidth, Paint::LineOffset]).unwrap()
     }
 
     fn features(n: u32, base: f64) -> Vec<Feature> {
@@ -180,17 +187,17 @@ mod tests {
 
     fn check(batch: &[Feature], prefix: usize) {
         let plan = plan(json!(["number", ["get", "w"], 1]));
-        let mut scan = plan.scan(12.).with_filter_zoom(10.);
-        let ctx = EvalCtx::at_zoom(12.);
-        assert_eq!(scan.grouped_prefix(&mut EvalCtx::at_zoom(12.), batch, &mut |_, _, _| {}), prefix);
+        let mut scan = plan.scan(&Environment::at_zoom(12.).with_filter_zoom(10.));
+
+        assert_eq!(scan.grouped_prefix(&mut EvalContext::at_zoom(12.), batch, &mut |_, _, _| {}), prefix);
         let bits = |row: &[Value]| [0, 1].map(|i| row[i].as_f64().unwrap().to_bits());
         let mut expected = Vec::new();
         for (i, f) in batch.iter().enumerate() {
-            scan.evaluate(&EvalCtx::at_zoom(12.).with_feature(f), |layer, row| expected.push((i, layer, bits(row))));
+            scan.evaluate(f, |layer, row| expected.push((i, layer, bits(row)))).unwrap();
         }
         assert!(!expected.is_empty());
         let mut actual = Vec::new();
-        scan.evaluate_many(&ctx, batch, |i, layer, row| actual.push((i, layer, bits(row))));
+        scan.evaluate_many(batch, |i, layer, row| actual.push((i, layer, bits(row)))).unwrap();
         assert_eq!(expected, actual);
     }
 
@@ -201,6 +208,18 @@ mod tests {
         let mut batch: Vec<_> = inputs.into_iter().cycle().take(64).collect();
         batch.extend(features(3, 20.));
         check(&batch, 64);
+    }
+
+    #[test]
+    fn long_batches_distinguish_a_cycle_from_distinct_rows() {
+        for period in [30, 60] {
+            let batch: Vec<_> = features(period, 1.).into_iter().cycle().take(512).collect();
+            check(&batch, batch.len());
+        }
+        check(&features(512, 1.), 2 * SAMPLE);
+        let mut sparse = features(512, 1.);
+        sparse[1] = sparse[0].clone();
+        check(&sparse, 4 * SAMPLE);
     }
 
     #[test]
@@ -215,7 +234,7 @@ mod tests {
     fn across_tiles_use_values_and_both_zooms() {
         let plan = plan(json!(["step", ["zoom"], ["number", ["get", "w"], 1], 13, 99]));
         for budget in [0, 1, 256 * 1024] {
-            let mut scan = plan.scan(12.).with_cache_budget(budget);
+            let mut scan = plan.scan(&Environment::at_zoom(12.)).with_cache_budget(budget);
             for (base, display, tile, expected) in [
                 (2., 12., 10., Some(2.)),
                 (7., 12., 10., Some(7.)),
@@ -224,14 +243,17 @@ mod tests {
                 (2., 13., 11., None),
                 (2., 13., 10., Some(99.)),
             ] {
-                scan = scan.with_filter_zoom(tile);
+                if scan.environment.globals.zoom != display || scan.filter_zoom != tile {
+                    scan = plan.scan(&Environment::at_zoom(display).with_filter_zoom(tile)).with_cache_budget(budget);
+                }
                 let batch = vec![features(1, base).pop().unwrap(); SAMPLE];
                 let mut count = 0;
-                scan.evaluate_many(&EvalCtx::at_zoom(display), &batch, |i, layer, row| {
+                scan.evaluate_many(&batch, |i, layer, row| {
                     assert_eq!((i, layer), (count / 8, count % 8));
                     assert_eq!(row[0].as_f64(), expected);
                     count += 1;
-                });
+                })
+                .unwrap();
                 assert_eq!(count, if expected.is_some() { SAMPLE * 8 } else { 0 });
             }
         }

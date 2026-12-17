@@ -1,4 +1,4 @@
-use super::{EvalCtx, Globals, Json, compile_expression, expressions, feature, json, object_feature, same_result};
+use super::{EvalContext, Globals, Json, compile_expression, expressions, feature, json, object_feature, same_result};
 use crate::{Feature, Properties, TagTable, Value};
 use proptest::prelude::*;
 use std::sync::Arc;
@@ -61,9 +61,9 @@ proptest! {
             let object = object_feature(props.clone());
             let tags = feature(props.clone());
             for z in [zoom, 1.0_f64.next_down(), 2.0_f64.next_down(), 2.0, 2.0_f64.next_up(), 3.0_f64.next_up()] {
-                let context = |f| EvalCtx {
+                let context = |f| EvalContext {
                     feature: Some(f),
-                    globals: Globals { zoom: z, ..Default::default() },
+                    environment: crate::Environment::new(Globals { zoom: z, ..Default::default() }),
                     ..Default::default()
                 };
                 let expected = programs[0].expr.evaluate(&context(&object));
@@ -115,7 +115,7 @@ proptest! {
                 properties: Properties::tags(Arc::clone(&table), range.start..range.end),
                 ..Default::default()
             };
-            let ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+            let ctx = EvalContext { feature: Some(&feature), ..Default::default() };
             let a = f64::from(constant);
             let b = f64::from(values[i]);
             let expected = if i % 2 == 0 { a - b } else { b - a };

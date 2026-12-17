@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Feature, Properties, Value,
+    EvalContext, Feature, Properties, Value,
     plan::LineProgram,
     style::{Paint, StyleCompiler},
 };
@@ -18,7 +18,7 @@ fn numeric_endpoints_use_the_compiled_styles_global_state() {
     let feature = Feature::new(Properties::Object(props));
     let mut numbers = p.number_evaluator_at_zoom(5.);
     for zoom in [5., 6., 5.] {
-        let ctx = EvalCtx::at_zoom(zoom).with_feature(&feature).with_global_state(state.clone().into());
+        let ctx = EvalContext::at_zoom(zoom).with_feature(&feature).with_global_state(state.clone().into());
         let expected = p.evaluate(&ctx).as_f64();
         if zoom == 5. {
             assert_eq!(expected, Some(5.));
@@ -43,11 +43,11 @@ fn line_batches_do_not_reuse_values_at_another_zoom() {
     let feature = Feature::new(Properties::tags(table, 0..2));
     let program = LineProgram::build(layer).unwrap();
     let mut batch = program.batch(3.);
-    let empty = EvalCtx::at_zoom(3.);
+    let empty = EvalContext::at_zoom(3.);
     assert!(program.evaluate(&empty).is_none());
     assert!(batch.evaluate(&empty).is_none());
     for zoom in [3., 7., 3., 7., 3.] {
-        let ctx = EvalCtx::at_zoom(zoom).with_feature(&feature);
+        let ctx = EvalContext::at_zoom(zoom).with_feature(&feature);
         let expected = width.evaluate(&ctx).as_f64().unwrap();
         assert_eq!(program.evaluate(&ctx).unwrap().width, expected);
         assert_eq!(batch.evaluate(&ctx).unwrap().width, expected);
@@ -71,7 +71,7 @@ fn partial_and_numeric_evaluation_observe_image_changes() {
     let mut partial = LineProgram::build_partial(layer).unwrap();
     for available in [false, true, false] {
         let lookup = |name: &str| name == "default" || available;
-        let ctx = EvalCtx::at_zoom(4.).with_feature(&feature).with_image_lookup(&lookup);
+        let ctx = EvalContext::at_zoom(4.).with_feature(&feature).with_image_lookup(&lookup);
         let expected = if available { 7. } else { 1. };
         assert_eq!(blur.evaluate(&ctx).as_f64(), Some(expected));
         assert_eq!(numbers.evaluate(&ctx), Some(expected));
@@ -99,9 +99,9 @@ fn line_progress_is_neither_shared_nor_cached_by_feature() {
     let mut numbers = opacity.number_evaluator();
     let Value::Object(props) = Value::from_json(&json!({"width":3,"offset":1})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
-    let mut ctx = EvalCtx::at_zoom(8.).with_feature(&feature);
+    let mut ctx = EvalContext::at_zoom(8.).with_feature(&feature);
     for progress in [0.25, 0.75, 0.25] {
-        ctx.globals.line_progress = Some(progress);
+        ctx.line_progress = Some(progress);
         assert_eq!(opacity.evaluate(&ctx).as_f64(), Some(progress));
         assert_eq!(numbers.evaluate(&ctx), Some(progress));
         assert_eq!(partial.evaluate(&ctx).unwrap().opacity, progress);

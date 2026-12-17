@@ -68,7 +68,7 @@ impl Program {
         let arena = Arena::default();
         let mut inputs = InputLayout::default();
         // This program has no other zoom reads. Pass the factor through the
-        // zoom input, leaving the actual zoom in EvalCtx for guards and errors.
+        // zoom input, leaving the actual zoom in EvalContext for guards and errors.
         let factor = arena.data(inputs.field(InputField::Zoom)?);
         let ir = Lowering { arena: &arena, inputs: &mut inputs, state, on_error: None, zoom: None }
             .interval(ends, factor)?;

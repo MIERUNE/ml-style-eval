@@ -215,7 +215,7 @@ impl StringResultCache<0> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalCtx, Expression, Feature, Globals, Properties, Value, compile_expression};
+    use crate::{EvalContext, Expression, Feature, Globals, Properties, Value, compile_expression};
     use serde_json::{Value as Json, json};
 
     fn expression(source: Json) -> Expression {
@@ -233,8 +233,11 @@ mod tests {
     }
 
     fn eval(expr: &Expression, feature: &Feature, zoom: f64) -> f64 {
-        let ctx =
-            EvalCtx { feature: Some(feature), globals: Globals { zoom, ..Default::default() }, ..Default::default() };
+        let ctx = EvalContext {
+            feature: Some(feature),
+            environment: crate::Environment::new(Globals { zoom, ..Default::default() }),
+            ..Default::default()
+        };
         let result = expr.compiled.as_ref().unwrap().eval(&ctx).unwrap().as_f64().unwrap();
         assert_eq!(result.to_bits(), expr.expr.evaluate(&ctx).unwrap().as_f64().unwrap().to_bits());
         result
@@ -272,9 +275,9 @@ mod tests {
             let _lock = crate::sync::try_lock(&p.inputs.binding.current).unwrap();
             for (table, value) in [(&a, 2.), (&b, 1.), (&a, 2.)] {
                 let f = feature(table, 0, 2);
-                let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                let ctx = EvalContext { feature: Some(&f), ..Default::default() };
                 assert_eq!(scan.evaluate(&ctx).as_f64(), Some(value));
-                assert_eq!(scan.dictionary.table.as_ptr(), Arc::as_ptr(table));
+                assert_eq!(scan.bindings.original.table.as_ptr(), Arc::as_ptr(table));
             }
         }
         let weak = Arc::downgrade(&a);
@@ -293,8 +296,8 @@ mod tests {
             ["match", ["get", "high"], "rail", 3, 4]
         ]));
         let prepared = expr.prepare_zoom(14.);
-        let mut scan = prepared.scan();
-        let property = crate::style::PreparedProperty::from(prepared.clone());
+        let property = crate::PropValue::from(expr.clone());
+        let mut scan = expr.scan();
         let mut property_scan = property.scan();
         let original = expr.compiled.as_ref().unwrap();
         let specialized = prepared.program.as_ref().unwrap();
@@ -313,9 +316,9 @@ mod tests {
         for table in [&a, &b, &a] {
             for (start, low, high) in [(0, 1., 3.), (4, 2., 4.)] {
                 let f = feature(table, start, start + 4);
-                let mut ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                let mut ctx = EvalContext { feature: Some(&f), ..Default::default() };
                 for (zoom, expected) in [(14., high), (8., low), (14., high)] {
-                    ctx.globals.zoom = zoom;
+                    ctx.environment.globals.zoom = zoom;
                     crate::compiler::counts();
                     assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
                     assert_eq!(crate::compiler::counts()[2..], [1, 1, 0]);
@@ -325,8 +328,6 @@ mod tests {
                 }
             }
             assert_eq!(scan.bindings.specialized.table.as_ptr(), Arc::as_ptr(table));
-            assert_eq!(scan.bindings.original.table.as_ptr(), Arc::as_ptr(table));
-            assert_ne!(scan.bindings.specialized.slots, scan.bindings.original.slots);
         }
     }
 
@@ -355,7 +356,7 @@ mod tests {
         let f = feature(&t, 0, 16);
         assert_eq!(eval(&e, &f, 1.), 0.);
         let e = expression(json!(["number", ["get", "n"]]));
-        let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+        let ctx = EvalContext { feature: Some(&f), ..Default::default() };
         assert!(e.compiled.as_ref().unwrap().eval(&ctx).is_none());
     }
 
@@ -383,7 +384,7 @@ mod tests {
         // If a guard fails, do not populate the cache entry for unknown strings.
         let e = expression(json!(["match", ["get", "class"], "other", 9, ["number", ["get", "class"]]]));
         let program = e.compiled.as_ref().unwrap();
-        let ctx = EvalCtx { feature: Some(&a), ..Default::default() };
+        let ctx = EvalContext { feature: Some(&a), ..Default::default() };
         assert!(program.eval(&ctx).is_none());
         assert!(program.function.results.0[0].get().is_none());
     }
@@ -405,7 +406,7 @@ mod tests {
             let p = e.compiled.as_ref().unwrap();
             for (end, class) in [(2, "road"), (4, "other"), (6, "other"), (8, "road"), (10, "")] {
                 let f = feature(&table, 0, end);
-                let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                let ctx = EvalContext { feature: Some(&f), ..Default::default() };
                 let expected = target == class;
                 assert!(matches!(p.eval(&ctx), Some(Value::Bool(b)) if b == expected));
                 let hit = p.function.results.lookup(&p.inputs.binding, None, Some(&f.properties));

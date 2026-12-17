@@ -7,7 +7,7 @@ impl Lowering<'_> {
             Node::Coercion { args, .. }
                 if k == Image && matches!(args.as_slice(), [arg] if matches!(literal(arg), Some(Value::String(_)))) =>
             {
-                self.constant(Image, &e.evaluate(&EvalCtx::default()).ok()?)?
+                self.constant(Image, &e.evaluate(&EvalContext::default()).ok()?)?
             }
             Node::Coercion { args, .. } | Node::Assertion { args, .. }
                 if self.state.is_some()
@@ -17,8 +17,8 @@ impl Lowering<'_> {
                 // Use the AST's conversions (including CSS colors). An invalid
                 // conversion must still fail only if its branch is selected.
                 self.inputs.uses_globals = true;
-                let mut ctx = EvalCtx::default();
-                ctx.globals.global_state = self.state.cloned().map(crate::GlobalState);
+                let mut ctx = EvalContext::default();
+                ctx.environment.globals.global_state = self.state.cloned().map(crate::GlobalState);
                 let Ok(v) = e.evaluate(&ctx) else {
                     return Some(self.arena.guard(self.arena.lit(0.), self.arena.lit(0.)));
                 };

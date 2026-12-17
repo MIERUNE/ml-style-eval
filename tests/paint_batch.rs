@@ -1,6 +1,6 @@
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
-    EvalCtx, Feature, PropValue, Properties, TagTable, Value, compile_expression,
+    EvalContext, Feature, PropValue, Properties, TagTable, Value, compile_expression,
     plan::LineProgram,
     style::{Document, Paint},
 };
@@ -38,7 +38,7 @@ fn scans_handle_interleaved_dictionaries_missing_null_type_errors_and_duplicate_
         for (start, end) in [(0, 4), (2, 4), (4, 6), (6, 8), (8, 12), (12, 16), (16, 20), (0, 4)] {
             let f = tagged(t, start, end);
             for (scan, z) in [(&mut first, 1.5), (&mut second, 2.5)] {
-                let ctx = EvalCtx::at_zoom(z).with_feature(&f);
+                let ctx = EvalContext::at_zoom(z).with_feature(&f);
                 let actual = scan.evaluate(&ctx);
                 let expected = plan.evaluate(&ctx);
                 match (actual, expected) {
@@ -64,11 +64,11 @@ fn geometry_type_and_object_inputs_are_not_identified_by_tags() {
     let table = Arc::new(TagTable::default());
     let mut f = tagged(&table, 0, 0);
     let mut batch = plan.batch(4.);
-    assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 2.);
+    assert_eq!(batch.evaluate(&EvalContext::at_zoom(4.).with_feature(&f)).unwrap().width, 2.);
     f.geometry_type = Some(GeometryType::Polygon);
-    assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
+    assert_eq!(batch.evaluate(&EvalContext::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
     f.properties = Properties::default();
-    assert_eq!(batch.evaluate(&EvalCtx::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
+    assert_eq!(batch.evaluate(&EvalContext::at_zoom(4.).with_feature(&f)).unwrap().width, 5.);
 }
 
 #[test]
@@ -89,12 +89,12 @@ fn specialized_lines_keep_stops_remainders_and_zoom_guards() {
         let mut batch = p.batch(z);
         for start in [0, 4, 0] {
             let f = tagged(&table, start, start + 4);
-            assert!(p.evaluate(&EvalCtx::at_zoom(z.next_up()).with_feature(&f)).is_none());
-            assert!(p.batch(z.next_up()).evaluate(&EvalCtx::at_zoom(z.next_up()).with_feature(&f)).is_none());
-            assert!(batch.evaluate(&EvalCtx::at_zoom(z.next_up()).with_feature(&f)).is_none());
-            let actual = batch.evaluate(&EvalCtx::at_zoom(z).with_feature(&f)).unwrap();
+            assert!(p.evaluate(&EvalContext::at_zoom(z.next_up()).with_feature(&f)).is_none());
+            assert!(p.batch(z.next_up()).evaluate(&EvalContext::at_zoom(z.next_up()).with_feature(&f)).is_none());
+            assert!(batch.evaluate(&EvalContext::at_zoom(z.next_up()).with_feature(&f)).is_none());
+            let actual = batch.evaluate(&EvalContext::at_zoom(z).with_feature(&f)).unwrap();
             let reference =
-                |k| layer.paint(k).evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f)).as_f64().unwrap();
+                |k| layer.paint(k).evaluate(&ml_style_vm::EvalContext::at_zoom(z).with_feature(&f)).as_f64().unwrap();
             assert_eq!(actual.width.to_bits(), reference(Paint::LineWidth).to_bits());
             assert_eq!(actual.opacity, reference(Paint::LineOpacity));
         }
@@ -130,7 +130,7 @@ fn number_evaluator_preserves_defaults_zoom_signed_zero_and_other_inputs() {
 
             let state = ml_style_vm::GlobalState::from_values(&json!({"scale":i})).unwrap();
             for z in [1., 2.5, 4., 2.5] {
-                let ctx = ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone());
+                let ctx = ml_style_vm::EvalContext::at_zoom(z).with_feature(&f).with_global_state(state.clone());
                 let actual = scan.evaluate(&ctx);
                 let reference = p.evaluate(&ctx).as_f64();
                 assert_eq!(actual.map(f64::to_bits), reference.map(f64::to_bits), "{input} {i} {z}");
@@ -152,7 +152,7 @@ fn numeric_cache_survives_growth_evictions_and_revisited_zooms() {
         for n in (0..512).map(f64::from).chain([0., -0., 100., 0.]) {
             let f = Feature::new(Properties::Object(object(json!({"v":n}))));
             let actual = scan
-                .evaluate(&ml_style_vm::EvalCtx::at_zoom(zoom).with_feature(&f).with_global_state(state.clone()))
+                .evaluate(&ml_style_vm::EvalContext::at_zoom(zoom).with_feature(&f).with_global_state(state.clone()))
                 .unwrap();
             assert_eq!(actual.to_bits(), (zoom * n).to_bits());
         }
@@ -203,11 +203,13 @@ fn numeric_zoom_intervals_preserve_bindings_boundaries_and_errors() {
             for v in [1., 2., 0., -0., 3., 4., 5., 6., 7., 8., 9., 1.] {
                 let f = Feature::new(Properties::Object(object(json!({"v":v}))));
                 let expected = p
-                    .evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                    .evaluate(&ml_style_vm::EvalContext::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
                     .as_f64();
                 assert_eq!(
-                    scan.evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
-                        .map(f64::to_bits),
+                    scan.evaluate(
+                        &ml_style_vm::EvalContext::at_zoom(z).with_feature(&f).with_global_state(state.clone())
+                    )
+                    .map(f64::to_bits),
                     expected.map(f64::to_bits),
                     "{input} at {z}, {v}"
                 );
@@ -233,11 +235,11 @@ fn additional_zoom_reads_prevent_endpoint_reuse() {
         let f = Feature::new(Properties::Object(object(json!({"v":7}))));
         for z in [1., 2., 5., 2.] {
             let expected = p
-                .evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                .evaluate(&ml_style_vm::EvalContext::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
                 .as_f64()
                 .unwrap();
             assert_eq!(
-                scan.evaluate(&ml_style_vm::EvalCtx::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
+                scan.evaluate(&ml_style_vm::EvalContext::at_zoom(z).with_feature(&f).with_global_state(state.clone()))
                     .unwrap()
                     .to_bits(),
                 expected.to_bits()

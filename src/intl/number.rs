@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn currency_precision_distinguishes_absent_options_from_expressions_returning_zero() {
-        use crate::{EvalCtx, compile_expression};
+        use crate::{EvalContext, compile_expression};
         use serde_json::json;
 
         for (value, options, expected) in [
@@ -247,14 +247,14 @@ mod tests {
         ] {
             let input = json!(["number-format", value, options]);
             let expr = compile_expression(&input, &json!({"type":"string"}), None).unwrap();
-            let formatted = expr.try_evaluate(&EvalCtx::default()).unwrap();
+            let formatted = expr.try_evaluate(&EvalContext::default()).unwrap();
             assert_eq!(formatted.as_str(), Some(expected), "{input}");
         }
     }
 
     #[test]
     fn conflicting_precision_is_reported_for_constant_and_dynamic_options() {
-        use crate::{EvalCtx, Globals, compile_expression};
+        use crate::{EvalContext, Globals, compile_expression};
         use serde_json::json;
 
         let input = |max| json!(["number-format", 1.65, {"min-fraction-digits":2, "max-fraction-digits":max}]);
@@ -262,17 +262,20 @@ mod tests {
         let errors = compile_expression(&input(json!(1)), &spec, None).unwrap_err();
         assert!(errors[0].message.contains("min-fraction-digits") && errors[0].message.contains("max-fraction-digits"));
         let expr = compile_expression(&input(json!(["zoom"])), &spec, None).unwrap();
-        let mut ctx = EvalCtx { globals: Globals { zoom: 1., ..Default::default() }, ..Default::default() };
+        let mut ctx = EvalContext {
+            environment: crate::Environment::new(Globals { zoom: 1., ..Default::default() }),
+            ..Default::default()
+        };
         let error = expr.try_evaluate(&ctx).unwrap_err();
         assert_eq!(error.path, "[2]");
         assert_eq!(error.message, errors[0].message);
-        ctx.globals.zoom = 2.;
+        ctx.environment.globals.zoom = 2.;
         assert!(expr.try_evaluate(&ctx).is_ok());
     }
 
     #[test]
     fn number_format_checks_precision_before_allocating() {
-        use crate::{EvalCtx, Feature, Properties, Value, compile_expression};
+        use crate::{EvalContext, Feature, Properties, Value, compile_expression};
         use serde_json::json;
 
         let spec = json!({"type":"string"});
@@ -284,7 +287,7 @@ mod tests {
             let expr = compile_expression(&nested, &spec, None).unwrap();
             let Value::Object(props) = Value::from_json(&json!({"digits":101})) else { unreachable!() };
             let feature = Feature { properties: Properties::Object(props), ..Default::default() };
-            let ctx = EvalCtx { feature: Some(&feature), ..Default::default() };
+            let ctx = EvalContext { feature: Some(&feature), ..Default::default() };
             let error = expr.try_evaluate(&ctx).unwrap_err();
             assert_eq!(error.path, "[2][2]");
             assert!(error.message.contains(key) && error.message.contains("101"), "{error:?}");

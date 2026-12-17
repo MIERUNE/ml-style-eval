@@ -56,7 +56,7 @@ fn outline_follows_fill_only_when_absent() {
 
 #[test]
 fn explicit_overlap_takes_precedence_over_legacy_flags() {
-    use ml_style_vm::{EvalCtx, style::Layout};
+    use ml_style_vm::{EvalContext, style::Layout};
     let style = json!({"layers":[
         {"id":"a","type":"symbol","layout":{"icon-allow-overlap":true}},
         {"id":"b","type":"symbol","layout":{"icon-allow-overlap":true,"icon-overlap":"never",
@@ -67,11 +67,11 @@ fn explicit_overlap_takes_precedence_over_legacy_flags() {
     let layers = StyleCompiler::new(&style).compile();
     let modes = |i: usize| {
         [Layout::IconOverlap, Layout::TextOverlap]
-            .map(|key| layers[i].layout_properties().overlap_mode(key, &EvalCtx::default()))
+            .map(|key| layers[i].layout_properties().overlap_mode(key, &EvalContext::default()))
     };
     assert_eq!(modes(0), [Some("always"), Some("never")]);
     assert_eq!(modes(1), [Some("never"), Some("cooperative")]);
     assert_eq!(modes(2), [Some("never"), Some("always")]);
     assert_eq!(modes(3), [None, None]);
-    assert_eq!(layers[0].layout_properties().overlap_mode(Layout::IconImage, &EvalCtx::default()), None);
+    assert_eq!(layers[0].layout_properties().overlap_mode(Layout::IconImage, &EvalContext::default()), None);
 }

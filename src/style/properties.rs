@@ -225,7 +225,7 @@ impl PropertyMap<Layout> {
     /// Resolve `icon-overlap` or `text-overlap` with the legacy boolean fallback.
     /// A missing or null mode uses the corresponding `*-allow-overlap`.
     /// Returns `None` for unrelated keys and non-symbol layers.
-    pub fn overlap_mode(&self, key: Layout, ctx: &crate::EvalCtx) -> Option<&'static str> {
+    pub fn overlap_mode(&self, key: Layout, ctx: &crate::EvalContext) -> Option<&'static str> {
         let (value, declaration) = self.by_key(key)?;
         let rule = compatibility::overlap_rule(key, declaration)?;
         if !rule.use_legacy

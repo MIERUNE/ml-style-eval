@@ -13,6 +13,7 @@ mod filtered;
 mod incremental;
 mod migrate;
 mod optimize;
+#[cfg(test)]
 mod prepared;
 mod programs;
 pub(crate) use programs::Syntax;
@@ -31,7 +32,6 @@ pub use filtered::{FilteredLayer, MatchedPaint};
 pub use incremental::IncrementalCompiler;
 pub use migrate::{MigrationReport, migrate};
 pub use optimize::{OptimizationOptions, OptimizationReport, optimize, optimize_with_options};
-pub use prepared::{PreparedDocument, PreparedProperty, PreparedPropertyScan};
 pub use properties::{Declared, Key, PropertyMap, PropertyName};
 pub use root::{RootKey, RootProperties};
 pub use tokens::resolve_tokens;
@@ -109,8 +109,8 @@ impl CompiledLayers {
     }
 }
 
-/// A read-only compiled style. Edit the source JSON and use
-/// [`IncrementalCompiler::update`] to recompute dependency and sharing metadata.
+/// A read-only compiled style. Keep the source JSON in the caller and use
+/// [`IncrementalCompiler::update`] for successive revisions.
 ///
 /// ```compile_fail
 /// fn reorder(doc: &mut ml_style_vm::style::Document) {
@@ -471,8 +471,8 @@ impl Layer {
     /// Check the layer's zoom limits and evaluated visibility setting.
     /// The context supplies overrides only for layers compiled with
     /// [`StyleCompiler::with_dynamic_global_state`].
-    pub fn is_hidden(&self, ctx: &crate::EvalCtx) -> bool {
-        let zoom = ctx.globals.zoom;
+    pub fn is_hidden(&self, ctx: &crate::EvalContext) -> bool {
+        let zoom = ctx.environment.globals.zoom;
         if zoom < self.min_zoom || zoom >= self.max_zoom {
             return true;
         }

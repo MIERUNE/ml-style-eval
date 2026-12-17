@@ -88,7 +88,7 @@ impl<K: RootKey> RootProperties<K> {
 
     /// Evaluate at a fractional zoom. An unknown or missing required property returns None.
     pub fn evaluate<'a>(&self, name: impl PropertyName<'a, K>, zoom: f64) -> Option<Value> {
-        Some(self.get(name)?.evaluate(&crate::EvalCtx::at_zoom(zoom)))
+        Some(self.get(name)?.evaluate(&crate::EvalContext::at_zoom(zoom)))
     }
 
     fn compile(style: &J, state: &Arc<Object>, report: Report<'_>) -> Option<Self> {

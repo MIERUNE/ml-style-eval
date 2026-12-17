@@ -1,6 +1,6 @@
 //! Reuse successful six-output evaluations during a single tile scan.
 use super::{LineProgram, LineResults, LineValues};
-use crate::{EvalCtx, Properties, TagTable, compiler::tile_inputs, hash::HashMap};
+use crate::{EvalContext, Properties, TagTable, compiler::tile_inputs, hash::HashMap};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
@@ -40,9 +40,9 @@ impl<'a> LineBatch<'a> {
     /// Equivalent to [`LineProgram::evaluate`] at the batch zoom. Only successful
     /// results with a small set of MVT property inputs are memoized.
     /// Other zooms bypass the batch cache and use the program's zoom guard.
-    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Option<LineValues<'a>> {
+    pub fn evaluate(&mut self, ctx: &EvalContext) -> Option<LineValues<'a>> {
         let feature = ctx.feature?;
-        if ctx.globals.zoom.to_bits() != self.zoom.to_bits() {
+        if ctx.environment.globals.zoom.to_bits() != self.zoom.to_bits() {
             return self.program.evaluate(ctx);
         }
         let Some(key) = self.key(&feature.properties) else {

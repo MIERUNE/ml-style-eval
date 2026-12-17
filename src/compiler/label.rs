@@ -270,7 +270,7 @@ pub(super) fn verify(text: &str, reference: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalCtx, Feature, Properties, compile_expression};
+    use crate::{EvalContext, Feature, Properties, compile_expression};
     use serde_json::{Value as Json, json};
 
     fn compile(input: Json) -> crate::Expression {
@@ -303,7 +303,7 @@ mod tests {
             (json!({}), ""),
         ] {
             let f = feature(data);
-            let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+            let ctx = EvalContext { feature: Some(&f), ..Default::default() };
             assert_eq!(program.evaluate(&f.properties).as_deref(), Some(expected));
             verify(expected, e.eval_tree(&ctx).unwrap());
             verify(expected, e.try_evaluate(&ctx).unwrap());
@@ -328,7 +328,7 @@ mod tests {
             json!({"ref":["x".repeat(MAX_BUILT_STRING - 4)]}),
         ] {
             for f in [feature(data.clone()), crate::compiler::checks::feature(data)] {
-                let ctx = EvalCtx::new(&f);
+                let ctx = EvalContext::new(&f);
                 let text = plan.evaluate(&f.properties).unwrap();
                 verify(&text, e.eval_tree(&ctx).unwrap());
                 verify(&text, e.try_evaluate(&ctx).unwrap());
@@ -341,7 +341,7 @@ mod tests {
         let e = compile(json!(["to-string", ["get", "ref"]]));
         let data = json!({"ref":["x".repeat(MAX_BUILT_STRING - 3)]});
         for f in [feature(data.clone()), crate::compiler::checks::feature(data)] {
-            let ctx = EvalCtx::new(&f);
+            let ctx = EvalContext::new(&f);
             assert!(e.label.as_ref().unwrap().evaluate(&f.properties).is_none());
             assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.eval_tree(&ctx).unwrap_err());
         }
@@ -366,7 +366,7 @@ mod tests {
             (json!({}), ""),
         ] {
             for f in [feature(data.clone()), crate::compiler::checks::feature(data)] {
-                let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+                let ctx = EvalContext { feature: Some(&f), ..Default::default() };
                 assert_eq!(plan.evaluate(&f.properties).as_deref(), Some(expected));
                 verify(expected, e.eval_tree(&ctx).unwrap());
             }
@@ -388,14 +388,14 @@ mod tests {
         let e = compile(json!(["coalesce", key, ["case", test, ["get", "a"], ["get", "b"]], ["get", "c"]]));
         assert!(e.label.is_none());
         let f = feature(json!({"c":"unused"}));
-        verify("", e.eval_tree(&EvalCtx { feature: Some(&f), ..Default::default() }).unwrap());
+        verify("", e.eval_tree(&EvalContext { feature: Some(&f), ..Default::default() }).unwrap());
     }
 
     #[test]
     fn concat_limits_and_error_paths_match_the_tree() {
         let e = compile(json!(["concat", ["get", "prefix"], "!", ["get", "name"]]));
         let f = feature(json!({"name":"x".repeat(MAX_BUILT_STRING)}));
-        let ctx = EvalCtx { feature: Some(&f), ..Default::default() };
+        let ctx = EvalContext { feature: Some(&f), ..Default::default() };
         assert!(e.label.as_ref().unwrap().evaluate(&f.properties).is_none());
         assert_eq!(e.try_evaluate(&ctx).unwrap_err(), e.eval_tree(&ctx).unwrap_err());
         let get = compile(json!(["get", "name"]));

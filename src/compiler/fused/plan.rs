@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 mod many;
 
 use super::{BoundDictionary, FILTERS, FilterBatch, enabled};
-use crate::GeometryType;
 use crate::hash::Map;
-use crate::{Dependencies, EvalCtx, Expr, Expression, FilterConstraints, Value};
+use crate::{CanonicalTileId, Environment, Feature, GeometryType};
+use crate::{Dependencies, EvalContext, Expr, Expression, FilterConstraints, Value};
 use alloc::{collections::BTreeMap, sync::Arc};
 use core::ops::Range;
 
@@ -18,15 +18,15 @@ use core::ops::Range;
 /// The caller selects layers by display zoom separately.
 ///
 /// ```
-/// use ml_style_vm::{EvalCtx, Feature, plan::FilterPlan, compile_filter};
+/// use ml_style_vm::{EvalContext, Feature, plan::FilterPlan, compile_filter};
 /// use serde_json::json;
 ///
 /// let roads = compile_filter(&json!(["step", ["zoom"], false, 14, ["has", "class"], 17, false]), None).unwrap();
 /// let plan = FilterPlan::compile(&[std::sync::Arc::new(roads)], 15.);
 /// assert_eq!(plan.zoom_range(), 14.0..17.0);
 /// let feature = Feature::default();
-/// let mut ctx = EvalCtx::new(&feature);
-/// ctx.globals.zoom = 16.;
+/// let mut ctx = EvalContext::new(&feature);
+/// ctx.set_zoom(16.);
 /// let mut results = [true];
 /// plan.evaluate(&ctx, &mut results);
 /// assert_eq!(results, [false]);
@@ -36,7 +36,7 @@ pub struct FilterPlan {
     filters: Vec<Arc<Expression>>,
     zooms: Range<f64>,
     common: Group,
-    dispatch: Option<(String, Map<Key, Group>)>,
+    dispatch: Option<(String, Map<Key, Arc<Group>>)>,
     batch_inputs: crate::sync::OnceLock<Option<many::Inputs>>,
 }
 
@@ -122,11 +122,72 @@ fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option
     best
 }
 
+// Layer scans keep their interval alive even after eviction.
+enum PlanRef<'a> {
+    Borrowed(&'a FilterPlan),
+    Shared(Arc<FilterPlan>),
+}
+
+impl PlanRef<'_> {
+    fn get(&self) -> &FilterPlan {
+        match self {
+            Self::Borrowed(plan) => plan,
+            Self::Shared(plan) => plan,
+        }
+    }
+}
+
 /// Worker-local dictionary bindings for one plan. Reuse across features and tiles.
 pub struct FilterScan<'a> {
-    plan: &'a FilterPlan,
+    worker: FilterWorker<'a>,
+    environment: Environment<'a>,
+    tile: Option<CanonicalTileId>,
+}
+
+impl<'a> FilterScan<'a> {
+    /// Set or clear the fallback tile for features with unbound geometry.
+    pub fn set_tile(&mut self, tile: impl Into<Option<CanonicalTileId>>) {
+        self.tile = tile.into();
+    }
+
+    fn context(&self) -> EvalContext<'a> {
+        let mut ctx = EvalContext::from(&self.environment);
+        ctx.canonical = self.tile;
+        ctx
+    }
+
+    /// Evaluate one feature in filter order, as in [FilterPlan::evaluate].
+    pub fn evaluate(&mut self, feature: &Feature, out: &mut [bool]) -> usize {
+        self.evaluate_with_state(feature, None, out)
+    }
+
+    /// Evaluate one feature with its current state.
+    pub fn evaluate_with_state<'f>(
+        &mut self,
+        feature: &'f Feature,
+        state: impl Into<Option<&'f crate::Object>>,
+        out: &mut [bool],
+    ) -> usize {
+        let mut ctx = self.context().with_feature(feature);
+        ctx.set_feature_state(state.into());
+        self.worker.evaluate(&ctx, out)
+    }
+
+    /// Evaluate features without feature state, as in [FilterPlan::evaluate_many].
+    /// Returns the number of rows copied within this call.
+    ///
+    /// # Panics
+    /// Panics unless the output has one boolean per feature and filter.
+    pub fn evaluate_many(&mut self, features: &[Feature], out: &mut [bool]) -> usize {
+        let ctx = self.context();
+        self.worker.evaluate_many(&ctx, features, out)
+    }
+}
+
+pub(crate) struct FilterWorker<'a> {
+    plan: PlanRef<'a>,
     cache: ScanCache,
-    many: Option<Box<many::Scratch<'a>>>,
+    many: Option<Box<many::Scratch>>,
 }
 
 #[derive(Default)]
@@ -144,10 +205,19 @@ impl ScanCache {
     }
 }
 
-impl FilterScan<'_> {
+impl FilterWorker<'_> {
+    pub(crate) fn shared(plan: Arc<FilterPlan>) -> Self {
+        Self { plan: PlanRef::Shared(plan), cache: ScanCache::default(), many: None }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn filter_plan(&self) -> &FilterPlan {
+        self.plan.get()
+    }
+
     /// Equivalent to [`FilterPlan::evaluate`] with worker-local MVT caches.
-    pub fn evaluate(&mut self, ctx: &EvalCtx, out: &mut [bool]) -> usize {
-        self.plan.evaluate_local(ctx, out, Some(&mut self.cache))
+    pub fn evaluate(&mut self, ctx: &EvalContext, out: &mut [bool]) -> usize {
+        self.plan.get().evaluate_local(ctx, out, Some(&mut self.cache))
     }
 }
 
@@ -157,9 +227,16 @@ impl FilterPlan {
         self.filters.len()
     }
 
-    /// Prepare a worker-local scan for repeated evaluation of individual features.
-    pub fn scan(&self) -> FilterScan<'_> {
-        FilterScan { plan: self, cache: ScanCache::default(), many: None }
+    /// Bind a worker to the environment’s filter zoom, or its display zoom if unset.
+    /// A zoom outside [Self::zoom_range] falls back to individual evaluation.
+    pub fn scan<'a>(&'a self, env: &Environment<'a>) -> FilterScan<'a> {
+        let mut environment = env.clone();
+        environment.globals.zoom = env.filter_zoom.unwrap_or(env.globals.zoom);
+        FilterScan { worker: self.worker(), environment, tile: None }
+    }
+
+    fn worker(&self) -> FilterWorker<'_> {
+        FilterWorker { plan: PlanRef::Borrowed(self), cache: ScanCache::default(), many: None }
     }
 
     /// Specialize zoom steps, rule out impossible filters, and group filters
@@ -195,17 +272,18 @@ impl FilterPlan {
                 }
             })
             .collect();
-        plan.dispatch = dispatch(&bounds, filters);
+
         let mut common: Vec<_> = bounds.iter().map(|c| !c.is_impossible()).collect();
-        if let Some((key, groups)) = &mut plan.dispatch {
+        if let Some((key, mut groups)) = dispatch(&bounds, filters) {
             for g in groups.values_mut() {
                 for &i in &g.indices {
                     common[i] = false;
                 }
                 // Compile each filter at most once. Shared candidates keep
                 // their original expressions and run only for matching values.
-                g.compile(filters, zoom, |i| matches!(bounds[i].property_values(key), Some([_])));
+                g.compile(filters, zoom, |i| matches!(bounds[i].property_values(&key), Some([_])));
             }
+            plan.dispatch = Some((key, groups.into_iter().map(|(k, g)| (k, Arc::new(g))).collect()));
         }
         plan.common.indices.extend((0..filters.len()).filter(|&i| common[i]));
         plan.common.compile(filters, zoom, |_| true);
@@ -228,12 +306,12 @@ impl FilterPlan {
     ///
     /// # Panics
     /// Panics if the output length differs from the number of input expressions.
-    pub fn evaluate(&self, ctx: &EvalCtx, out: &mut [bool]) -> usize {
+    pub fn evaluate(&self, ctx: &EvalContext, out: &mut [bool]) -> usize {
         self.evaluate_local(ctx, out, None)
     }
-    fn evaluate_local(&self, ctx: &EvalCtx, out: &mut [bool], mut cache: Option<&mut ScanCache>) -> usize {
+    fn evaluate_local(&self, ctx: &EvalContext, out: &mut [bool], mut cache: Option<&mut ScanCache>) -> usize {
         assert_eq!(out.len(), self.filters.len());
-        let z = ctx.globals.zoom;
+        let z = ctx.environment.globals.zoom;
         let Some(feature) = ctx.feature.filter(|_| z.is_finite() && self.zooms.contains(&z)) else {
             for (i, (f, dst)) in self.filters.iter().zip(out).enumerate() {
                 *dst = matches!(
@@ -272,7 +350,7 @@ impl Group {
     fn run(
         &self,
         filters: &[Arc<Expression>],
-        ctx: &EvalCtx,
+        ctx: &EvalContext,
         feature: &crate::Feature,
         out: &mut [bool],
         mut cache: Option<&mut ScanCache>,
@@ -284,7 +362,7 @@ impl Group {
             // filter therefore identifies the batch across the whole plan.
             let local = cache.as_deref_mut().map(|c| ScanCache::slot(&mut c.batches, self.indices[range.start]));
             let mask = batch.run(
-                ctx.globals.zoom,
+                ctx.environment.globals.zoom,
                 feature.geometry_type.map(GeometryType::as_str),
                 &feature.properties,
                 local,
@@ -322,6 +400,15 @@ mod wire_schema {
         0 => Null, 1 => Boolean(a), 2 => Number(a), 3 => String(a),
     });
     record!(Group { indices, batches });
+    impl Wire for Arc<Group> {
+        fn put(&self, w: &mut Writer) -> Result<()> {
+            w.put(self.as_ref())
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self> {
+            r.claim(core::mem::size_of::<Group>())?;
+            Ok(Arc::new(r.get()?))
+        }
+    }
     impl Wire for FilterPlan {
         fn put(&self, w: &mut Writer) -> Result<()> {
             w.put(&self.filters)?;
@@ -337,7 +424,8 @@ mod wire_schema {
                 dispatch: r.get()?,
                 batch_inputs: Default::default(),
             };
-            for g in core::iter::once(&plan.common).chain(plan.dispatch.iter().flat_map(|(_, groups)| groups.values()))
+            for g in core::iter::once(&plan.common)
+                .chain(plan.dispatch.iter().flat_map(|(_, groups)| groups.values().map(Arc::as_ref)))
             {
                 if g.indices.iter().any(|&i| i >= plan.filters.len()) {
                     return Err(Corrupt);

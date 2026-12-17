@@ -1,6 +1,6 @@
 #![cfg(feature = "archive")]
 use ml_style_vm::{
-    EvalCtx, Feature, GeometryType, Properties, Value,
+    EvalContext, Feature, GeometryType, Properties, Value,
     analysis::PropertyKeys,
     archive::{Archive, ArchiveBuilder, ArchiveError},
     plan::{FilterBatch, FilterPlan, LineProgram, PartialLinePlan},
@@ -55,7 +55,7 @@ fn shared_plans() {
     let bits = batch.evaluate(5., GeometryType::LineString, &props);
     assert_eq!(batch.slots().map(|s| bits.get(s)).collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
     let f = Feature::new(props);
-    let ctx = EvalCtx::at_zoom(5.).with_feature(&f);
+    let ctx = EvalContext::at_zoom(5.).with_feature(&f);
     let mut mask = [false; 2];
     out.filter_plans[0].evaluate(&ctx, &mut mask);
     assert_eq!(mask, [true, false]);
@@ -110,6 +110,6 @@ fn string_match_rebuilds_its_index_after_restore() {
     for (class, expected) in [("key-95", 1.), ("other", 2.), ("missing", 3.)] {
         let Value::Object(props) = Value::from_json(&json!({"class":class})) else { unreachable!() };
         let f = Feature::new(Properties::Object(props));
-        assert_eq!(restored.expressions[id as usize].evaluate(&EvalCtx::new(&f)).as_f64(), Some(expected));
+        assert_eq!(restored.expressions[id as usize].evaluate(&EvalContext::new(&f)).as_f64(), Some(expected));
     }
 }

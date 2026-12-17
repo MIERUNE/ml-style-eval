@@ -1,4 +1,4 @@
-use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_vm::{EvalContext, Feature, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use std::sync::Arc;
 fn literal_collator_is_shared_and_preserves_options() {
     let expr =
         compile_expression(&json!(["collator", {"locale":"en-GB", "case-sensitive":true}]), &Json::Null, None).unwrap();
-    let ctx = EvalCtx::default();
+    let ctx = EvalContext::default();
     let Value::Collator(a) = expr.try_evaluate(&ctx).unwrap() else { panic!() };
     let Value::Collator(b) = expr.try_evaluate(&ctx).unwrap() else { panic!() };
     assert!(Arc::ptr_eq(&a, &b));
@@ -26,7 +26,7 @@ fn dynamic_collator_reads_each_feature() {
     for (flag, name) in [(false, "en-GB"), (true, "en-US")] {
         let Value::Object(props) = Value::from_json(&json!({"locale": name,"flag":flag})) else { unreachable!() };
         let f = Feature::new(Properties::Object(props));
-        let ctx = EvalCtx::default().with_feature(&f);
+        let ctx = EvalContext::default().with_feature(&f);
         let Value::Collator(c) = expr.try_evaluate(&ctx).unwrap() else { panic!() };
         assert_eq!(c.case_sensitive, flag);
         assert_eq!(c.resolved_locale(), name);

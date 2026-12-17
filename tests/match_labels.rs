@@ -1,4 +1,4 @@
-use ml_style_vm::{EvalCtx, Feature, Properties, Value, compile_expression};
+use ml_style_vm::{EvalContext, Feature, Properties, Value, compile_expression};
 use serde_json::{Value as Json, json};
 
 #[test]
@@ -26,7 +26,7 @@ fn match_preserves_arm_mapping_after_sorting() {
         for (n, expected) in [(-1, "one"), (0, "many"), (1753, "many"), (4095, "many"), (4096, "other")] {
             let Value::Object(props) = Value::from_json(&json!({"k":label(n)})) else { unreachable!() };
             let f = Feature::new(Properties::Object(props));
-            let ctx = EvalCtx::default().with_feature(&f);
+            let ctx = EvalContext::default().with_feature(&f);
             assert_eq!(expr.evaluate(&ctx).as_str(), Some(expected));
         }
     }

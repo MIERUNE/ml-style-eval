@@ -1,5 +1,5 @@
 //! The native and wasm32 runners use the same expressions, features and timing loop.
-use ml_style_vm::{EvalCtx, Expression, Feature, Properties, TagTable, Value, compile_expression};
+use ml_style_vm::{EvalContext, Expression, Feature, Properties, TagTable, Value, compile_expression};
 use serde_json::{Value as Json, json};
 use std::{hint::black_box, sync::Arc};
 
@@ -219,8 +219,8 @@ impl Backend {
     }
 }
 
-fn context(data: &[Feature], i: usize) -> EvalCtx<'_> {
-    EvalCtx::at_zoom(8. + (i % 645) as f64 / 80.).with_feature(&data[i % data.len()])
+fn context(data: &[Feature], i: usize) -> EvalContext<'_> {
+    EvalContext::at_zoom(8. + (i % 645) as f64 / 80.).with_feature(&data[i % data.len()])
 }
 
 fn check(e: &Expression, data: &[Feature], dictionary: bool) {

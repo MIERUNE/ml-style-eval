@@ -13,6 +13,19 @@ as string literals, so the same input is always true.
 Use `ml_style_vm::plan` for repeated evaluation. Share a plan across workers and
 create one scan per worker. Choose `FilterPlan` for boolean decisions,
 `PropertyPlan` for selected values, or `LayerPlan` for properties of matching layers.
+
+`Globals` holds zoom, pitch, bearing and global state. An `Environment` adds
+image resources and an optional filter zoom. Use `EvalContext::from(&env)` for
+individual evaluations and single-expression scans. Filter, property and layer
+plans bind the environment once with `plan.scan(&env)`. Pass the feature to
+`scan.evaluate` or the feature and its state to `scan.evaluate_with_state`.
+Filter and layer scans honor `env.filter_zoom` for filters. Properties use the
+display zoom. Changing the original environment leaves existing scans intact.
+A borrowed image lookup can still return different answers on successive calls.
+
+Set sample inputs (`line_progress`, `heatmap_density`, `elevation` and
+`accumulated`) on the individual context or property scan before each sample.
+
 `Expression::explain()` returns `analysis::ExpressionInfo`. Its `ExecutionPath`
 is the static plan (`Constant`, `Compiled` or `Interpreted`) before runtime
 fallbacks, zoom specialization and caching. A compiled expression can still fall
@@ -20,26 +33,25 @@ back to the interpreter for some inputs.
 
 ## Evaluate expressions at a fixed zoom
 
-`Globals::default()`, `EvalCtx::default()` and `EvalCtx::new(&feature)` use zoom 0.
-Use `EvalCtx::at_zoom(z).with_feature(&feature)` to specify the camera zoom.
+`Globals::default()`, `EvalContext::default()` and `EvalContext::new(&feature)` use zoom 0.
+Use `EvalContext::at_zoom(z).with_feature(&feature)` to specify the camera zoom.
 Pass `f64::NAN` only when the zoom is unspecified.
 
-When evaluating many features at one zoom, call `let prepared = expression.prepare_zoom(zoom);` once and reuse `prepared.evaluate(&ctx)`. Keep setting `ctx.globals.zoom` to the actual zoom. For supported composite expressions the compiler selects active steps and precomputes numeric interpolation factors. A different zoom uses the original expression. Preparing a program has a cost, so measure setup separately for small batches.
-
-When the zoom changes, call `prepare_zoom` on the same expression again. Supported `step` and numeric `interpolate` expressions compile each visited stop interval once. For interpolation, each handle stores its own factor. Programs stay with the expression and can be reused when returning to a previous interval. Memory use grows with the number of visited intervals. Expressions that also read zoom in their outputs use the existing per-zoom path.
-
-For zoom color curves with compatible `match` or `case` branches, prepared handles share one program that selects a color by feature attributes. Each handle stores the colors interpolated at its own zoom.
+Call `expression.scan()` or `property.scan()` once per worker. Pass the current
+`EvalContext` to each evaluation. The scan specializes composite expressions
+on first use and refreshes them when the zoom changes. Supported steps and
+numeric interpolations share compiled intervals across scans.
 
 Use `Expression::try_evaluate` for runtime errors and `Expression::evaluate` for fallback values. Inspect `is_feature_constant`, `is_zoom_constant` and `needs_geometry` when planning evaluation. Other inputs such as feature state and available images can also affect results.
 
-`PropValue`, `PreparedProperty` and `PreparedPropertyScan` also provide `try_evaluate`. They return expression errors directly. A legacy function that selects its own default returns that value in `Ok`.
+`PropValue` and `ExpressionScan` also provide `try_evaluate`. They return expression errors directly. A legacy function that selects its own default returns that value in `Ok`.
 
 When supplying a property specification to `compile_expression` or `compile_property_expression`, keep numeric defaults and numeric array elements within the inclusive `minimum` and `maximum` bounds. Errors point to `default` or the offending array element.
 
-For multiple layers, `Document::prepare_zoom` specializes each shared composite expression once across filters, paint, and layout. Resolve the handles outside the feature loop. For a single expression, `Expression::prepare_zoom` avoids scanning the other layers.
+For a filter and one property, keep both scans outside the feature loop.
 
 ```rust
-use ml_style_vm::{EvalCtx, Feature, Object, Properties, Value, style::{Document, Paint}};
+use ml_style_vm::{EvalContext, Feature, Object, Properties, Value, style::{Document, Paint}};
 use serde_json::json;
 
 let doc = Document::parse(json!({"version": 8,
@@ -50,37 +62,18 @@ let doc = Document::parse(json!({"version": 8,
     "paint": {"line-width": ["interpolate", ["linear"], ["zoom"], 10, 1, 14, ["get", "width"]]}
 }]})).unwrap();
 let layer = &doc.layers()[0];
-let prepared = doc.prepare_zoom(12.);
-let filter = prepared.expression(layer.filter().unwrap());
-let width = prepared.property(layer.paint(Paint::LineWidth));
+let mut filter = layer.filter().unwrap().scan();
+let mut width = layer.paint(Paint::LineWidth).scan();
 let props = Object::from_iter([("class".into(), Value::from("primary")), ("width".into(), Value::Number(5.))]);
 let road = Feature::new(Properties::Object(props.into()));
-let ctx = EvalCtx::at_zoom(12.).with_feature(&road);
+let ctx = EvalContext::at_zoom(12.).with_feature(&road);
 assert!(filter.evaluate(&ctx).is_truthy());
 assert_eq!(width.evaluate(&ctx).as_f64(), Some(3.));
 ```
 
-The prepared handles borrow the original expressions. A different zoom, an unsupported expression, or a non-finite preparation zoom uses ordinary evaluation. Constants and legacy functions retain their original behavior. Source expressions and separately built filter batches and line programs are outside the document's prepared view.
-
-For MVT features, direct `evaluate()` calls can compete for the same program's dictionary cache. The evaluator tries to acquire the lock without waiting. If the mapping is busy, evaluation can fall back to the expression tree.
-
-For zoom color curves with compatible `match` or `case` branches, `Expression::scan()` and `PartialLinePlan::scan()` remember the last zoom and color for each selected branch. Reuse a scan across features at the same zoom to avoid repeated interpolation. A zoom change recomputes each color when its branch is next selected.
-
-Use `PreparedProperty::scan()` or `PreparedExpression::scan()` once per worker. Each scan shares the compiled code and keeps separate dictionary mappings for the specialized and original programs. Switching zooms or tiles does not require creating a new scan.
-
-```rust
-use ml_style_vm::{EvalCtx, Feature, style::PreparedProperty};
-
-fn widths(width: &PreparedProperty<'_>, features: &[Feature], zoom: f64) -> Vec<f64> {
-    let mut scan = width.scan();
-    let mut ctx = EvalCtx::default();
-    ctx.globals.zoom = zoom;
-    features.iter().map(|feature| {
-        ctx.set_feature(feature);
-        scan.evaluate(&ctx).as_f64().unwrap()
-    }).collect()
-}
-```
+Scans share compiled code and keep dictionary mappings local to each worker.
+You can reuse a scan when switching tiles or zooms. For several properties or
+layers, use a `PropertyPlan` or `LayerPlan` to share work across expressions.
 
 ## Inspect evaluation inputs
 
@@ -108,13 +101,13 @@ assert!(!inputs.intersects(D::GEOMETRY | D::FEATURE_ID));
 
 `Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The script support flag records a request for host capabilities, which the current evaluator assumes are available.
 
-Symbol layer filters can read `["pitch"]` and `["bearing"]` from `ctx.globals.pitch` and `ctx.globals.bearing` in degrees. Both default to zero. Standalone filters accept both operators. `StyleCompiler` reports an error for other layer types or for paint and layout properties. When caching filter results, include the camera angles indicated by `Dependencies::PITCH` and `Dependencies::BEARING`.
+Symbol layer filters can read `["pitch"]` and `["bearing"]` from `ctx.globals().pitch` and `ctx.globals().bearing` in degrees. Both default to zero. Standalone filters accept both operators. `StyleCompiler` reports an error for other layer types or for paint and layout properties. When caching filter results, include the camera angles indicated by `Dependencies::PITCH` and `Dependencies::BEARING`.
 
 ### Supply tile coordinates
 
 For `within` and `distance`, pass the source layer's extent and canonical tile ID to
 `Feature::with_tile_geometry`. Both this method and `with_geojson_geometry` bind the tile ID to the coordinates.
-`EvalCtx::with_canonical` only supplies a fallback for raw coordinates from `with_geometry`.
+`EvalContext::with_canonical` only supplies a fallback for raw coordinates from `with_geometry`.
 An extent of zero is invalid. The builder scales each point in place to an
 extent of 8192, preserving fractional values and coordinates outside the tile.
 Use `Feature::with_geometry` for coordinates already in those units.
@@ -123,14 +116,14 @@ Use `GeometryType::from_mvt(code)` for a tile geometry code. Code zero maps to
 maps multi-part geometries to the type of their parts.
 
 ```rust
-use ml_style_vm::{CanonicalTileId, EvalCtx, Feature, GeometryType, compile_expression};
+use ml_style_vm::{CanonicalTileId, EvalContext, Feature, GeometryType, compile_expression};
 use serde_json::json;
 use std::num::NonZeroU32;
 
 let feature = Feature::default()
     .with_geometry_type(GeometryType::Point)
     .with_tile_geometry(vec![vec![[2048., 2048.]]], NonZeroU32::new(4096).unwrap(), CanonicalTileId { z: 0, x: 0, y: 0 });
-let ctx = EvalCtx::new(&feature);
+let ctx = EvalContext::new(&feature);
 let distance = compile_expression(
     &json!(["distance", {"type": "Point", "coordinates": [0, 0]}]),
     &json!({"type": "number"}),
@@ -218,7 +211,7 @@ The analysis handles direct zoom comparisons, zoom steps, property equality, num
 Use `FilterPlan` when many features share the same set of filters and filter zoom. Select layers for one source layer first. The plan shares ownership of the expressions via `Arc` and can outlive the document. Reuse the plan and the output buffer across features and tiles.
 
 ```rust
-use ml_style_vm::{EvalCtx, Feature, plan::FilterPlan, Properties, Value, compile_filter};
+use ml_style_vm::{Environment, Feature, plan::FilterPlan, Properties, Value, compile_filter};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -231,28 +224,25 @@ let features = ["path", "primary"].map(|class| {
     Feature::new(Properties::Object(props))
 });
 let plan = FilterPlan::compile(&filters, zoom);
-let mut ctx = EvalCtx::default();
-ctx.globals.zoom = zoom;
+let env = Environment::at_zoom(zoom);
 
 // Allocate a separate scan and output buffer per worker.
-let mut scan = plan.scan();
+let mut scan = plan.scan(&env);
 let mut results = vec![false; filters.len()];
 for feature in &features {
-    ctx.set_feature(feature);
-    scan.evaluate(&ctx, &mut results);
+    scan.evaluate(feature, &mut results);
     assert_eq!(results.iter().filter(|&&hit| hit).count(), 1);
 }
 
 // Or evaluate all features with the same context, one row per feature.
-ctx.set_feature(None);
 let mut rows = vec![false; features.len() * filters.len()];
-plan.evaluate_many(&ctx, &features, &mut rows);
+scan.evaluate_many(&features, &mut rows);
 assert_eq!(rows, [false, true, true, false]);
 ```
 
-For MVT input, `Expression::scan()`, `PreparedExpression::scan()`, `PreparedProperty::scan()`, and `FilterPlan::scan()` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` and `LineProgram::batch` already use local mappings.
+For MVT input, `Expression::scan()`, `PropValue::scan()`, and `FilterPlan::scan(&env)` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` and `LineProgram::batch` already use local mappings.
 
-The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `plan.dispatch_key()` reports that property. Dynamic state, unsupported expressions and failed guards use the original evaluation context. `evaluate_many` ignores the feature and feature state in the supplied context. For per-feature state, use a scan and call `ctx.set_feature_with_state(feature, state)` before each evaluation. Calling `ctx.set_feature(feature)` clears previous state. `evaluate` returns the number of decisions made without individual evaluation.
+The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `plan.dispatch_key()` reports that property. For per-feature state, use `scan.evaluate_with_state(feature, state, &mut results)`. The bulk operation evaluates features without feature state. `evaluate` returns the number of decisions made without individual evaluation.
 
 When an entire source layer shares one context, `evaluate_many` writes a row of filter results per feature. It can reuse rows within a run of MVT features that share a dictionary and have identical inputs to the filters. The return value counts copied rows. For chunked input, reuse a `FilterScan` and call `scan.evaluate_many` with
 a buffer of `chunk.len() * plan.filter_count()` booleans. Dictionary bindings
@@ -276,7 +266,7 @@ the selection and shares the compiled expressions. It can be stored alongside
 the document or retained after the document is dropped.
 
 ```rust
-use ml_style_vm::{EvalCtx, Feature, Properties, Value, style::{Document, Paint}};
+use ml_style_vm::{Feature, Properties, Value, style::{Document, Paint}};
 use serde_json::json;
 
 let doc = Document::parse(json!({"version": 8,
@@ -285,12 +275,12 @@ let doc = Document::parse(json!({"version": 8,
     "circle-radius":["number",["get","size"],2], "circle-opacity":0.8
 }}]})).unwrap();
 let plan = doc.layers()[0].prepare_properties([Paint::CircleRadius, Paint::CircleOpacity]).unwrap();
-let mut scan = plan.scan(12.);
+let env = ml_style_vm::Environment::at_zoom(12.);
+let mut scan = plan.scan(&env);
 let feature = Feature::new(Properties::Object(
     [("size".into(), Value::Number(6.))].into_iter().collect::<ml_style_vm::Object>().into()
 ));
-let ctx = EvalCtx::at_zoom(12.).with_feature(&feature);
-let row = scan.evaluate(&ctx);
+let row = scan.evaluate(&feature);
 assert_eq!(row[0].as_f64(), Some(6.));
 assert_eq!(row[1].as_f64(), Some(0.8));
 ```
@@ -299,20 +289,24 @@ Output order follows the request, including duplicate keys. Consume the returned
 slice before the next call. Keep one scan per worker. It shares identical scalar
 program results within a row and caches zoom-only results at the prepared zoom.
 For MVT features it can also reuse a result for the same dictionary value of a
-single attribute. A table change resets those entries. Other zooms use the
-actual context. Supply feature state and image lookups on that context.
+single attribute. A table change resets those entries. Create a new scan for a different
+zoom, global state or image lookup. Use `scan.evaluate_with_state(&feature, &state)`
+for per-feature state and `scan.set_tile(tile)` for unbound geometry. Set sample
+inputs such as `scan.line_progress` before evaluating a gradient.
 
 ## Evaluate a group of layers
 
 Group layers by source and source-layer, then select visible layers for the
-display zoom. The plan evaluates shared filters once, visits matches in style
-order and applies filter-specific paint simplifications only to those matches.
+display zoom. Use `LayerPlan::from_layers` for ordinary layers. If you already
+have `compile_filtered()` results, `LayerPlan::new` also uses the paint
+simplifications for matching features. The plan visits matches in input order.
+It shares repeated filters except those that need independent image lookups.
 The callback receives the index in the input group and a temporary row of
 values. Skipped layers retain their positions. The plan can outlive the layers,
 so a renderer can keep its own array of drawing commands in the same order.
 
 ```rust
-use ml_style_vm::{EvalCtx, Feature, plan::LayerPlan, style::{Paint, StyleCompiler}};
+use ml_style_vm::{Environment, Feature, plan::LayerPlan, style::{Paint, StyleCompiler}};
 use serde_json::json;
 
 let input = json!({"layers":[
@@ -320,38 +314,53 @@ let input = json!({"layers":[
      "paint":{"line-width":["interpolate",["linear"],["zoom"],12,4,13,8]}},
     {"id":"inner","type":"line","filter":["has","name"],"paint":{"line-width":3}}
 ]});
-let layers = StyleCompiler::new(&input).compile_filtered();
-let plan = LayerPlan::new(&layers, [Paint::LineWidth], 12.).unwrap();
-let mut scan = plan.scan(12.5).with_filter_zoom(12.);
+let layers = StyleCompiler::new(&input).compile();
+let plan = LayerPlan::from_layers(&layers, [Paint::LineWidth]).unwrap();
+let env = Environment::at_zoom(12.5).with_filter_zoom(12.);
+let mut scan = plan.scan(&env);
 let feature = Feature::default();
-let ctx = EvalCtx::at_zoom(12.5).with_feature(&feature);
+
 let mut ids = Vec::new();
-scan.evaluate(&ctx, |index, row| {
-    ids.push(layers[index].layer().id().to_owned());
+scan.evaluate(&feature, |index, row| {
+    ids.push(layers[index].id().to_owned());
     assert_eq!(row[0].as_f64(), Some(6.));
-});
+}).unwrap();
 assert_eq!(ids, ["base"]);
 
 let features = [Feature::default(), Feature::default()];
 let mut hits = Vec::new();
-scan.evaluate_many(&ctx, &features, |feature, layer, row| {
+scan.evaluate_many(&features, |feature, layer, row| {
     hits.push((feature, layer, row[0].as_f64()));
-});
+}).unwrap();
 assert_eq!(hits, [(0, 0, Some(6.)), (1, 0, Some(6.))]);
 ```
 
-The base layer passes the filter at tile zoom 12. Its width is 6 at display zoom 12.5. Without `with_filter_zoom(12.)`, the filter would run at 12.5 and exclude the layer. The zoom arguments to `LayerPlan::new` and `plan.scan` prepare filters and properties respectively. By default, both use the actual context zoom at evaluation time.
+The base layer passes the filter at tile zoom 12. Its width is 6 at display zoom 12.5. Without `with_filter_zoom(12.)`, the filter would run at 12.5 and exclude the layer.
 
-Every layer must support every requested key. If a key is unavailable,
-`LayerPlan::new` and `LayerPlan::from_layers` return a `plan::LayerPlanError`.
-Its `layer_index` counts from zero in the supplied group, which may be a subset
-of the document. Use `layer_id` and `property` to identify the failing request.
+The [MapLibre Style Spec](https://maplibre.org/maplibre-style-spec/layers/#filter) evaluates layer filters at integer zooms. For GL JS vector tiles, pass the tile's `overscaledZ` to `with_filter_zoom`. The display zoom alone cannot determine this value. Setting the geometry tile with `scan.set_tile` does not change the filter zoom.
 
-Bulk calls visit features in slice order and matching layers in plan order. The slice replaces the context's feature. Clear any feature state with `ctx.set_feature_state(None)` before calling `evaluate_many`. Debug builds flag leftover state with an assertion, and release builds ignore it. For per-feature state, use `ctx.set_feature_with_state` and `scan.evaluate` in a loop.
+The layer plan selects a filter program when you create the scan. Scans in the same zoom interval can share it. A direct zoom read in one filter can restrict reuse for the entire group to a single zoom value. Each plan currently keeps the four most recently used intervals. Cycling through five distinct intervals can therefore rebuild the filter program on every scan. Eviction leaves existing scans valid.
+
+On native targets with `std`, workers can wait briefly for a cache lookup. Compilation happens outside the lock, so concurrent first scans can still build the same program. WebAssembly and `no_std` builds use nonblocking lookups.
+
+A scan owns a snapshot of its environment, including global state and image resources. Create a new scan when the display zoom or state changes. Image lookups still run in evaluation order on every check.
+
+Every layer must support every requested key. Construction returns a
+`LayerPlanError` identifying the layer and key for unavailable properties
+and expressions requiring sample inputs such as `line-progress`. Evaluate
+these individually with `EvalContext`.
+
+Bulk calls visit features in slice order and matching layers in plan order.
+Plans reading feature state reject bulk calls. Use
+`scan.evaluate_with_state(&feature, &state, visit)` for individual states.
+`scan.evaluate(&feature, visit)` evaluates with no feature state.
+For spatial expressions, use `scan.set_tile(tile)` when the feature does
+not carry its own tile ID. Pass `None` to clear the fallback. The scan
+checks these inputs before emitting any rows.
 
 For batches of line features, `LayerScan::evaluate_many` can reuse matching layers and paint values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
 
-Use `plan.scan(zoom).with_cache_budget(512 * 1024)` for a larger budget or `.with_cache_budget(0)` to disable cross-tile reuse. Reuse within a single batch remains enabled.
+Use `plan.scan(&env).with_cache_budget(512 * 1024)` for a larger budget or `.with_cache_budget(0)` to disable cross-tile reuse. Reuse within a single batch remains enabled.
 An image lookup callback preserves the single-feature evaluation order.
 
 The plan accepts one set of keys common to every selected layer. Build separate groups
@@ -362,7 +371,8 @@ renderer-specific token substitution.
 
 Compiled documents and layers are read-only. Use `doc.layers()` to borrow layers in compilation order and `doc.global_state()` to inspect the bound state. Consume the document with `doc.into_parts()` to move resources such as inline GeoJSON into a renderer. The resulting `CompiledLayers` preserves the same order as `StyleCompiler::compile()`. When moving layers into another collection, keep this order if you use `layout_group_index()` or `layout_zoom_group_index()` as indices.
 
-Use `IncrementalCompiler` for edits to a style with the built-in reference.
+Keep the original JSON in your application and edit it there. Use `IncrementalCompiler` to retain the lookup table across successive edits
+and collect diagnostics even when a revision contains errors.
 Supply the complete new JSON on each update. The compiler validates each
 revision and rebuilds metadata, layer references, groups and root properties.
 It retains successful filter and property expressions from the preceding
@@ -392,7 +402,7 @@ assert_eq!(second.layers()[0].id(), "renamed");
 Like `Document::parse_with_diagnostics`, an update returns a document even
 on validation errors. Check the diagnostics before replacing the displayed
 document. Old documents remain usable. Rebuild plans for the new layers.
-Use `LayerPlan::from_layers(second.layers(), keys, zoom)` to scan an updated
+Use `LayerPlan::from_layers(second.layers(), keys)` to scan an updated
 document directly. For a single load, `Document::parse` avoids retaining
 the revision cache.
 
@@ -489,14 +499,16 @@ existing shared string. The dictionary itself owns its entries.
 
 Both `Properties::Object` and `Properties::Tags` can use the same bytecode evaluator. The compiler keeps the expression tree for unsupported expressions and for inputs that fail runtime checks. No VM-specific setup is required.
 
-For zoom-dependent color interpolation, the VM can select a branch once when the nonconstant stops use the same `match` input and labels with literal colors. At a fixed zoom, `prepare_zoom` can precompute the interpolated color for each branch.
+For zoom-dependent color interpolation, the VM can select a branch once when the nonconstant stops use the same `match` input and labels with literal colors. At a fixed zoom, a scan can precompute the interpolated color for each branch.
 
-The VM can also select literal arrays and fixed image names. An explicit `image` checks `EvalCtx::image_lookup` on each evaluation, falling back to `EvalCtx::available_images` when no callback is set. Set `ctx.image_lookup = Some(&|name| sprites.contains_key(name))` before calling `property.evaluate(&ctx)` to query a sprite dictionary directly. An implicit conversion from a string leaves the image marked unavailable. Image fallbacks using `coalesce` retain the tree evaluator's handling of unavailable names.
+The VM can also select literal arrays and fixed image names. An explicit `image` checks `Environment::image_lookup` on each evaluation, falling back to `Environment::available_images` when no callback is set. Use `let lookup = |name: &str| sprites.contains_key(name);` and `ctx.with_image_lookup(&lookup)` before calling `property.evaluate(&ctx)` to query a sprite dictionary directly. An implicit conversion from a string leaves the image marked unavailable. Image fallbacks using `coalesce` retain the tree evaluator's handling of unavailable names.
 
 By default, `StyleCompiler` and `Document` bind the values declared in the style's `state` table. The VM can embed these constants. To change state between evaluations, compile layers with `StyleCompiler::with_dynamic_global_state()`. For each key, the context takes precedence over the declared default. An explicit null overrides the default. A key missing from both sources yields null.
 
+For a `LayerPlan`, create a fresh scan when overrides change. Individual expression and property scans read the current context on each call.
+
 ```rust
-use ml_style_vm::{EvalCtx, GlobalState, style::{Paint, StyleCompiler}};
+use ml_style_vm::{EvalContext, GlobalState, style::{Paint, StyleCompiler}};
 use serde_json::json;
 
 let style = json!({
@@ -508,9 +520,11 @@ let style = json!({
 let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile();
 let width = layers[0].paint(Paint::LineWidth);
 let overrides = GlobalState::from_values(&json!({"width": 6}))?;
-let ctx = EvalCtx::at_zoom(12.);
+let ctx = EvalContext::at_zoom(12.);
 assert_eq!(width.evaluate(&ctx).as_f64(), Some(3.));
-assert_eq!(width.evaluate(&ctx.with_global_state(overrides)).as_f64(), Some(6.));
+let mut property = width.scan();
+let ctx = ctx.with_global_state(overrides);
+assert_eq!(property.evaluate(&ctx).as_f64(), Some(6.));
 # Ok::<(), ml_style_vm::ParseErrors>(())
 ```
 

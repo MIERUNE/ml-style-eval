@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Feature, Properties, Value, analysis::FilterConstraints, analysis::PropertyKeys, compile_filter,
+    EvalContext, Feature, Properties, Value, analysis::FilterConstraints, analysis::PropertyKeys, compile_filter,
     style::Document,
 };
 use serde_json::{Value as J, json};
@@ -116,9 +116,9 @@ fn every_successful_evaluation_is_included() {
                     ] {
                         let Value::Object(obj) = Value::from_json(&props) else { unreachable!() };
                         let feature = Feature::new(Properties::Object(obj));
-                        let mut ctx = EvalCtx::default().with_feature(&feature);
+                        let mut ctx = EvalContext::default().with_feature(&feature);
                         for z in [0., 8f64.next_down(), 8., 8f64.next_up(), 23.] {
-                            ctx.globals.zoom = z;
+                            ctx.set_zoom(z);
                             if matches!(filter.evaluate(&ctx), Value::Bool(true)) {
                                 assert!(c.zoom_ranges().iter().any(|r| r.contains(&z)), "{input} at {z}");
                                 if let Some(values) = c.property_values("x") {

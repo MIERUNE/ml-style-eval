@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Feature, Properties, Value, compile_expression, convert_token_string, style::resolve_tokens,
+    EvalContext, Feature, Properties, Value, compile_expression, convert_token_string, style::resolve_tokens,
 };
 use serde_json::{Value as Json, json};
 
@@ -11,7 +11,7 @@ fn feature(properties: Json) -> Feature {
 #[test]
 fn expanded_templates_agree_with_direct_substitution() {
     let data = feature(json!({"name":"Tokyo","名称":"東京","n":4}));
-    let ctx = EvalCtx::default().with_feature(&data);
+    let ctx = EvalContext::default().with_feature(&data);
     for text in ["{{名称}}", "x {}{name}{n} / {missing}", "{n}", "{name", "{a{n}b}"] {
         let expression = compile_expression(&convert_token_string(text), &json!({"type":"string"}), None).unwrap();
         let result = expression.try_evaluate(&ctx).unwrap();
@@ -40,11 +40,11 @@ fn conflicting_stops_stay_on_the_direct_evaluator() {
             "layers":[{"id":"road","type":"line","source":"r","source-layer":"r","paint":{"line-width":f}}]});
         let document = Document::parse(style.clone()).unwrap();
         let width = document.layers()[0].paint("line-width");
-        assert_eq!(width.evaluate(&EvalCtx::at_zoom(z)).as_f64(), Some(expected));
+        assert_eq!(width.evaluate(&EvalContext::at_zoom(z)).as_f64(), Some(expected));
         let errors = convert_function(&f, &number_spec()).unwrap_err();
         assert_eq!(errors[0].path, format!("stops[{index}][0]"));
         let compiled = compile_property_expression(&f, &number_spec(), None).unwrap();
-        assert_eq!(compiled.evaluate(&EvalCtx::at_zoom(z)).as_f64(), Some(converted));
+        assert_eq!(compiled.evaluate(&EvalContext::at_zoom(z)).as_f64(), Some(converted));
         migrate(&mut style);
         assert_eq!(style["layers"][0]["paint"]["line-width"], f);
     }

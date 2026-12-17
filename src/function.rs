@@ -7,7 +7,7 @@ use crate::expr::{self, Interpolation};
 use crate::hash::HashMap;
 use crate::spec::EnumValues;
 use crate::value::{Formatted, ResolvedImage, js_number_to_string};
-use crate::{EvalCtx, Spec, Value};
+use crate::{EvalContext, Spec, Value};
 use alloc::borrow::ToOwned;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -282,8 +282,8 @@ impl LegacyFunction {
         }
     }
 
-    pub fn evaluate(&self, ctx: &EvalCtx) -> Value {
-        let (zoom, feature) = (ctx.globals.zoom, ctx.feature);
+    pub fn evaluate(&self, ctx: &EvalContext) -> Value {
+        let (zoom, feature) = (ctx.environment.globals.zoom, ctx.feature);
         let input = || feature?.properties.get(self.property()?);
         match &self.domain {
             Domain::Camera(table) => table.evaluate(&Value::Number(zoom), self.base, self),

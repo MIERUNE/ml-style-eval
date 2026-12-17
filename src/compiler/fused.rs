@@ -3,7 +3,7 @@
 use super::{Arena, Bin, Boolean, CAP, Choice, Function, InputLayout, NodeId, Number, Op, Type, count, mode};
 use crate::GeometryType;
 use crate::property::PropertyRepr;
-use crate::{Dependencies, EvalCtx, Expression, Feature, PropValue, Properties, Value};
+use crate::{Dependencies, EvalContext, Expression, Feature, PropValue, Properties, Value};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -11,6 +11,7 @@ use super::tile_inputs::BoundDictionary;
 mod line_batch;
 pub use line_batch::LineBatch;
 mod plan;
+pub(crate) use plan::FilterWorker;
 pub use plan::{FilterPlan, FilterScan};
 
 /// Enable fused paint evaluation in tests.
@@ -284,10 +285,10 @@ impl LineProgram {
 
     /// Evaluate the whole group, returning `None` if the caller must evaluate each property separately.
     /// A feature is required. Fixed-zoom programs also require the prepared zoom.
-    pub fn evaluate(&self, ctx: &EvalCtx) -> Option<LineValues<'_>> {
+    pub fn evaluate(&self, ctx: &EvalContext) -> Option<LineValues<'_>> {
         let feature = ctx.feature?;
         count(2);
-        let result = self.run(feature, ctx.globals.zoom, None).and_then(|v| self.values(v));
+        let result = self.run(feature, ctx.environment.globals.zoom, None).and_then(|v| self.values(v));
         count(if result.is_some() { 3 } else { 4 });
         result
     }
@@ -350,9 +351,9 @@ impl<'a> PartialLineProgram<'a> {
 
     /// Evaluate all six properties with the same context. A missing feature
     /// or failed guard returns None so the caller can evaluate them individually.
-    pub fn evaluate(&mut self, ctx: &EvalCtx) -> Option<LineValues<'_>> {
+    pub fn evaluate(&mut self, ctx: &EvalContext) -> Option<LineValues<'_>> {
         let plan = self.plan.get();
-        let zoom = ctx.globals.zoom;
+        let zoom = ctx.environment.globals.zoom;
         let mut values = plan.program.run(ctx.feature?, zoom, Some(&mut self.dictionary))?;
         let mut computed = false;
         for (output, p) in &plan.remaining {

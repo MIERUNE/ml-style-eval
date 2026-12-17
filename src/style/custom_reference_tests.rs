@@ -1,5 +1,5 @@
 use crate::{
-    EvalCtx, Feature, Properties, Value,
+    EvalContext, Feature, Properties, Value,
     analysis::PropertyKeys,
     plan::{LineProgram, PartialLinePlan},
     style::{Document, Paint, StyleCompiler},
@@ -50,10 +50,10 @@ fn every_subset_of_line_properties_is_safe_for_planning() {
         assert_eq!(LineProgram::build_partial(layer).is_some(), all);
         assert_eq!(PartialLinePlan::build(layer).is_some(), all);
         assert_eq!(layer.prepare_properties(keys).is_some(), all);
-        assert_eq!(LayerPlan::from_layers(&layers, keys, 4.).is_ok(), all);
+        assert_eq!(LayerPlan::from_layers(&layers, keys).is_ok(), all);
         let filtered = compiler.compile_filtered();
-        assert_eq!(LayerPlan::new(&filtered, keys, 4.).is_ok(), all);
-        let ctx = EvalCtx::at_zoom(4.);
+        assert_eq!(LayerPlan::new(&filtered, keys).is_ok(), all);
+        let ctx = EvalContext::at_zoom(4.);
         let selected = filtered[0].select(&ctx).unwrap();
         for (i, key) in keys.iter().enumerate() {
             assert_eq!(selected.evaluate(*key).is_some(), mask & (1 << i) != 0);
@@ -86,7 +86,7 @@ fn fused_line_uses_custom_defaults_for_null_declarations() {
         Feature::new(Properties::Object(o))
     };
     let program = LineProgram::build(layer).unwrap();
-    let values = program.evaluate(&EvalCtx::at_zoom(5.).with_feature(&feature(json!({"w":7})))).unwrap();
+    let values = program.evaluate(&EvalContext::at_zoom(5.).with_feature(&feature(json!({"w":7})))).unwrap();
     assert_eq!([values.opacity, values.width, values.gap, values.offset, values.blur], [0.75, 7., 2., -1., 0.5]);
     assert_eq!(values.color.to_js_string(), "rgba(255,0,0,1)");
 }

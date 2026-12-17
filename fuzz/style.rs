@@ -4,7 +4,7 @@
 //! line paint values and as a property expression.
 
 use ml_style_vm::{
-    EvalCtx, Expression, Feature, GeometryType, Properties, TagTable, Value,
+    EvalContext, Expression, Feature, GeometryType, Properties, TagTable, Value,
     analysis::Dependencies,
     analysis::PropertyKeys,
     compile_filter, compile_property_expression,
@@ -72,7 +72,7 @@ enum Outcome {
 }
 
 fn outcome(e: &Expression, feature: &Feature, z: f64) -> Outcome {
-    let ctx = EvalCtx::at_zoom(z).with_feature(feature);
+    let ctx = EvalContext::at_zoom(z).with_feature(feature);
     match e.evaluate_tree(&ctx) {
         Ok(Value::Bool(b)) => Outcome::Boolean(b),
         Ok(v) => Outcome::Other(bits(&v)),
@@ -173,7 +173,7 @@ fn check_filter(input: &Json, features: &[Feature]) {
     let batches = FilterBatch::compile(&refs);
     for z in ZOOMS {
         let plan = FilterPlan::compile(&filters, z);
-        let mut ctx = EvalCtx::at_zoom(z);
+        let mut ctx = EvalContext::at_zoom(z);
         let mut scan = plan.scan();
         let mut expression = filter.scan();
         let mut many = vec![true; features.len() * filters.len()];
@@ -237,7 +237,7 @@ fn line_style(input: &Json) -> Json {
 
 fn paint_values(doc: &Document, layer: usize, feature: &Feature, z: f64) -> Vec<String> {
     let layer = &doc.layers()[layer];
-    PAINT.iter().map(|&k| bits(&layer.paint(k).evaluate(&EvalCtx::at_zoom(z).with_feature(feature)))).collect()
+    PAINT.iter().map(|&k| bits(&layer.paint(k).evaluate(&EvalContext::at_zoom(z).with_feature(feature)))).collect()
 }
 
 fn check_line(doc: &Document, features: &[Feature]) {
@@ -257,12 +257,12 @@ fn check_line(doc: &Document, features: &[Feature]) {
             let line = general.as_ref().or(specialized.as_ref());
             let mut scan = line.map(|program| program.batch(z));
             for feature in features {
-                let number = cached.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).map(f64::to_bits);
-                let plain = width.evaluate(&EvalCtx::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits);
+                let number = cached.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).map(f64::to_bits);
+                let plain = width.evaluate(&EvalContext::at_zoom(z).with_feature(feature)).as_f64().map(f64::to_bits);
                 assert_eq!(number, plain, "number_evaluator z={z} {feature:?}");
                 let (Some(line), Some(scan)) = (line, scan.as_mut()) else { continue };
                 let want = paint_values(doc, i, feature, z);
-                let line_ctx = EvalCtx::at_zoom(z).with_feature(feature);
+                let line_ctx = EvalContext::at_zoom(z).with_feature(feature);
                 let individual = line.evaluate(&line_ctx);
                 let grouped = scan.evaluate(&line_ctx);
                 assert_eq!(individual.is_some(), grouped.is_some(), "line batch z={z}");

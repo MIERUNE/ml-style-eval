@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Kind, Value, analysis::Dependencies as D, compile_expression, compile_filter, style::StyleCompiler,
+    EvalContext, Kind, Value, analysis::Dependencies as D, compile_expression, compile_filter, style::StyleCompiler,
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
@@ -33,10 +33,10 @@ fn folding_uses_the_selected_overload_and_keeps_errors_lazy() {
 
     let input = json!(["case", ["has", "bad"], ["error", "bad input"], 7]);
     let expression = compile_expression(&input, &json!({"type":"number"}), None).unwrap();
-    assert_eq!(expression.try_evaluate(&EvalCtx::default()).unwrap().as_f64(), Some(7.));
+    assert_eq!(expression.try_evaluate(&EvalContext::default()).unwrap().as_f64(), Some(7.));
     let error = compile_expression(&json!(["error", "deferred"]), &J::Null, None).unwrap();
     assert!(error.dependencies().is_empty());
-    assert_eq!(error.try_evaluate(&EvalCtx::default()).unwrap_err().message, "deferred");
+    assert_eq!(error.try_evaluate(&EvalContext::default()).unwrap_err().message, "deferred");
 }
 
 #[test]
@@ -75,13 +75,13 @@ fn non_feature_inputs_can_vary_even_for_constant_kind() {
     assert_eq!(e.dependencies(), D::AVAILABLE_IMAGES);
     for name in ["a", "b"] {
         let images = [name.to_string()];
-        let mut ctx = EvalCtx::default();
-        ctx.available_images = Some(&images);
+        let mut ctx = EvalContext::default();
+        ctx = ctx.with_available_images(&images);
 
         let Value::ResolvedImage(image) = e.evaluate(&ctx) else { panic!() };
         assert_eq!(image.name, name);
     }
-    let ctx = EvalCtx::default();
+    let ctx = EvalContext::default();
     assert_eq!(e.try_evaluate(&ctx).unwrap().as_str(), Some("a"));
     let trailing_null =
         compile_expression(&json!(["coalesce", ["image", "a"], ["image", ""]]), &J::Null, None).unwrap();
@@ -162,11 +162,11 @@ fn angle_checks_follow_the_layer_even_for_shared_filters() {
         assert_eq!(errors[0].path, format!("layers[{line}].filter"));
         let filter = layers.iter().find(|l| l.id() == "symbol").unwrap().filter().unwrap();
         assert_eq!(filter.dependencies(), D::PITCH | D::BEARING);
-        let mut ctx = EvalCtx::default();
+        let mut ctx = EvalContext::default();
         assert!(!filter.evaluate(&ctx).is_truthy());
         for (pitch, bearing, expected) in [(45., -10., true), (45., 10., false), (15., -10., false)] {
-            ctx.globals.pitch = pitch;
-            ctx.globals.bearing = bearing;
+            ctx.set_globals(ctx.globals().clone().with_pitch(pitch));
+            ctx.set_globals(ctx.globals().clone().with_bearing(bearing));
             assert!(matches!(filter.evaluate(&ctx), Value::Bool(b) if b == expected));
         }
     }
@@ -179,10 +179,10 @@ fn angles_are_live_filter_inputs_and_invalid_in_properties() {
         assert_eq!(filter.dependencies(), D::FEATURE_PROPERTIES | dep);
         assert_eq!(filter.property_keys(), ml_style_vm::analysis::PropertyKeys::Known(["label".into()].into()));
         let angle = compile_expression(&json!([op]), &J::Null, None).unwrap();
-        let mut ctx = EvalCtx::default();
+        let mut ctx = EvalContext::default();
         assert_eq!(angle.evaluate(&ctx).as_f64(), Some(0.0));
-        ctx.globals.pitch = 31.5;
-        ctx.globals.bearing = -12.25;
+        ctx.set_globals(ctx.globals().clone().with_pitch(31.5));
+        ctx.set_globals(ctx.globals().clone().with_bearing(-12.25));
         assert_eq!(angle.evaluate(&ctx).as_f64(), Some(if op == "pitch" { 31.5 } else { -12.25 }));
 
         let style = json!({"layers":[{"id":"label","type":"symbol",

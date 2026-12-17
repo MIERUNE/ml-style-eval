@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalCtx, Feature, GeometryType, GlobalState, Value, compile_expression, compile_filter,
+    EvalContext, Feature, GeometryType, GlobalState, Value, compile_expression, compile_filter,
     plan::FilterBatch,
     style::{DiagnosticCode, Document, Severity, validate},
 };
@@ -33,11 +33,10 @@ fn prepared_scan_uses_the_callers_zoom_and_preserves_errors() {
     .unwrap();
     let info: ExpressionInfo = expr.explain();
     assert_eq!(info.result_type, "number");
-    let prepared = expr.prepare_zoom(12.);
-    let mut scan = prepared.scan();
+    let mut scan = expr.scan();
     let missing = Feature::default();
     for zoom in [12., 9., 12.] {
-        let ctx = EvalCtx::at_zoom(zoom).with_feature(&missing);
+        let ctx = EvalContext::at_zoom(zoom).with_feature(&missing);
         let result = expr.try_evaluate(&ctx).map(|v| v.as_f64());
         assert_eq!(result.is_err(), zoom >= 10.);
         assert_eq!(scan.try_evaluate(&ctx).map(|v| v.as_f64()), result);
@@ -68,8 +67,8 @@ fn document_state_can_be_bound_or_supplied_at_evaluation_time() {
     let input = json!(["==", ["global-state", "visible"], true]);
     let bound = compile_filter(&input, Some(doc.global_state())).unwrap();
     let dynamic = compile_filter(&input, None).unwrap();
-    let defaults = EvalCtx::default().with_global_state(doc.global_state().clone());
-    let hidden = EvalCtx::default().with_global_state(GlobalState::from_values(&json!({"visible":false})).unwrap());
+    let defaults = EvalContext::default().with_global_state(doc.global_state().clone());
+    let hidden = EvalContext::default().with_global_state(GlobalState::from_values(&json!({"visible":false})).unwrap());
     assert!(dynamic.try_evaluate(&defaults).unwrap().is_truthy());
     assert!(!dynamic.try_evaluate(&hidden).unwrap().is_truthy());
     assert!(bound.try_evaluate(&hidden).unwrap().is_truthy());
@@ -86,13 +85,13 @@ fn typed_geometry_filters_agree_across_individual_and_batch_evaluation() {
     assert_eq!(range, &(0..2));
     assert_eq!(batch.slots().count(), filters.len());
     let missing = Feature::default();
-    assert!(!unknown.try_evaluate(&EvalCtx::new(&missing)).unwrap().is_truthy());
+    assert!(!unknown.try_evaluate(&EvalContext::new(&missing)).unwrap().is_truthy());
     for code in 0..=3 {
         let ty = GeometryType::from_mvt(code).unwrap();
         let feature = Feature::default().with_geometry_type(ty);
         let result = batch.evaluate(0., ty, &feature.properties);
         for ((slot, filter), expected) in batch.slots().zip(filters).zip([code == 0, code == 2]) {
-            assert_eq!(filter.try_evaluate(&EvalCtx::new(&feature)).unwrap().is_truthy(), expected);
+            assert_eq!(filter.try_evaluate(&EvalContext::new(&feature)).unwrap().is_truthy(), expected);
             assert_eq!(result.get(slot), Some(expected));
         }
     }
@@ -130,7 +129,7 @@ fn packaged_crate_evaluates_valid_numbers() {
     Document::parse(style).unwrap();
     let input = json!(["match", ["zoom"], 2, 1, 0]);
     let expr = compile_expression(&input, &json!({"type":"number"}), None).unwrap();
-    assert!(matches!(expr.evaluate(&EvalCtx::at_zoom(2.)), Value::Number(1.)));
+    assert!(matches!(expr.evaluate(&EvalContext::at_zoom(2.)), Value::Number(1.)));
 }
 
 #[test]
@@ -158,7 +157,7 @@ fn invalid_opacity_uses_the_default_only_in_lenient_documents() {
         style["layers"][0]["paint"]["background-opacity"] = serde_json::from_str(raw).unwrap();
         let path = format!(r#"layers[0].paint["background-opacity"]{suffix}"#);
         let (doc, diagnostics) = Document::parse_with_diagnostics(style.clone());
-        let opacity = doc.layers()[0].paint(Paint::BackgroundOpacity).evaluate(&EvalCtx::default());
+        let opacity = doc.layers()[0].paint(Paint::BackgroundOpacity).evaluate(&EvalContext::default());
         assert!(
             diagnostics.iter().any(|d| d.path == path && d.severity == Severity::Error && d.message.contains("finite")),
             "{raw}: {opacity:?}, {diagnostics:?}"
@@ -248,7 +247,7 @@ fn mixed_dependencies_keep_libm_for_folded_and_dynamic_math() {
     let x = 0.247_f64;
     for input in [json!(x), json!(["zoom"])] {
         let expr = compile_expression(&json!(["sin", input]), &json!({"type":"number"}), None).unwrap();
-        let actual = expr.try_evaluate(&EvalCtx::at_zoom(x)).unwrap().as_f64().unwrap();
+        let actual = expr.try_evaluate(&EvalContext::at_zoom(x)).unwrap().as_f64().unwrap();
         assert_eq!(actual.to_bits(), libm::sin(x).to_bits());
     }
 }

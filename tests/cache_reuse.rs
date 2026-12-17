@@ -2,7 +2,7 @@
 //! share the same tags but differ in an input outside the properties must not
 //! reuse each other's results.
 use ml_style_vm::{
-    EvalCtx, Expression, Feature, GeometryType, GlobalState, Properties, TagTable, Value, compile_expression,
+    EvalContext, Expression, Feature, GeometryType, GlobalState, Properties, TagTable, Value, compile_expression,
     plan::{FilterPlan, LineProgram},
     style::{Paint, StyleCompiler},
 };
@@ -34,8 +34,8 @@ fn contexts() -> Vec<(f64, J)> {
     out
 }
 
-fn ctx<'a>(zoom: f64, state: &J, feature: &'a Feature) -> EvalCtx<'a> {
-    EvalCtx::at_zoom(zoom).with_feature(feature).with_global_state(GlobalState::from_values(state).unwrap())
+fn ctx<'a>(zoom: f64, state: &J, feature: &'a Feature) -> EvalContext<'a> {
+    EvalContext::at_zoom(zoom).with_feature(feature).with_global_state(GlobalState::from_values(state).unwrap())
 }
 
 fn expressions() -> Vec<(J, J)> {
@@ -59,7 +59,7 @@ fn expressions() -> Vec<(J, J)> {
 }
 
 /// A fresh compilation evaluated once, so nothing can be reused.
-fn reference(json: &J, spec: &J, ctx: &EvalCtx) -> J {
+fn reference(json: &J, spec: &J, ctx: &EvalContext) -> J {
     compile_expression(json, spec, None).unwrap().evaluate(ctx).to_json()
 }
 
@@ -94,10 +94,10 @@ fn filter_plans_do_not_reuse_results_across_non_property_inputs() {
         filters.iter().map(|j| Arc::new(compile_expression(j, &spec, None).unwrap())).collect();
     for plan_zoom in [3., 7.] {
         let plan = FilterPlan::compile(&compiled, plan_zoom);
-        let mut scan = plan.scan();
         let n = plan.filter_count();
         for (_, state) in contexts() {
             let ctx0 = ctx(plan_zoom, &state, &features[0]);
+            let mut scan = plan.scan(ctx0.environment());
             let expected: Vec<bool> = features
                 .iter()
                 .flat_map(|f| filters.iter().map(|j| reference(j, &spec, &ctx(plan_zoom, &state, f)) == json!(true)))
@@ -112,7 +112,7 @@ fn filter_plans_do_not_reuse_results_across_non_property_inputs() {
                 let mut one = vec![false; n];
                 plan.evaluate(&ctx, &mut one);
                 assert_eq!(one, expected[i * n..][..n], "evaluate at {plan_zoom} {state} {f:?}");
-                scan.evaluate(&ctx, &mut one);
+                scan.evaluate(f, &mut one);
                 assert_eq!(one, expected[i * n..][..n], "scan at {plan_zoom} {state} {f:?}");
             }
         }
@@ -180,17 +180,17 @@ fn layer_scans_do_not_reuse_results_across_non_property_inputs() {
             full += program.is_some() as usize;
             partial += partial_plan.is_some() as usize;
             for scan_zoom in [3., 7.] {
-                let mut scan = properties.scan(scan_zoom);
                 let mut batch = program.as_ref().map(|p| p.batch(scan_zoom));
                 let mut partial_scan = partial_plan.as_ref().map(|p| p.scan());
                 for (zoom, state) in contexts() {
                     let state = if dynamic { state } else { json!({}) };
+                    let mut scan = properties.scan(ctx(zoom, &state, &features[0]).environment());
                     for f in &features {
                         let ctx = ctx(zoom, &state, f);
                         let fresh = compile();
                         let want: Vec<J> = keys.iter().map(|&k| fresh[0].paint(k).evaluate(&ctx).to_json()).collect();
                         let at = format!("{variant} dynamic={dynamic} at {scan_zoom}/{zoom} {state} {f:?}");
-                        let got: Vec<J> = scan.evaluate(&ctx).iter().map(Value::to_json).collect();
+                        let got: Vec<J> = scan.evaluate(f).iter().map(Value::to_json).collect();
                         assert_eq!(got, want, "property scan {at}");
                         if let Some(batch) = &mut batch {
                             assert_eq!(line_values(batch.evaluate(&ctx).unwrap()), want, "line batch {at}");
