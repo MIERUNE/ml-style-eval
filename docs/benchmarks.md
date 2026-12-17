@@ -1,6 +1,8 @@
 # Benchmarks
 
-On pull requests, the Actions summary compares native timings and the gzip-compressed and uncompressed sizes of the release `styles.wasm` benchmark. It reports both sizes with and without SIMD. Compression uses `gzip -n -4` to exclude filenames and timestamps. Both revisions use the PR's benchmark code and toolchain with their own crate sources and lockfiles. The binary includes the benchmark harness, so its size can differ from an application that links the crate.
+On pull requests, the Actions summary compares native timings and the gzip-compressed and uncompressed sizes of the release `styles.wasm` benchmark. It reports both sizes with and without SIMD. Compression uses `gzip -n -4` to exclude filenames and timestamps. Both revisions normally use the PR's benchmark code and toolchain with their own crate sources and lockfiles. The binary includes the benchmark harness, so its size can differ from an application that links the crate.
+
+When the base still uses `EvalCtx`, the workflow builds the base's own benchmarks against its old API. The native workloads match across the migration, with `parse_with_diagnostics` reported as `validated_parse`. The WASM size comparison includes changes to the harness because the new version uses scans in place of dedicated renderer APIs.
 
 For same-repository PRs eligible for comments, the workflow opens a single comment when either SIMD configuration changes by at least 1 KiB after gzip compression or a native timing meets both thresholds (at least 5% median paired change and Holm-adjusted p ≤ 0.05). Uncompressed sizes are shown for reference only. The workflow updates that comment on later runs even if the differences fall below the thresholds.
 
@@ -30,7 +32,7 @@ The runner explicitly disables SIMD by default (`-simd128`). Put `--simd` first 
 
 ### Pull request comparisons
 
-GitHub Actions compares the PR's base and head commits on the same Linux runner. It builds the head's `compile`, `evaluate`, `color` and `spatial` suites against each revision with its own lockfile and default features. Both builds use the head's Rust toolchain and run without `internal-testing`. The `styles` suite requires external JSON files and runs locally. A build failure or missing measurement fails the job.
+GitHub Actions compares the PR's base and head commits on the same Linux runner. By default it builds the head's `compile`, `evaluate`, `color` and `spatial` suites against each revision with its own lockfile and default features. Both builds use the head's Rust toolchain and run without `internal-testing`. The `styles` suite requires external JSON files and runs locally. A build failure or missing measurement fails the job.
 
 Each suite runs in 20 pairs of fresh processes, alternating which revision runs first. To keep the run short, each process takes one timed round after warm-up for expressions and colors, three rounds for spatial expressions and eleven for style compilation. Times are per operation. The change is the median of the 20 paired percentage changes, so it can differ from the percentage change between the two displayed medians.
 

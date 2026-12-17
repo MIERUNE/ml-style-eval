@@ -14,9 +14,12 @@ function prepare(root: string, dir: string) {
     mkdirSync(dir);
     for (const file of ['Cargo.toml', 'Cargo.lock']) copyFileSync(join(root, file), join(dir, file));
     // The head benchmarks import ml_style_vm even when the base package predates the rename.
-    if (root !== headRoot) appendFileSync(join(dir, 'Cargo.toml'), '\n[lib]\nname = "ml_style_vm"\n');
+    // Before the scan API migration, the equivalent workloads used EvalCtx and Document.
+    const legacy = root !== headRoot && /\bEvalCtx\b/.test(readFileSync(join(root, 'src/lib.rs'), 'utf8'));
+    if (root !== headRoot && !legacy) appendFileSync(join(dir, 'Cargo.toml'), '\n[lib]\nname = "ml_style_vm"\n');
     symlinkSync(join(root, 'src'), join(dir, 'src'), 'dir');
-    symlinkSync(join(headRoot, 'benches'), join(dir, 'benches'), 'dir');
+    symlinkSync(join(legacy ? root : headRoot, 'benches'), join(dir, 'benches'), 'dir');
+    return legacy;
 }
 
 function build(dir: string, config: 'default' | WasmMode) {
@@ -84,7 +87,7 @@ function measure(baseRoot: string) {
     using temp = mkdtempDisposableSync(join(tmpdir(), 'ml-style-bench-'));
     const baseDir = join(temp.path, 'base');
     const headDir = join(temp.path, 'head');
-    prepare(baseRoot, baseDir);
+    const legacy = prepare(baseRoot, baseDir);
     prepare(headRoot, headDir);
     const config = 'default';
     const before = build(baseDir, config);
@@ -98,8 +101,9 @@ function measure(baseRoot: string) {
                 : [run(after[j]), run(before[j])].reverse();
             if (baseTimes.size !== headTimes.size) throw new Error(`Different case counts for ${suite}`);
             for (const [name, base] of baseTimes) {
-                const key = `${config}/${suite}/${name}`;
-                const head = headTimes.get(name);
+                const metric = legacy && suite === 'compile' ? name.replace(/\/parse_with_diagnostics$/, '/validated_parse') : name;
+                const key = `${config}/${suite}/${metric}`;
+                const head = headTimes.get(metric);
                 if (head === undefined) throw new Error(`Missing case: ${key}`);
                 const samples = results.get(key) ?? [];
                 samples.push({base, head});
@@ -107,7 +111,7 @@ function measure(baseRoot: string) {
             }
         }
     }
-    // Use the same release benchmark on both sides so the linker retains the same entry points.
+    // Across the scan API migration, the styles harness also changes its entry points.
     const wasm = wasmModes.flatMap<WasmSize>(mode => {
         const base = wasmSizes(build(baseDir, mode)[0]);
         const head = wasmSizes(build(headDir, mode)[0]);
@@ -116,7 +120,7 @@ function measure(baseRoot: string) {
             {mode, format: 'uncompressed', base: base.raw, head: head.raw},
         ];
     });
-    return {results, wasm};
+    return {results, wasm, legacy};
 }
 
 function median(values: number[]) {
@@ -209,8 +213,9 @@ export function report(results: Results, base = 'Base', head = 'Head', wasm?: Wa
 
 if (import.meta.main) {
     if (process.argv.length !== 3) throw new Error('Usage: node scripts/bench.ts <base-checkout>');
-    const {results, wasm} = measure(resolve(process.argv[2]));
-    const {markdown, changed} = report(results, process.env.BASE_SHA?.slice(0, 10), process.env.HEAD_SHA?.slice(0, 10), wasm);
+    const {results, wasm, legacy} = measure(resolve(process.argv[2]));
+    const {markdown: summary, changed} = report(results, process.env.BASE_SHA?.slice(0, 10), process.env.HEAD_SHA?.slice(0, 10), wasm);
+    const markdown = legacy ? summary + '\nThe base uses its pre-migration benchmark harness. WASM size changes include the switch from dedicated renderer APIs to scans.\n' : summary;
     console.log(markdown);
     const {GITHUB_STEP_SUMMARY, GITHUB_OUTPUT} = process.env;
     if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, markdown);
