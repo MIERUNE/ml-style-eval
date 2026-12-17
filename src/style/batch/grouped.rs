@@ -79,7 +79,7 @@ impl LayerScan<'_> {
         let mut cache = HashMap::<[u16; MAX_KEYS + 1], Range<usize>>::default();
         let mut layers = Vec::new();
         let mut values = Vec::new();
-        let width = self.plan.width;
+        let width = self.plan.keys.len();
         let mut tile_key = Vec::new();
         self.tiles.prepare(ctx.environment.globals.zoom, self.filter_zoom);
         let mut sample = if features.len() >= 16 * SAMPLE { 2 * SAMPLE } else { SAMPLE };
@@ -153,7 +153,7 @@ impl LayerScan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GeometryType, style::Document};
+    use crate::{GeometryType, style::Style};
     use alloc::vec;
     use serde_json::json;
 
@@ -167,8 +167,8 @@ mod tests {
                 })
             })
             .collect();
-        let doc = Document::parse_lenient(json!({"layers": layers}));
-        LayerPlan::from_layers(doc.layers(), [Paint::LineWidth, Paint::LineOffset]).unwrap()
+        let doc = Style::parse_lenient(json!({"layers": layers}));
+        LayerPlan::new(doc.layers(), [Paint::LineWidth, Paint::LineOffset]).unwrap()
     }
 
     fn features(n: u32, base: f64) -> Vec<Feature> {

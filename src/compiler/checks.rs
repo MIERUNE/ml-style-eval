@@ -431,9 +431,9 @@ fn bound_globals_are_local_to_each_filter_in_a_batch() {
 }
 
 #[test]
-fn style_globals_work_in_line_programs_and_without_a_feature() {
-    use crate::style::{Document, Paint};
-    let doc = Document::parse_lenient(json!({
+fn style_globals_work_in_property_scans_and_without_a_feature() {
+    use crate::style::{Paint, Style};
+    let doc = Style::parse_lenient(json!({
         "state": {"scale": {"default": 2.5}, "color": {"default": "cyan"}},
         "layers": [{"type":"line", "paint": {
             "line-width": ["*", ["number", ["get", "rank"]], ["global-state", "scale"]],
@@ -442,16 +442,18 @@ fn style_globals_work_in_line_programs_and_without_a_feature() {
         }}]
     }));
     let layer = &doc.layers[0];
-    let line = fused::LineProgram::build(layer).unwrap();
-    let values = line.evaluate(&EvalContext::new(&feature(json!({"rank":3})))).unwrap();
-    assert_eq!((values.width, values.offset), (7.5, 4.));
+    let plan = layer.prepare_properties([Paint::LineWidth, Paint::LineOffset, Paint::LineColor]).unwrap();
+    let input = feature(json!({"rank":3}));
+    let mut scan = plan.scan(&crate::Environment::default());
+    let values = scan.evaluate(&input);
+    assert_eq!((values[0].as_f64(), values[1].as_f64()), (Some(7.5), Some(4.)));
     let color = layer.paint(Paint::LineColor).as_expression().unwrap();
     let ctx = EvalContext::default();
     let actual = color.try_evaluate(&ctx).unwrap();
     let mut reference = EvalContext::default();
     reference.environment.globals.global_state = Some(doc.global_state.clone());
-    assert!(same_value(&actual, values.color) && same_value(&actual, &color.expr.evaluate(&reference).unwrap()));
-    assert!(matches!(color.compiled.as_ref().unwrap().function.code, Code::Bytecode(_)));
+    assert!(same_value(&actual, &values[2]) && same_value(&actual, &color.expr.evaluate(&reference).unwrap()));
+    assert!(color.dependencies().contains(crate::Dependencies::GLOBAL_STATE));
 }
 
 #[test]

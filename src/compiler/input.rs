@@ -77,6 +77,7 @@ impl InputLayout {
     }
 
     // A line scan fixes zoom. Its tag key does not include geometry type.
+    #[cfg(any(test, feature = "renderer"))]
     pub(super) fn supports_tag_key(&self, capacity: usize) -> bool {
         self.supports_batch() && self.properties && self.geometry_slot.is_none() && self.fields.len() <= capacity
     }
@@ -87,6 +88,7 @@ impl InputLayout {
 
     // Lowering only appends to the pools. The tile binding is populated at runtime.
     // Destructure exhaustively so new layout fields require a rollback decision.
+    #[cfg(any(test, feature = "renderer"))]
     pub(super) fn try_lower<T>(&mut self, lower: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
         let Self {
             fields,

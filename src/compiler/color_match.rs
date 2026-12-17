@@ -242,7 +242,7 @@ impl Lowering<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EvalContext, compile_expression, compiler::checks::feature, plan::LineProgram, style::Document};
+    use crate::{EvalContext, compile_expression, compiler::checks::feature, plan::LineProgram, style::Style};
     use serde_json::json;
 
     fn bits(v: &Value) -> [u64; 4] {
@@ -269,7 +269,7 @@ mod tests {
             ]);
             let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
             let vm = e.compiled.as_ref().unwrap();
-            let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
+            let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
             let mut scan = e.scan();
             let mut partial = LineProgram::build_partial(&doc.layers[0]).unwrap();
             assert_eq!(partial.individual_count(), 0);
@@ -319,7 +319,7 @@ mod tests {
         assert!(Arc::ptr_eq(a.program.as_ref().unwrap(), b.program.as_ref().unwrap()));
         assert!(!Arc::ptr_eq(a.palette.as_ref().unwrap(), b.palette.as_ref().unwrap()));
         assert!(Arc::ptr_eq(e.compiled.as_ref().unwrap(), a.program.as_ref().unwrap()));
-        let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
+        let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
         let mut bindings = crate::PreparedBindings::default();
         let mut ordinary = e.scan();
         let mut partial = LineProgram::build_partial(&doc.layers[0]).unwrap();
@@ -369,7 +369,7 @@ mod tests {
             stop("#1234", "yellow", "purple")
         ]);
         let e = compile_expression(&curve, &json!({"type":"color"}), None).unwrap();
-        let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
+        let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{"line-color":curve}}]}));
         let layer = &doc.layers[0];
         assert!(LineProgram::build(layer).is_none());
         let mut partial = LineProgram::build_partial(layer).unwrap();

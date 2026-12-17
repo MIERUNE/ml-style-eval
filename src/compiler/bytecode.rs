@@ -759,11 +759,11 @@ mod tests {
     fn deep_line_width_falls_back_to_individual_evaluation() {
         use crate::analysis::ExecutionPath;
         use crate::plan::{LayerPlan, LineProgram};
-        use crate::style::{Document, Paint};
+        use crate::style::{Paint, Style};
         use serde_json::json;
 
         let width = (0..=TEMPS).fold(json!(["get", "n"]), |rhs, _| json!(["+", ["get", "n"], rhs]));
-        let doc = Document::parse_lenient(json!({"layers": [{
+        let doc = Style::parse_lenient(json!({"layers": [{
             "id": "road", "type": "line", "paint": {"line-width": width}
         }]}));
         let layer = &doc.layers()[0];
@@ -771,7 +771,7 @@ mod tests {
         assert_eq!(property.as_expression().unwrap().explain().execution, ExecutionPath::Interpreted);
         assert!(LineProgram::build(layer).is_none());
         assert!(LineProgram::build_at_zoom(layer, 12.).is_none());
-        let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth]).unwrap();
+        let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
         let feature = crate::compiler::checks::feature(json!({"n": 2}));
         let ctx = crate::EvalContext::at_zoom(12.).with_feature(&feature);
         let expected = 2. * (TEMPS + 2) as f64;

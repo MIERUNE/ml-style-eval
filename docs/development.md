@@ -80,7 +80,7 @@ The `internal-testing` feature exposes evaluator controls, inspection methods an
 
 With `internal-testing`, `internal_testing::backend(&expression)` reports the compile-time backend. Only `Backend::Vm` includes an instruction count.
 
-Both testing features and the APIs they expose are outside the crate’s SemVer guarantees. Style diagnostics (`Diagnostic`, `StyleCompiler::compile_with_diagnostics` and `StyleCompiler::layer_diagnostics`) are available without either feature.
+Both testing features and the APIs they expose are outside the crate’s SemVer guarantees. Style diagnostics (`Diagnostic`, `Compilation::diagnostics` and `CompiledLayers::compile`) are available without either feature.
 
 Native tests use `proptest` to compare the tree evaluator, intermediate representation and VM on generated numeric and boolean expressions with both object and tag-backed properties. A separate check requires the compiled evaluators to return the expected arithmetic result for each feature in a shared tag table and verifies that the VM produced bytecode. Parser tests check for panics on generated JSON and verify the exact error path after duplicating a stop in a valid nested curve.
 
@@ -99,8 +99,8 @@ The target accepts one JSON expression per input. The runner builds a dictionary
 
 Set `FUZZ_TARGET=style` to fuzz the paths that evaluate many features or rewrite styles against the tree evaluator. The input is used as a filter, as every line paint value and as a property expression. Filters and paint values are evaluated on object and tag-table properties, including a second table that stores the same values in a different order. The harness checks:
 
-- single filter evaluation, `FilterPlan`, their worker-local scans and `FilterBatch` against the tree evaluator,
-- `LineProgram` and `NumberEvaluator` against each line paint property,
+- single filter evaluation, `FilterPlan`, their worker-local scans and `FilterBatch` (with `renderer`) against the tree evaluator,
+- `LineProgram` and `NumberEvaluator` (with `renderer`) against each line paint property,
 - an optimized style against the original, and that optimizing again changes nothing,
 - dependencies, feature and zoom constancy, `PropertyKeys` and `FilterConstraints` against the observed results.
 
@@ -121,7 +121,7 @@ cargo test --locked
 
 CI regenerates both tables and compares them with the checked-in files. The key generator checks the full list of layer types in `layer.type.values`. Add new kinds to `layerTypes` and review their layout, paint and source requirements before regenerating. The tests also check the generated property slots and evaluate the bundled examples for light, sky, terrain and projection.
 
-### Document validation fixtures
+### Style validation fixtures
 
 The document tests compare field diagnostics with the local JavaScript validator
 from `@maplibre/maplibre-gl-style-spec` 27.0.0. The script checks the reference

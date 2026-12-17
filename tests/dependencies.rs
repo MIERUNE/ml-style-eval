@@ -1,5 +1,5 @@
 use ml_style_vm::{
-    EvalContext, Kind, Value, analysis::Dependencies as D, compile_expression, compile_filter, style::StyleCompiler,
+    EvalContext, Kind, Value, analysis::Dependencies as D, compile_expression, compile_filter, style::CompiledLayers,
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
@@ -112,10 +112,10 @@ fn bound_style_and_legacy_properties() {
     let style = json!({"state":{"selected":{"default":"park"}},"layers":[{"type":"line","id":"r",
         "filter":["==",["get","class"],["global-state","selected"]],
         "paint":{"line-width":["interpolate",["linear"],["zoom"],0,1,12,4]}}]});
-    let (layers, diagnostics) = StyleCompiler::new(&style).compile_with_diagnostics();
+    let (layers, diagnostics) = CompiledLayers::compile(&style);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let layer = &layers[0];
-    assert_eq!(layer.filter().unwrap().dependencies(), D::FEATURE_PROPERTIES);
+    assert_eq!(layer.filter().unwrap().dependencies(), D::FEATURE_PROPERTIES | D::GLOBAL_STATE);
     assert_eq!(layer.paint("line-width").dependencies(), D::ZOOM);
     assert!(layer.paint("line-opacity").dependencies().is_empty());
     for (params, expected) in [
@@ -127,7 +127,7 @@ fn bound_style_and_legacy_properties() {
         ),
     ] {
         let style = json!({"layers":[{"type":"line","id":"road","paint":{"line-width":params}}]});
-        let layers = StyleCompiler::new(&style).compile();
+        let layers = CompiledLayers::compile(&style).0;
         assert_eq!(layers[0].paint("line-width").dependencies(), expected);
     }
 }
@@ -156,7 +156,7 @@ fn angle_checks_follow_the_layer_even_for_shared_filters() {
                 "filter": ["all", [">", ["pitch"], 30], ["<", ["bearing"], 0]]
             })
         });
-        let (layers, errors) = StyleCompiler::new(&json!({"version":8,"layers":layers})).compile_with_diagnostics();
+        let (layers, errors) = CompiledLayers::compile(&json!({"version":8,"layers":layers}));
         assert_eq!(errors.len(), 1);
         let line = order.iter().position(|ty| *ty == "line").unwrap();
         assert_eq!(errors[0].path, format!("layers[{line}].filter"));
@@ -187,7 +187,7 @@ fn angles_are_live_filter_inputs_and_invalid_in_properties() {
 
         let style = json!({"layers":[{"id":"label","type":"symbol",
             "layout":{"text-size":["+", 1, [op]]}, "paint":{"text-opacity":[op]}}]});
-        let (_, errors) = StyleCompiler::new(&style).compile_with_diagnostics();
+        let (_, errors) = CompiledLayers::compile(&style);
         assert_eq!(errors.len(), 2);
         assert!(errors.iter().all(|e| e.message.contains("only supported in symbol layer filters")));
     }

@@ -6,13 +6,17 @@
 //! reused across state changes to expose stale caches.
 use ml_style_vm::{
     EvalContext, Feature, GeometryType, GlobalState, Properties, TagTable, Value,
-    analysis::Dependencies,
-    plan::{FilterBatch, FilterPlan, LayerPlan, LineProgram, PartialLinePlan},
-    style::{Document, IncrementalCompiler, Layer, Paint, StyleCompiler},
+    plan::{FilterPlan, LayerPlan},
+    style::{CompiledLayers, Layer, Paint, Style, StyleCompiler},
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
 
+#[cfg(feature = "renderer")]
+use ml_style_vm::{
+    analysis::Dependencies,
+    plan::{FilterBatch, LineProgram, PartialLinePlan},
+};
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -209,6 +213,7 @@ fn key(v: &Value) -> String {
     format!("{}", v.to_json())
 }
 
+#[cfg(feature = "renderer")]
 fn num(v: Option<f64>) -> String {
     match v {
         Some(x) => key(&Value::Number(x)),
@@ -253,6 +258,7 @@ fn merged_state(
     merged
 }
 
+#[cfg(feature = "renderer")]
 fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_vm::Expression {
     oracle.iter().filter_map(|l| l.filter()).nth(i).unwrap()
 }
@@ -260,16 +266,16 @@ fn oracle_filter(oracle: &[Layer], i: usize) -> &ml_style_vm::Expression {
 #[test]
 fn dynamic_overrides_match_static_recompilation() {
     let mut checked = 0usize;
+    #[cfg(feature = "renderer")]
     let mut line_used = 0usize;
+    #[cfg(feature = "renderer")]
     let mut batch_used = 0usize;
     for seed in 1..=40u64 {
         let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let base = build_style(&mut r, 12);
         let defaults = random_state(&mut r);
         let style = with_state(&base, &defaults);
-        let dynamic = StyleCompiler::new(&style).with_dynamic_global_state();
-        let layers = dynamic.compile();
-        let filtered = dynamic.compile_filtered();
+        let layers = CompiledLayers::compile(&style).0;
         let feats = features(&mut r, 16);
         let zooms = [5.0, 5.5, 12.0];
 
@@ -285,6 +291,7 @@ fn dynamic_overrides_match_static_recompilation() {
             .zip(&pkeys)
             .map(|(l, ks)| ks.iter().map(|k| l.paint(*k).as_expression().map(|e| e.scan())).collect())
             .collect();
+        #[cfg(feature = "renderer")]
         let mut number_evals: Vec<Vec<Vec<_>>> = zooms
             .iter()
             .map(|&z| {
@@ -295,20 +302,23 @@ fn dynamic_overrides_match_static_recompilation() {
                     .collect()
             })
             .collect();
+        #[cfg(feature = "renderer")]
         let line_full: Vec<_> = layers.iter().map(LineProgram::build).collect();
+        #[cfg(feature = "renderer")]
         let line_at: Vec<Vec<_>> =
             zooms.iter().map(|&z| layers.iter().map(|l| LineProgram::build_at_zoom(l, z)).collect()).collect();
+        #[cfg(feature = "renderer")]
         let partial_plans: Vec<_> = layers.iter().map(PartialLinePlan::build).collect();
+        #[cfg(feature = "renderer")]
         let mut partial_scans: Vec<_> = partial_plans.iter().map(|p| p.as_ref().map(|p| p.scan())).collect();
         let width = vec![Paint::LineWidth];
         let line_layers: Vec<&Layer> =
             layers.iter().filter(|l| l.paint_properties().get(Paint::LineWidth).is_some()).collect();
-        let layer_plan = LayerPlan::from_layers(line_layers.iter().copied(), width.clone()).unwrap();
-        let filtered_line: Vec<_> =
-            filtered.iter().filter(|l| l.layer().paint_properties().get(Paint::LineWidth).is_some()).collect();
-        let filtered_plan = LayerPlan::new(filtered_line.iter().copied(), width).unwrap();
+        let layer_plan = LayerPlan::new(line_layers.iter().copied(), width.clone()).unwrap();
 
+        #[cfg(feature = "renderer")]
         let refs: Vec<_> = filters.iter().map(|f| &**f).collect();
+        #[cfg(feature = "renderer")]
         let batches = FilterBatch::compile(&refs);
 
         // Include repeats and the empty override to catch values left over from earlier states.
@@ -318,10 +328,10 @@ fn dynamic_overrides_match_static_recompilation() {
         states.push(serde_json::Map::new());
 
         for st in &states {
-            let oracle = StyleCompiler::new(&with_state(&base, &merged_state(&defaults, st))).compile();
+            let oracle = CompiledLayers::compile(&with_state(&base, &merged_state(&defaults, st))).0;
             let state = GlobalState::from_values(&J::Object(st.clone())).unwrap();
             let env = ml_style_vm::Environment::at_zoom(5.).with_global_state(state.clone());
-            let mut layer_scans = [layer_plan.scan(&env), filtered_plan.scan(&env)];
+            let mut layer_scans = [layer_plan.scan(&env)];
             for (zi, &z) in zooms.iter().enumerate() {
                 let env = ml_style_vm::Environment::at_zoom(z).with_global_state(state.clone());
                 let mut filter_scan = plans[zi].scan(&env);
@@ -336,6 +346,7 @@ fn dynamic_overrides_match_static_recompilation() {
                     );
                 }
                 // Batches never take state filters, so they need no state.
+                #[cfg(feature = "renderer")]
                 if z == 5.0 {
                     for (range, batch) in &batches {
                         for f in &feats {
@@ -381,23 +392,28 @@ fn dynamic_overrides_match_static_recompilation() {
                             if let Some(s) = expr_scans[li][ki].as_mut() {
                                 assert_eq!(key(&s.evaluate(&ctx)), want, "expression scan {msg}");
                             }
+                            #[cfg(feature = "renderer")]
                             if let Some(n) = number_evals[zi][li][ki].evaluate(&ctx) {
                                 assert_eq!(num(Some(n)), want, "number {msg}");
                             }
                             checked += 1;
                         }
-                        let Some(want) = o.paint_properties().get(Paint::LineWidth).map(|p| key(&p.evaluate(&octx)))
-                        else {
-                            continue;
-                        };
-                        let widths = [
-                            line_full[li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
-                            line_at[zi][li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
-                            partial_scans[li].as_mut().map(|s| s.evaluate(&ctx).map(|v| v.width)),
-                        ];
-                        for w in widths.into_iter().flatten().flatten() {
-                            assert_eq!(num(Some(w)), want, "line width {} {msg}", l.id());
-                            line_used += 1;
+                        #[cfg(feature = "renderer")]
+                        {
+                            let Some(want) =
+                                o.paint_properties().get(Paint::LineWidth).map(|p| key(&p.evaluate(&octx)))
+                            else {
+                                continue;
+                            };
+                            let widths = [
+                                line_full[li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
+                                line_at[zi][li].as_ref().map(|p| p.evaluate(&ctx).map(|v| v.width)),
+                                partial_scans[li].as_mut().map(|s| s.evaluate(&ctx).map(|v| v.width)),
+                            ];
+                            for w in widths.into_iter().flatten().flatten() {
+                                assert_eq!(num(Some(w)), want, "line width {} {msg}", l.id());
+                                line_used += 1;
+                            }
                         }
                     }
                     // Layer scans were prepared at zoom 5.
@@ -413,66 +429,57 @@ fn dynamic_overrides_match_static_recompilation() {
                             scan.evaluate(f, |i, v| seen.push((line_layers[i].id().to_string(), key(&v[0])))).unwrap();
                             assert_eq!(seen, want, "layer scan {msg}");
                         }
-                        for l in &filtered {
-                            let o = oracle.iter().find(|o| o.id() == l.layer().id()).unwrap();
-                            match l.select(&ctx) {
-                                None => {
-                                    assert!(o.filter().is_some_and(|f| !f.evaluate(&octx).is_truthy()), "select {msg}")
-                                }
-                                Some(m) => {
-                                    for k in paint_keys(o) {
-                                        let want = key(&o.paint(k).evaluate(&octx));
-                                        assert_eq!(key(&m.evaluate(k).unwrap()), want, "selected {k:?} {msg}");
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
         }
     }
     // Guard against a generator change that silently skips the batch paths.
-    assert!(checked > 100_000 && line_used > 1_000 && batch_used > 0, "{checked} {line_used} {batch_used}");
+    assert!(checked > 100_000);
+    #[cfg(feature = "renderer")]
+    assert!(line_used > 1_000 && batch_used > 0, "{checked} {line_used} {batch_used}");
 }
 
 #[test]
-fn static_compile_ignores_context_state() {
+fn override_scans_match_recompiled_defaults() {
     for seed in 1..=10u64 {
         let mut r = Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let base = build_style(&mut r, 10);
         let defaults = random_state(&mut r);
-        let layers = StyleCompiler::new(&with_state(&base, &defaults)).compile();
+        let layers = CompiledLayers::compile(&with_state(&base, &defaults)).0;
         let feats = features(&mut r, 24);
         let filters: Vec<_> = layers.iter().filter_map(|l| l.filter().cloned()).collect();
         let plan = FilterPlan::compile(&filters, 5.0);
-        let line: Vec<_> = layers.iter().map(LineProgram::build).collect();
+
         for _ in 0..4 {
             let st = random_state(&mut r);
             let state = GlobalState::from_values(&J::Object(st.clone())).unwrap();
             let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(5.).with_global_state(state.clone()));
-            for l in &layers {
+            let oracle = CompiledLayers::compile(&with_state(&base, &merged_state(&defaults, &st))).0;
+            for (l, o) in layers.iter().zip(&oracle) {
                 let hidden = l.is_hidden(&EvalContext::at_zoom(5.0).with_global_state(state.clone()));
-                assert_eq!(hidden, l.is_hidden(&EvalContext::at_zoom(5.0)), "seed {seed} {st:?}");
+                assert_eq!(hidden, o.is_hidden(&EvalContext::at_zoom(5.0)), "seed {seed} {st:?}");
             }
             for f in &feats {
                 let plain = EvalContext::at_zoom(5.0).with_feature(f);
                 let ctx = EvalContext::at_zoom(5.0).with_feature(f).with_global_state(state.clone());
-                let want: Vec<bool> = filters.iter().map(|e| e.evaluate(&plain).is_truthy()).collect();
+                let want: Vec<bool> =
+                    oracle.iter().filter_map(|l| l.filter()).map(|e| e.evaluate(&plain).is_truthy()).collect();
                 let mut got = vec![false; filters.len()];
                 scan.evaluate(f, &mut got);
                 assert_eq!(got, want, "filter scan seed {seed} {st:?}");
                 let direct: Vec<bool> = filters.iter().map(|e| e.evaluate(&ctx).is_truthy()).collect();
                 assert_eq!(direct, want, "filter seed {seed} {st:?}");
-                for (l, p) in layers.iter().zip(&line) {
+                for (l, o) in layers.iter().zip(&oracle) {
                     for k in paint_keys(l) {
                         assert_eq!(
                             key(&l.paint(k).evaluate(&ctx)),
-                            key(&l.paint(k).evaluate(&plain)),
+                            key(&o.paint(k).evaluate(&plain)),
                             "{k:?} seed {seed}"
                         );
                     }
-                    if let (Some(p), Some(w)) = (p, l.paint_properties().get(Paint::LineWidth))
+                    #[cfg(feature = "renderer")]
+                    if let (Some(p), Some(w)) = (LineProgram::build(l), o.paint_properties().get(Paint::LineWidth))
                         && let Some(v) = p.evaluate(&ctx)
                     {
                         assert_eq!(num(Some(v.width)), key(&w.evaluate(&plain)), "line width seed {seed}");
@@ -487,7 +494,7 @@ fn static_compile_ignores_context_state() {
 // document from the incremental compiler must evaluate like a fresh parse.
 #[test]
 fn incremental_revisions_match_fresh_parses() {
-    let mut compiler = IncrementalCompiler::default();
+    let mut compiler = StyleCompiler::default();
     let mut r = Rng(0x5851_f42d_4c95_7f2d);
     let mut style = with_state(&build_style(&mut r, 12), &random_state(&mut r));
     let mut reused = 0;
@@ -502,9 +509,9 @@ fn incremental_revisions_match_fresh_parses() {
             4 if n > 4 => drop(layers.remove((r.next() as usize) % n)),
             _ => layers[(r.next() as usize) % n]["layout"]["visibility"] = visibility_expr(&mut r),
         }
-        let (doc, _) = compiler.update(style.clone());
+        let (doc, _) = compiler.compile(&style).into_parts();
         reused += compiler.reused_expressions();
-        let fresh = Document::parse_lenient(style.clone());
+        let fresh = Style::parse_lenient(style.clone());
         assert_eq!(doc.layers().len(), fresh.layers().len());
         let feats = features(&mut r, 16);
         for (a, b) in doc.layers().iter().zip(fresh.layers()) {

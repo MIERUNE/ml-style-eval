@@ -8,7 +8,7 @@ mod timing;
 use ml_style_vm::{
     EvalContext, Value,
     plan::LayerPlan,
-    style::{Document, IncrementalCompiler, LayerType, Paint, StyleCompiler},
+    style::{LayerType, Paint, Style, StyleCompiler},
 };
 use serde_json::{Value as J, json};
 use std::{hint::black_box, time::Duration};
@@ -24,8 +24,8 @@ fn median(mut times: Vec<Duration>) -> Duration {
 }
 
 fn edits(style: &J) {
-    let mut compiler = IncrementalCompiler::default();
-    compiler.update(style.clone());
+    let mut compiler = StyleCompiler::default();
+    let _ = compiler.compile(style);
     let mut full = vec![];
     let mut reused = vec![];
     for i in 0..11 {
@@ -38,15 +38,20 @@ fn edits(style: &J) {
             layer["paint"] = json!({});
         }
         layer["paint"]["line-width"] = json!(["+", i, ["number", ["get", "width"], 1]]);
-        let copy = next.clone();
+
         let start = now();
-        let reference = Document::parse_with_diagnostics(copy);
+        let reference = Style::parse(&next);
         full.push(elapsed(start));
         let start = now();
-        let result = compiler.update(next);
+        let result = compiler.compile(&next).into_parts();
         reused.push(elapsed(start));
-        assert_eq!(reference.1, result.1);
-        assert_eq!(reference.0.layers().len(), result.0.layers().len());
+        match reference {
+            Ok(style) => {
+                assert!(result.1.iter().all(|d| d.severity != ml_style_vm::style::Severity::Error));
+                assert_eq!(style.layers().len(), result.0.layers().len());
+            }
+            Err(errors) => assert_eq!(errors.as_ref(), result.1),
+        }
     }
     report(&format!(
         "single edit, validated full {:?}, incremental {:?}, reused {}/{} programs",
@@ -59,8 +64,8 @@ fn edits(style: &J) {
 
 fn scan(style: &J, tile: &mvt::Input) {
     use Paint::*;
-    let compiler = StyleCompiler::new(style);
-    let layers = compiler.compile_filtered();
+    let compiler = Style::parse_lenient(style.clone());
+    let layers = compiler.layers();
     let mut matches = 0;
     let mut direct = Duration::ZERO;
     let mut planned = Duration::ZERO;
@@ -75,7 +80,7 @@ fn scan(style: &J, tile: &mvt::Input) {
             let group: Vec<_> = layers
                 .iter()
                 .filter(|item| {
-                    let l = item.layer();
+                    let l = item;
                     l.layer_type() == &ty
                         && l.source() == Some(&tile.source)
                         && l.source_layer() == Some(source_layer)
@@ -121,7 +126,7 @@ fn scan(style: &J, tile: &mvt::Input) {
                                 continue;
                             }
                             for (index, entry) in group.iter().enumerate() {
-                                let layer = entry.layer();
+                                let layer = entry;
                                 if layer.filter().is_some_and(|p| !p.evaluate(&ctx).is_truthy()) {
                                     continue;
                                 }

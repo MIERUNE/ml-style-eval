@@ -14,6 +14,12 @@ Use `ml_style_vm::plan` for repeated evaluation. Share a plan across workers and
 create one scan per worker. Choose `FilterPlan` for boolean decisions,
 `PropertyPlan` for selected values, or `LayerPlan` for properties of matching layers.
 
+For a tile of features that still need filtering, start with
+`LayerPlan` and `scan.evaluate_many`. A renderer that already caches filter
+matches can skip filtering and evaluate paint only for the matching features.
+For that path, use `layer.prepare_properties(keys)` or `property.scan()`. When comparing these paths,
+include the cost of selecting features only if the renderer needs to do it.
+
 `Globals` holds zoom, pitch, bearing and global state. An `Environment` adds
 image resources and an optional filter zoom. Use `EvalContext::from(&env)` for
 individual evaluations and single-expression scans. Filter, property and layer
@@ -51,10 +57,10 @@ When supplying a property specification to `compile_expression` or `compile_prop
 For a filter and one property, keep both scans outside the feature loop.
 
 ```rust
-use ml_style_vm::{EvalContext, Feature, Object, Properties, Value, style::{Document, Paint}};
+use ml_style_vm::{EvalContext, Feature, Object, Properties, Value, style::{Style, Paint}};
 use serde_json::json;
 
-let doc = Document::parse(json!({"version": 8,
+let doc = Style::parse(json!({"version": 8,
     "sources": {"map": {"type": "vector", "url": "local://tilejson"}},
     "layers": [{
     "id": "roads", "type": "line", "source": "map", "source-layer": "road",
@@ -87,7 +93,7 @@ property was written in the original JSON.
 
 Use `property.evaluate(&ctx)` to supply the same feature state, image lookup, and globals as a prepared property. A constant property may still read the sprite dictionary. `is_input_independent()` checks whether a property or expression requires any external evaluation input.
 
-`Expression::dependencies()` and `PropValue::dependencies()` return a set of inputs collected at compile time. The set includes all branches and let bindings. It excludes global state bound at compilation, including the state defaults supplied by `StyleCompiler`.
+`Expression::dependencies()` and `PropValue::dependencies()` return a set of inputs collected at compile time. The set includes all branches and let bindings. It includes global state reads in styles, even when the style declares defaults.
 
 ```rust
 use ml_style_vm::{analysis::Dependencies as D, compile_filter};
@@ -162,10 +168,10 @@ For vector sources, `vector_encoding()` returns `VectorEncoding::Mvt` (the defau
 `Expression::property_keys()` and `PropValue::property_keys()` inspect compiled expressions, filters and legacy functions on demand. `Layer::property_keys()` also includes paint, layout and token substitution in `text-field` and `icon-image`. Use `PropertyKeys::for_layers` to combine selected layers, or query a document by source, source layer and a half-open range of style zooms.
 
 ```rust
-use ml_style_vm::{analysis::PropertyKeys, style::Document};
+use ml_style_vm::{analysis::PropertyKeys, style::Style};
 use serde_json::json;
 
-let doc = Document::parse(json!({"version": 8,
+let doc = Style::parse(json!({"version": 8,
     "sources": {"map": {"type": "vector", "url": "local://tilejson"}},
     "layers": [{
     "id": "places", "type": "symbol", "source": "map", "source-layer": "place",
@@ -177,7 +183,7 @@ assert_eq!(keys, PropertyKeys::Known(["class".into(), "name".into()].into()));
 
 `Known` includes all possible branches and may be empty. A dynamic key, a whole-object `["properties"]` read or an uncompiled layer declaration yields `All`. A key looked up in an explicit object only counts if evaluating the key or object itself reads feature properties. `keys.contains(name)` is always true for `All`.
 
-These queries cover compiled layer evaluation. Before dropping attributes, check `StyleCompiler::compile_with_diagnostics` for skipped layers and retain any inputs needed for source processing such as `promoteId`, GeoJSON filters, clustering and application-specific lookups. Use the entire range of display zooms where the tile may be reused, including overzoom.
+These queries cover compiled layer evaluation. Before dropping attributes, check `CompiledLayers::compile` for skipped layers and retain any inputs needed for source processing such as `promoteId`, GeoJSON filters, clustering and application-specific lookups. Use the entire range of display zooms where the tile may be reused, including overzoom.
 
 ### Check when a filter can match
 
@@ -200,11 +206,11 @@ assert!(!bounds.property_allows("class", None));
 assert!(!bounds.property_allows("class", Some(&Value::from("path"))));
 ```
 
-The analysis handles direct zoom comparisons, zoom steps, property equality, numeric bounds, presence and array membership, including legacy filters. It combines necessary conditions through `all`, `any`, negation, `case` and `match`. It follows `let` bindings and uses global state bound at compilation. Dynamic keys, collators and unsupported conditions leave the affected input unrestricted. Large sets can widen to unknown. Keep evaluating candidate features because the analysis can lose correlations between properties and zooms.
+The analysis handles direct zoom comparisons, zoom steps, property equality, numeric bounds, presence and array membership, including legacy filters. It combines necessary conditions through `all`, `any`, negation, `case` and `match`. It follows `let` bindings and leaves runtime global state unconstrained. Dynamic keys, collators and unsupported conditions leave the affected input unrestricted. Large sets can widen to unknown. Keep evaluating candidate features because the analysis can lose correlations between properties and zooms.
 
 `property_number_range` gives inclusive numeric bounds. `property_allows` also checks exclusions and distinguishes an absent key (`None`) from a present null (`Some(&Value::Null)`). Use `bounds.may_match(zoom, &feature.properties)` with complete properties to reject impossible candidates before evaluation.
 
-`Document::property_keys` considers display zoom only. To exclude entire layers whose filters cannot pass, use `doc.filtered_property_keys("map", Some("roads"), 8.0..12.0, None)` when the filter uses the display zoom. If the renderer evaluates filters at a separate tile zoom, pass that range as the last argument, for example `Some(14.0..15.0)` for tiles evaluated at zoom 14. Both ranges are half-open. All potential reads of surviving layers are retained.
+`Style::property_keys` considers display zoom only. To exclude entire layers whose filters cannot pass, use `doc.filtered_property_keys("map", Some("roads"), 8.0..12.0, None)` when the filter uses the display zoom. If the renderer evaluates filters at a separate tile zoom, pass that range as the last argument, for example `Some(14.0..15.0)` for tiles evaluated at zoom 14. Both ranges are half-open. All potential reads of surviving layers are retained.
 
 ### Evaluate multiple filters at a known zoom
 
@@ -240,7 +246,7 @@ scan.evaluate_many(&features, &mut rows);
 assert_eq!(rows, [false, true, true, false]);
 ```
 
-For MVT input, `Expression::scan()`, `PropValue::scan()`, and `FilterPlan::scan(&env)` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` and `LineProgram::batch` already use local mappings.
+For MVT input, `Expression::scan()`, `PropValue::scan()`, and `FilterPlan::scan(&env)` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` already uses local mappings.
 
 The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `plan.dispatch_key()` reports that property. For per-feature state, use `scan.evaluate_with_state(feature, state, &mut results)`. The bulk operation evaluates features without feature state. `evaluate` returns the number of decisions made without individual evaluation.
 
@@ -252,7 +258,7 @@ Use the per-feature API for changing feature state or to avoid storing the whole
 
 Reuse the plan while the filter list is unchanged and `plan.zoom_range()` contains the filter zoom. The range can cover several zoom levels for `step` filters. Other zoom reads can limit it to one exact value. Outside this range, or without a feature, the plan evaluates each expression individually.
 
-`FilterBatch::compile` returns batches and their ranges in the original filter list. Evaluate any filters outside those ranges individually. `batch.evaluate(zoom, geometry_type, properties)` requires a `GeometryType`. If the feature has no geometry type, use `FilterPlan` or individual evaluation to preserve the null result of `geometry-type`. Passing `GeometryType::Unknown` instead yields the string `"Unknown"`.
+With the optional `renderer` feature, `FilterBatch::compile` returns batches and their ranges in the original filter list. Evaluate any filters outside those ranges individually. `batch.evaluate(zoom, geometry_type, properties)` requires a `GeometryType`. If the feature has no geometry type, use `FilterPlan` or individual evaluation to preserve the null result of `geometry-type`. Passing `GeometryType::Unknown` instead yields the string `"Unknown"`.
 
 For sparse matches, iterate `result.matching_indices()` to visit only matching positions in batch order. Add the compiled range's start for indices in the original filter list. On `None`, evaluate the batch's filters individually.
 
@@ -266,10 +272,10 @@ the selection and shares the compiled expressions. It can be stored alongside
 the document or retained after the document is dropped.
 
 ```rust
-use ml_style_vm::{Feature, Properties, Value, style::{Document, Paint}};
+use ml_style_vm::{Feature, Properties, Value, style::{Style, Paint}};
 use serde_json::json;
 
-let doc = Document::parse(json!({"version": 8,
+let doc = Style::parse(json!({"version": 8,
     "sources": {"map": {"type": "vector", "url": "local://tilejson"}},
     "layers":[{"id":"points","type":"circle","source":"map","source-layer":"points","paint":{
     "circle-radius":["number",["get","size"],2], "circle-opacity":0.8
@@ -297,16 +303,14 @@ inputs such as `scan.line_progress` before evaluating a gradient.
 ## Evaluate a group of layers
 
 Group layers by source and source-layer, then select visible layers for the
-display zoom. Use `LayerPlan::from_layers` for ordinary layers. If you already
-have `compile_filtered()` results, `LayerPlan::new` also uses the paint
-simplifications for matching features. The plan visits matches in input order.
+display zoom. Pass the layers and requested keys to `LayerPlan::new`. The plan visits matches in input order.
 It shares repeated filters except those that need independent image lookups.
 The callback receives the index in the input group and a temporary row of
 values. Skipped layers retain their positions. The plan can outlive the layers,
 so a renderer can keep its own array of drawing commands in the same order.
 
 ```rust
-use ml_style_vm::{Environment, Feature, plan::LayerPlan, style::{Paint, StyleCompiler}};
+use ml_style_vm::{Environment, Feature, plan::LayerPlan, style::{Paint, CompiledLayers}};
 use serde_json::json;
 
 let input = json!({"layers":[
@@ -314,8 +318,8 @@ let input = json!({"layers":[
      "paint":{"line-width":["interpolate",["linear"],["zoom"],12,4,13,8]}},
     {"id":"inner","type":"line","filter":["has","name"],"paint":{"line-width":3}}
 ]});
-let layers = StyleCompiler::new(&input).compile();
-let plan = LayerPlan::from_layers(&layers, [Paint::LineWidth]).unwrap();
+let layers = CompiledLayers::compile(&input).0;
+let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
 let env = Environment::at_zoom(12.5).with_filter_zoom(12.);
 let mut scan = plan.scan(&env);
 let feature = Feature::default();
@@ -369,42 +373,40 @@ renderer-specific token substitution.
 
 ## Compile successive revisions
 
-Compiled documents and layers are read-only. Use `doc.layers()` to borrow layers in compilation order and `doc.global_state()` to inspect the bound state. Consume the document with `doc.into_parts()` to move resources such as inline GeoJSON into a renderer. The resulting `CompiledLayers` preserves the same order as `StyleCompiler::compile()`. When moving layers into another collection, keep this order if you use `layout_group_index()` or `layout_zoom_group_index()` as indices.
+Compiled styles and layers are read-only. Use `doc.layers()` to borrow layers in compilation order and `doc.global_state()` to inspect the declared defaults. Consume the style with `doc.into_parts()` to move resources such as inline GeoJSON into a renderer. The resulting `CompiledLayers` preserves the order of `doc.layers()`. When moving layers into another collection, keep this order if you use `layout_group_index()` or `layout_zoom_group_index()` as indices.
 
-Keep the original JSON in your application and edit it there. Use `IncrementalCompiler` to retain the lookup table across successive edits
-and collect diagnostics even when a revision contains errors.
-Supply the complete new JSON on each update. The compiler validates each
-revision and rebuilds metadata, layer references, groups and root properties.
-It retains successful filter and property expressions from the preceding
-revision. Reuse requires matching declaration and syntax, including object
-order, and unchanged defaults for the global state keys read by the expression.
-Legacy stop functions and invalid expressions are compiled again.
+Keep the editable JSON in your application. A `StyleCompiler` borrows each
+revision for the call and shares unchanged layer programs with the previous
+style. The compiler checks layer IDs, exact JSON syntax, inherited declarations
+and the defaults of referenced state keys. It rebuilds sharing indices in document order and validates
+source references on every edit. Changed layers can reuse unchanged expressions.
 
 ```rust
-use ml_style_vm::style::IncrementalCompiler;
+use ml_style_vm::style::StyleCompiler;
 use serde_json::json;
 
-let mut compiler = IncrementalCompiler::default();
-let mut style = json!({"version":8,"sources":{},"layers":[{
-    "id":"bg","type":"background","paint":{
-        "background-opacity":["step",["zoom"],0,8,1]
-    }
+let mut compiler = StyleCompiler::new();
+let mut json = json!({"version":8,"sources":{},"layers":[{
+    "id":"bg","type":"background","paint":{"background-opacity":0.5}
 }]});
-let (first, diagnostics) = compiler.update(style.clone());
-assert!(diagnostics.is_empty());
-style["layers"][0]["id"] = json!("renamed");
-let (second, _) = compiler.update(style);
-assert!(compiler.reused_expressions() > 0);
+let first = compiler.compile(&json).into_result().unwrap();
+json["layers"][0]["id"] = json!("renamed");
+let result = compiler.compile(&json);
+assert!(result.diagnostics().is_empty());
+let second = result.into_result().unwrap();
 assert_eq!(first.layers()[0].id(), "bg");
 assert_eq!(second.layers()[0].id(), "renamed");
 ```
 
-Like `Document::parse_with_diagnostics`, an update returns a document even
-on validation errors. Check the diagnostics before replacing the displayed
-document. Old documents remain usable. Rebuild plans for the new layers.
-Use `LayerPlan::from_layers(second.layers(), keys)` to scan an updated
-document directly. For a single load, `Document::parse` avoids retaining
-the revision cache.
+`Compilation::style()` borrows the fallback style even when errors are present.
+Use `into_parts()` to keep the findings and the style together or `into_result()`
+to reject errors. Earlier styles remain usable.
+After selecting the new revision's visible layers for the same source, call
+`plan.is_compatible_with(layers)` on a `LayerPlan` to reuse it for the same
+output keys. The check compares layer IDs in order, filters and selected values.
+Editing an unrelated paint property can leave the plan usable. Create a new
+scan when the environment changes. For a single load,
+`Style::parse(&json)` avoids retaining the revision cache.
 
 ### Error handling
 
@@ -415,6 +417,8 @@ and `RuntimeError`, so callers can propagate failures with `?`.
 
 ## Evaluate line properties
 
+Use `PropertyPlan` for selected line properties. The specialized APIs below require the `renderer` feature.
+
 Use `LineProgram::is_shared(layer)` to check whether one evaluation per zoom suffices for all features. For feature-dependent layers, `LineProgram::build(layer)` combines opacity, width, gap width, offset, blur and color in one program. If construction or evaluation returns `None`, evaluate the properties individually.
 
 If only a subset of the properties can be combined, cache the result of `PartialLinePlan::build(layer)` with the layer. The plan owns its inputs. Create a mutable `plan.scan()` for each tile or worker to keep tag mappings and sampled colors local. For a single scan, `LineProgram::build_partial(layer)` combines both steps.
@@ -424,6 +428,8 @@ Call `scan.evaluate(&ctx)` and consume the returned color before the next call. 
 For an MVT source layer, create a separate `program.batch(zoom)` for each scan. Call `batch.evaluate(&ctx)` in feature order. The batch borrows the program and returns the same `Option<LineValues>` as `program.evaluate(&ctx)`. It can reuse results for matching input tags. Switching dictionaries invalidates cached results. A different context zoom bypasses the batch cache. For repeated scans at one paint zoom, `LineProgram::build_at_zoom(layer, zoom)` can specialize steps and numeric interpolation. Its program returns `None` at any other zoom.
 
 ## Evaluate a numeric property
+
+Use `property.scan()` and `scan.evaluate(&ctx).as_f64()` for ordinary numeric properties. The specialized evaluators below require the `renderer` feature.
 
 For text size, sort keys or other numeric properties, create a local evaluator with `let mut sizes = property.number_evaluator();` and call `sizes.evaluate(&ctx)`. This applies property defaults and returns `Option<f64>`. Keep each evaluator local to one scan so it can reuse results across features with matching inputs.
 
@@ -447,13 +453,13 @@ let colors = ramp.samples([0., 400., 800.]).collect::<Result<Vec<_>, _>>().unwra
 
 ## Evaluate map-wide properties
 
-`Document::parse` exposes `light`, `sky`, `terrain` and `projection` as optional sections. A missing section stays `None`. Within a declared section, omitted properties use the reference defaults. Both `get` and `evaluate` accept a JSON name or a key from the corresponding enum (`Light`, `Sky`, `Terrain` or `Projection`).
+`Style::parse` exposes `light`, `sky`, `terrain` and `projection` as optional sections. A missing section stays `None`. Within a declared section, omitted properties use the reference defaults. Both `get` and `evaluate` accept a JSON name or a key from the corresponding enum (`Light`, `Sky`, `Terrain` or `Projection`).
 
 ```rust
-use ml_style_vm::style::{Document, Light};
+use ml_style_vm::style::{Style, Light};
 use serde_json::json;
 
-let doc = Document::parse(json!({
+let doc = Style::parse(json!({
     "version": 8, "sources": {}, "layers": [],
     "light": {"intensity": ["interpolate", ["linear"], ["zoom"], 0, 0, 10, 1]}
 })).unwrap();
@@ -468,9 +474,9 @@ Light, sky and projection properties accept zoom expressions, legacy zoom functi
 
 An omitted paint or layout property and an explicit `null` both evaluate to the property's default. Use `layer.paint_properties().declared(key)` or `layer.layout_properties().declared(key)` to distinguish omission (`None`) from explicit `null` (`Some(Declared::Null)`). The `is_set` method returns false for both and true for an explicit value, even when that value equals the default.
 
-`StyleCompiler::new` borrows the style JSON. Compiled layers own their data and can outlive the style. Legacy `ref` layers read inherited fields directly from their immediate parent and keep their own paint declarations.
+`StyleCompiler::compile` borrows the style JSON. Compiled layers own their data and can outlive the style. Legacy `ref` layers read inherited fields directly from their immediate parent and keep their own paint declarations.
 
-A single call to `StyleCompiler::compile` shares repeated filters and property expressions across layers. Property declarations must also match, since they control type checks, allowed inputs and fallback values. The temporary lookup table is dropped at the end of compilation. Keep the returned layers to reuse them across features and zoom levels.
+A single call to `StyleCompiler::compile` shares repeated filters and property expressions across layers. Property declarations must also match, since they control type checks, allowed inputs and fallback values. The compiler retains the previous revision for reuse. Keep the returned layers to reuse them across features and zoom levels.
 
 For MVT input, `TagTable::from_tags` accepts compact `TagValue` entries and flat key/value index pairs.
 `TagTable::new` also accepts a pre-existing `Vec<Value>` and converts it once.
@@ -503,12 +509,12 @@ For zoom-dependent color interpolation, the VM can select a branch once when the
 
 The VM can also select literal arrays and fixed image names. An explicit `image` checks `Environment::image_lookup` on each evaluation, falling back to `Environment::available_images` when no callback is set. Use `let lookup = |name: &str| sprites.contains_key(name);` and `ctx.with_image_lookup(&lookup)` before calling `property.evaluate(&ctx)` to query a sprite dictionary directly. An implicit conversion from a string leaves the image marked unavailable. Image fallbacks using `coalesce` retain the tree evaluator's handling of unavailable names.
 
-By default, `StyleCompiler` and `Document` bind the values declared in the style's `state` table. The VM can embed these constants. To change state between evaluations, compile layers with `StyleCompiler::with_dynamic_global_state()`. For each key, the context takes precedence over the declared default. An explicit null overrides the default. A key missing from both sources yields null.
+Style expressions read global state at evaluation time. For each key, the context takes precedence over the declared default. An explicit null overrides the default. A key missing from both sources yields null.
 
 For a `LayerPlan`, create a fresh scan when overrides change. Individual expression and property scans read the current context on each call.
 
 ```rust
-use ml_style_vm::{EvalContext, GlobalState, style::{Paint, StyleCompiler}};
+use ml_style_vm::{EvalContext, GlobalState, style::{Paint, CompiledLayers}};
 use serde_json::json;
 
 let style = json!({
@@ -517,7 +523,7 @@ let style = json!({
         "line-width": ["number", ["global-state", "width"]]
     }}]
 });
-let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile();
+let layers = CompiledLayers::compile(&style).0;
 let width = layers[0].paint(Paint::LineWidth);
 let overrides = GlobalState::from_values(&json!({"width": 6}))?;
 let ctx = EvalContext::at_zoom(12.);
@@ -528,13 +534,13 @@ assert_eq!(property.evaluate(&ctx).as_f64(), Some(6.));
 # Ok::<(), ml_style_vm::ParseErrors>(())
 ```
 
-Standalone compilers bind a snapshot with `Some(&state)` and read the context at evaluation time with `None`. Choose `GlobalState::from_declarations(&style["state"])` for style defaults or `GlobalState::from_values(&values)` for a flat map. The latter preserves object values, including any field named `default`. Use `layer.is_hidden(&ctx)` to check visibility with the same inputs as the layer properties. Use `FilterPlan` for dynamic filters because `FilterBatch` has no context input.
+Standalone compilers bind a snapshot with `Some(&state)` and read the context at evaluation time with `None`. Choose `GlobalState::from_declarations(&style["state"])` for style defaults or `GlobalState::from_values(&values)` for a flat map. The latter preserves object values, including any field named `default`. Use `layer.is_hidden(&ctx)` to check visibility with the same inputs as the layer properties. Use `FilterPlan` for dynamic filters because the optional `FilterBatch` has no context input.
 
 ### Zoom curves and legacy functions
 
 `PropValue::curve()` returns an `analysis::ZoomCurve`. For legacy composite functions, it reports linear interpolation between zoom stops to match how GL JS blends sampled symbol sizes. This applies regardless of how the function selects a value within each zoom table. Use `PropValue::evaluate()` for the property value at a particular zoom. It uses the function's declared `base`.
 
-`convert_function` returns `Result<serde_json::Value, ParseErrors>`. Numeric labels such as `1` and `1.0` refer to the same stop. Conversion merges repeated labels with identical outputs and reports conflicting outputs at the repeated label. Use `Document::parse` to evaluate the original numeric curve when a repeated stop represents a discontinuity.
+`convert_function` returns `Result<serde_json::Value, ParseErrors>`. Numeric labels such as `1` and `1.0` refer to the same stop. Conversion merges repeated labels with identical outputs and reports conflicting outputs at the repeated label. Use `Style::parse` to evaluate the original numeric curve when a repeated stop represents a discontinuity.
 
 `compile_expression` and `compile_property_expression` follow MapLibre's legacy conversion rules. They keep the first output for repeated thresholds. For an interval function the first row sets the default and the second row supplies the first threshold. For composite functions, `convert_function` uses linear zoom interpolation for interpolated properties and steps otherwise. As in GL JS, this can change the value when `base` differs from one. `style::migrate` skips composite functions.
 
@@ -551,14 +557,14 @@ Lenient loading represents an empty camera function by its constant fallback.
 
 Validation checks legacy function stops, output types and property limits. GeoJSON source filters use expression syntax such as `["==", ["get", "class"], "road"]`. Diagnostics include the source ID and expression path. The compiler checks `clusterProperties` only when clustering is enabled. Neither the reducer at index `[0]` nor the mapper at index `[1]` may read `zoom` or `feature-state`. Lenient loading skips invalid filters and retains successfully compiled cluster properties.
 
-Use `Document::parse(style)` to reject styles with validation errors. A successful result accepts warnings. Use `Document::parse_with_diagnostics(style)` to inspect warnings or recover a document with fallback values. Both reuse the compiled layers and root properties.
+Use `Style::parse(style)` to reject styles with validation errors. A successful result accepts warnings. Use `StyleCompiler::new().compile(&style).into_parts()` to inspect warnings or recover a document with fallback values. Both reuse the compiled layers and root properties.
 
 Call `style::validate(&style)` for diagnostics alone. Use `severity` to decide whether to reject the style and `code` to categorize findings. A path such as `layers[3].paint["line-width"][2]` identifies an argument in the original document, even when an earlier layer failed to compile.
 
 ```rust
-use ml_style_vm::style::{Document, Severity};
+use ml_style_vm::style::{StyleCompiler, Severity};
 let style = serde_json::json!({"version":8, "sources":{}, "layers":[]});
-let (document, diagnostics) = Document::parse_with_diagnostics(style);
+let (document, diagnostics) = StyleCompiler::new().compile(&style).into_parts();
 assert!(document.layers().is_empty());
 assert!(!diagnostics.iter().any(|d| d.severity == Severity::Error));
 ```
@@ -567,22 +573,22 @@ Checks cover required structure, duplicate IDs, layer references, source compati
 
 For source types outside the bundled reference, the host is responsible for source validation and layer compatibility. These sources are represented as `Source::Unsupported`.
 
-This is a subset of v8 validation. It does not fetch resources, verify external source layers, validate all root options or prove that expression results stay in range. `Document::parse_lenient` skips validation. Invalid filters leave layers unfiltered and invalid property expressions fall back to defaults.
+This is a subset of v8 validation. It does not fetch resources, verify external source layers, validate all root options or prove that expression results stay in range. `Style::parse_lenient` skips validation. Invalid filters leave layers unfiltered and invalid property expressions fall back to defaults.
 
 ## Diagnose layer expressions
 
 For source references, document structure, property ranges and lint warnings, see [style tools](style-tools.md).
 
-`StyleCompiler::compile_with_diagnostics` returns the compiled layers together with what the compiler had to drop on the way: layers skipped for lack of a `type`, filters and property expressions that do not compile, values that do not convert to the property type, and properties absent from the layer's active property table. Each dropped filter compiles to no filter and each dropped property to its default, so the diagnostics describe exactly the layers you get. `StyleCompiler::layer_diagnostics` returns only the diagnostics. Each finding is a `Diagnostic` with code `Compilation`, a path from the document root such as `layers[0].filter`, and the error message. These are the same entries that `validate` reports for layer compilation.
+`CompiledLayers::compile` returns the compiled layers together with what the compiler had to drop on the way: layers skipped for lack of a `type`, filters and property expressions that do not compile, values that do not convert to the property type, and properties absent from the layer's active property table. Each dropped filter compiles to no filter and each dropped property to its default, so the diagnostics describe exactly the layers you get. Each finding is a `Diagnostic` with code `Compilation`, a path from the document root such as `layers[0].filter`, and the error message. These are the same entries that `validate` reports for layer compilation.
 
 ```rust
-use ml_style_vm::style::StyleCompiler;
+use ml_style_vm::style::CompiledLayers;
 use serde_json::json;
 
 let style = json!({"version": 8, "layers": [
     {"id": "roads", "type": "line", "paint": {"line-width": ["+", 1, "bad"]}}
 ]});
-let (layers, diagnostics) = StyleCompiler::new(&style).compile_with_diagnostics();
+let (layers, diagnostics) = CompiledLayers::compile(&style);
 assert_eq!(layers.len(), 1);
 assert_eq!(diagnostics[0].path, r#"layers[0].paint["line-width"][2]"#);
 ```
@@ -609,7 +615,7 @@ The export pass folds numeric and boolean paint expressions that compile to fini
 ## Compatibility and limits
 
 - The built-in property table covers every layer kind in the [bundled v8 reference](../reference/v8.json), including `fill-extrusion`.
-- `Document::parse` rejects validation errors and accepts warnings. `Document::parse_with_diagnostics` returns a document and the findings. `Document::parse_lenient` skips validation. In both fallback modes, an invalid filter can leave a layer unfiltered and an invalid property expression can use its default. Validation covers a subset of v8 and does not fetch resources or inspect tile schemas.
+- `Style::parse` rejects validation errors and accepts warnings. `StyleCompiler::compile` returns a document and the findings. `Style::parse_lenient` skips validation. In both fallback modes, an invalid filter can leave a layer unfiltered and an invalid property expression can use its default. Validation covers a subset of v8 and does not fetch resources or inspect tile schemas.
 - GeoJSON source filters require expression syntax. For example, use `["==", ["get", "class"], "road"]` instead of the legacy layer filter `["==", "class", "road"]`. A background layer ignores string source references but still checks their types.
 - Compiled expressions and filter plans can be shared across threads. Each worker needs its own evaluation context and output buffer. Callers supply feature geometry, tile coordinates and resources when an expression requires them.
 - String comparison approximates search collation, with specific rules for German umlauts and Swedish letter order. Results can differ from the full locale data used by `Intl.Collator`.

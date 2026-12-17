@@ -3,7 +3,7 @@ use ml_style_vm::GeometryType;
 use ml_style_vm::{
     EvalContext, Feature, Properties, TagTable, Value, compile_filter,
     plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
-    style::Document,
+    style::Style,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -44,7 +44,7 @@ fn check_batches(
         .collect();
     let plan = FilterPlan::compile(&filters, stop as f64);
     let batches = FilterBatch::compile(&filters.iter().map(Arc::as_ref).collect::<Vec<_>>());
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[{"id":"l","type":"line","paint":{
         "line-width":["interpolate",["linear"],["zoom"],0,["number",["get","v"]],stop,["*",scale,["number",["get","v"]]]],
         "line-opacity":["case",["==",["get","v"],scale],0.25,0.75]
     }}]}));
@@ -237,7 +237,7 @@ proptest! {
         samples in prop::collection::vec((prop::option::of(-100i16..100), 0u8..40), 1..16),
     ) {
         use ml_style_vm::style::Paint;
-        let doc = Document::parse_lenient(json!({"layers":[{"id":"road","type":"line","paint":{
+        let doc = Style::parse_lenient(json!({"layers":[{"id":"road","type":"line","paint":{
             "line-width":["number",["get","width"]],
             "line-opacity":["number",["get","opacity"]],
             "line-offset":["interpolate",["linear"],["zoom"],0,0,16,["number",["feature-state","offset"],2]]

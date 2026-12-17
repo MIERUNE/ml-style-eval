@@ -1,4 +1,4 @@
-use ml_style_vm::style::{Document, StyleCompiler, optimize};
+use ml_style_vm::style::{CompiledLayers, Style, optimize};
 use serde_json::{Value, json};
 use std::{hint::black_box, time::Instant};
 #[path = "ci.rs"]
@@ -9,12 +9,12 @@ fn measure(name: &str, style: &Value) {
     for _ in 0..11 {
         let input = style.clone();
         let start = Instant::now();
-        let document = Document::parse_lenient(input);
+        let document = Style::parse_lenient(input);
         let parsed = start.elapsed();
         black_box(&document);
         let start = Instant::now();
-        let compiler = StyleCompiler::new(style);
-        let layers = compiler.compile();
+
+        let layers = CompiledLayers::compile(style);
         let compiled = start.elapsed();
         black_box(&layers);
         let mut input = style.clone();
@@ -24,7 +24,7 @@ fn measure(name: &str, style: &Value) {
         black_box(&input);
         let input = style.clone();
         let start = Instant::now();
-        let checked = Document::parse_with_diagnostics(input);
+        let checked = Style::parse(&input);
         times.push((parsed, compiled, optimized, start.elapsed()));
         black_box(&checked);
     }
@@ -38,13 +38,13 @@ fn measure(name: &str, style: &Value) {
     times.sort_unstable_by_key(|t| t.3);
     let checked = times[5].3;
     if ci::SAMPLING {
-        ci::record(&format!("{name}/{layers}/parse_with_diagnostics"), checked.as_secs_f64() * 1e9);
+        ci::record(&format!("{name}/{layers}/validated_parse"), checked.as_secs_f64() * 1e9);
         ci::record(&format!("{name}/{layers}/optimize"), optimized.as_secs_f64() * 1e9);
         ci::record(&format!("{name}/{layers}/parse"), parsed.as_secs_f64() * 1e9);
         ci::record(&format!("{name}/{layers}/compile"), compiled.as_secs_f64() * 1e9);
     } else {
         println!(
-            "{name} ({layers} layers): Document::parse_lenient {parsed:?}, parse_with_diagnostics {checked:?}, StyleCompiler::new + compile {compiled:?}, optimize {optimized:?}"
+            "{name} ({layers} layers): Style::parse_lenient {parsed:?}, Style::parse {checked:?}, CompiledLayers::compile {compiled:?}, optimize {optimized:?}"
         );
     }
 }

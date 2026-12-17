@@ -2,11 +2,13 @@
 
 use crate::function::LegacyFunction;
 use crate::{Dependencies, EvalContext, Expression, Interpolation, Kind, Value};
-use alloc::boxed::Box;
-use alloc::vec::Vec;
 use alloc::{borrow::Cow, sync::Arc};
+#[cfg(any(test, feature = "renderer"))]
+use alloc::{boxed::Box, vec::Vec};
 
+#[cfg(any(test, feature = "renderer"))]
 const INITIAL_NUMBER_BUCKETS: usize = 8;
+#[cfg(any(test, feature = "renderer"))]
 const MAX_NUMBER_BUCKETS: usize = 128;
 
 /// Zoom metadata for a compiled property. The stops describe the zoom axis,
@@ -183,6 +185,7 @@ impl PropValue {
 
 /// Numeric evaluation for one property over a sequence of features.
 /// The evaluator owns a bounded cache, separate from the compiled expression.
+#[cfg(any(test, feature = "renderer"))]
 pub struct NumberEvaluator<'a> {
     property: &'a PropValue,
     input: Option<&'a NumberInput>,
@@ -191,24 +194,28 @@ pub struct NumberEvaluator<'a> {
     specialization: Specialization<'a>,
 }
 
+#[cfg(any(test, feature = "renderer"))]
 enum Specialization<'a> {
     Disabled,
     Pending(f64),
     Ready(Box<NumberProgram<'a>>),
 }
 
+#[cfg(any(test, feature = "renderer"))]
 struct NumberProgram<'a> {
     expression: crate::PreparedExpression<'a>,
     bindings: crate::PreparedBindings,
 }
 
 #[derive(Clone, Copy)]
+#[cfg(any(test, feature = "renderer"))]
 struct NumberResult {
     zoom: u64,
     input: u64,
     value: f64,
 }
 
+#[cfg(any(test, feature = "renderer"))]
 fn result_index(input: u64, zoom: u64) -> usize {
     let hash = (input ^ zoom.rotate_left(17)).wrapping_mul(0x9e3779b97f4a7c15);
     (hash >> 57) as usize
@@ -216,6 +223,7 @@ fn result_index(input: u64, zoom: u64) -> usize {
 
 #[cold]
 #[inline(never)]
+#[cfg(any(test, feature = "renderer"))]
 fn grow_number_cache(results: &mut Vec<[Option<NumberResult>; 2]>) {
     results.resize(MAX_NUMBER_BUCKETS, [None; 2]);
     for old_index in 0..INITIAL_NUMBER_BUCKETS {
@@ -230,6 +238,7 @@ fn grow_number_cache(results: &mut Vec<[Option<NumberResult>; 2]>) {
 }
 
 #[derive(Debug, Clone)]
+#[cfg(any(test, feature = "renderer", feature = "archive"))]
 pub(super) struct NumberInput {
     key: Arc<str>,
     direct: bool,
@@ -240,6 +249,7 @@ pub(super) struct NumberInput {
 // The outer cache remains keyed by exact zoom. On misses within a stop
 // interval only the factor changes, so keep a second, bounded table of
 // endpoint values. Both tables belong to a single property scan.
+#[cfg(any(test, feature = "renderer"))]
 struct Curve<'a> {
     node: &'a crate::expr::InterpolateNode,
     pairs: Vec<Option<Endpoints>>,
@@ -248,12 +258,14 @@ struct Curve<'a> {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(any(test, feature = "renderer"))]
 struct Endpoints {
     input: u64,
     interval: usize,
     values: [f64; 2],
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl<'a> Curve<'a> {
     fn new(node: &'a crate::expr::InterpolateNode) -> Self {
         Self { pairs: vec![], node, last: f64::NAN, interval: None }
@@ -297,6 +309,7 @@ impl<'a> Curve<'a> {
     }
 }
 
+#[cfg(any(test, feature = "renderer", feature = "archive"))]
 impl NumberInput {
     fn curve(e: &Expression) -> Option<Arc<crate::expr::InterpolateNode>> {
         if !e.single_zoom_read {
@@ -340,6 +353,7 @@ impl PropValue {
     /// Prepare numeric evaluations. A fixed-key numeric read can bypass the VM.
     /// More complex expressions of one numeric attribute and zoom can reuse
     /// results. Other inputs still use [`PropValue::evaluate`].
+    #[cfg(any(test, feature = "renderer"))]
     pub fn number_evaluator(&self) -> NumberEvaluator<'_> {
         let input = self.as_expression().and_then(|e| e.number_input.as_deref());
         let curve = input.and_then(|i| i.curve.as_deref()).map(Curve::new);
@@ -349,6 +363,7 @@ impl PropValue {
     /// Compile on the first evaluation at this zoom that needs the expression
     /// after checking the numeric caches. Other zooms still use the
     /// original expression. Numeric input and endpoint caches work at every zoom.
+    #[cfg(any(test, feature = "renderer"))]
     pub fn number_evaluator_at_zoom(&self, zoom: f64) -> NumberEvaluator<'_> {
         let mut scan = self.number_evaluator();
         if zoom.is_finite() && matches!(&self.0, PropertyRepr::Expr(e) if e.kind == Kind::Composite) {
@@ -358,6 +373,7 @@ impl PropValue {
     }
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl<'a> Specialization<'a> {
     fn eval(&mut self, property: &'a PropValue, ctx: &EvalContext) -> Option<f64> {
         let zoom = ctx.environment.globals.zoom;
@@ -381,6 +397,7 @@ impl<'a> Specialization<'a> {
     }
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl NumberEvaluator<'_> {
     /// Equivalent to calling [PropValue::evaluate] with this context and
     /// extracting the number with [Value::as_f64], including property defaults.

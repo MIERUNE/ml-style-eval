@@ -9,7 +9,7 @@ use ml_style_vm::{
     analysis::PropertyKeys,
     compile_filter, compile_property_expression,
     plan::{FilterBatch, FilterPlan, FilterSet, LineProgram},
-    style::{Document, optimize},
+    style::{Style, optimize},
 };
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -235,12 +235,12 @@ fn line_style(input: &Json) -> Json {
     ]})
 }
 
-fn paint_values(doc: &Document, layer: usize, feature: &Feature, z: f64) -> Vec<String> {
+fn paint_values(doc: &Style, layer: usize, feature: &Feature, z: f64) -> Vec<String> {
     let layer = &doc.layers()[layer];
     PAINT.iter().map(|&k| bits(&layer.paint(k).evaluate(&EvalContext::at_zoom(z).with_feature(feature)))).collect()
 }
 
-fn check_line(doc: &Document, features: &[Feature]) {
+fn check_line(doc: &Style, features: &[Feature]) {
     for layer in doc.layers() {
         for key in PAINT {
             if let Some(e) = layer.paint(key).as_expression() {
@@ -279,13 +279,13 @@ fn check_line(doc: &Document, features: &[Feature]) {
     }
 }
 
-fn check_optimizer(style: &Json, original: &Document, features: &[Feature]) {
+fn check_optimizer(style: &Json, original: &Style, features: &[Feature]) {
     let mut optimized = style.clone();
     timed("optimizing", || optimize(&mut optimized));
     let mut again = optimized.clone();
     optimize(&mut again);
     assert_eq!(again, optimized, "optimize is not idempotent");
-    let doc = timed("compiling an optimized style", || Document::parse_lenient(optimized));
+    let doc = timed("compiling an optimized style", || Style::parse_lenient(optimized));
     assert_eq!(doc.layers().len(), original.layers().len());
     for i in 0..doc.layers().len() {
         for feature in features {
@@ -324,7 +324,7 @@ pub unsafe extern "C" fn LLVMFuzzerTestOneInput(data: *const u8, size: usize) ->
     check_properties(&input);
     check_filter(&input, &features);
     let style = line_style(&input);
-    let doc = timed("compiling a style", || Document::parse_lenient(style.clone()));
+    let doc = timed("compiling a style", || Style::parse_lenient(style.clone()));
     check_line(&doc, &features);
     check_optimizer(&style, &doc, &features);
     0

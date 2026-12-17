@@ -1,6 +1,6 @@
 use ml_style_vm::{
     EvalContext, Feature, Properties, Value, analysis::FilterConstraints, analysis::PropertyKeys, compile_filter,
-    style::Document,
+    style::Style,
 };
 use serde_json::{Value as J, json};
 
@@ -59,7 +59,7 @@ fn unknown_branches_do_not_exclude_matches() {
 
 #[test]
 fn same_zoom_and_overzoom_have_different_domains() {
-    let doc = Document::parse_lenient(json!({"layers":[
+    let doc = Style::parse_lenient(json!({"layers":[
         {"type":"line","source":"s","minzoom":10,"maxzoom":16,"filter":["all",["<",["zoom"],12],["==",["get","kind"],"road"]]},
         {"type":"line","source":"s","filter":["has","always"]},
         {"type":"line","source":"s","minzoom":18,"filter":[">",["zoom"],30],"paint":{"unknown":1}}

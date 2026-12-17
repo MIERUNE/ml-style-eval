@@ -35,11 +35,11 @@ On runtime errors, `evaluate` returns a fallback value. `try_evaluate` returns t
 | `compile_filter_expression` | Require expression syntax for a filter. |
 | `compile_expression` | Compile an expression and check its result type. |
 | `compile_property_expression` | Check the property type and restrictions on zoom and feature data. |
-| [`style::Document::parse`](docs/usage.md#validate-a-style-document) | Validate and compile a complete style. |
-| [`style::StyleCompiler::compile`](docs/usage.md#diagnose-layer-expressions) | Compile layers without validating the full document. |
+| [`style::Style::parse`](docs/usage.md#validate-a-style-document) | Validate and compile a complete style. |
+| [`style::CompiledLayers::compile`](docs/usage.md#diagnose-layer-expressions) | Compile layers without validating the full document. |
 | [`style::validate`](docs/usage.md#validate-a-style-document) | Report errors and warnings with document paths. |
 
-`Document::parse_with_diagnostics` returns the document and diagnostics. In this mode and with `parse_lenient`, invalid filters can leave layers unfiltered and invalid property expressions use their defaults.
+For edits, keep a `StyleCompiler` and call `compiler.compile(&json)` for each revision. It returns a `Compilation` with the style and diagnostics. In this mode and with `parse_lenient`, invalid filters can leave layers unfiltered and invalid property expressions use their defaults.
 
 ## Performance
 
@@ -53,11 +53,9 @@ Build a `LayerPlan` once for a group of layers. Layer, property and filter plans
 | Multiple filters at one zoom | [`FilterPlan`](docs/usage.md#evaluate-multiple-filters-at-a-known-zoom) |
 | Selected paint and layout properties | [`PropertyPlan`](docs/usage.md#evaluate-selected-properties) |
 | Filtered layers from one source layer | [`LayerPlan`](docs/usage.md#evaluate-a-group-of-layers) |
-| Successive style edits with diagnostics | [`IncrementalCompiler`](docs/usage.md#compile-successive-revisions) |
-| Line paint properties | [`LineProgram`](docs/usage.md#evaluate-line-properties) |
-| One numeric property across a tile | [`number_evaluator`](docs/usage.md#evaluate-a-numeric-property) |
+| Successive style edits with diagnostics | [`StyleCompiler`](docs/usage.md#compile-successive-revisions) |
 
-The optional `archive` feature lets you cache compiled styles and expressions across runs.
+The optional `archive` feature lets you cache compiled styles and expressions across runs. The optional `renderer` feature exposes specialized filter batches, [line programs](docs/usage.md#evaluate-line-properties) and [numeric evaluators](docs/usage.md#evaluate-a-numeric-property).
 
 ## Compatibility and limits
 

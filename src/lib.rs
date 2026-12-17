@@ -3,7 +3,7 @@
 
 //! Parse MapLibre styles and evaluate their typed expressions.
 //!
-//! Use [`style::Document`] for a complete style or [`style::StyleCompiler`] to compile layer declarations.
+//! Use [`style::Style`] for a complete style or [`style::StyleCompiler`] to reuse programs across revisions.
 //! For a single expression, compile the JSON once and supply an [`EvalContext`] for each evaluation.
 //!
 //! ```
@@ -59,14 +59,15 @@ mod dependencies;
 mod errors;
 /// Reusable plans and worker-local scans for filters, properties and layers.
 ///
-/// The batch types evaluate many filters or line properties per feature for
-/// renderers that need that throughput. [`crate::Expression::evaluate`] gives
-/// the same results one expression at a time.
+/// Start with [`plan::LayerPlan`] for matching layers. The optional `renderer`
+/// feature exposes lower-level batches for specialized renderers.
 pub mod plan {
+    #[cfg(any(test, feature = "renderer"))]
     pub use crate::compiler::fused::{
-        FilterBatch, FilterPlan, FilterResult, FilterScan, FilterSet, FilterSlot, LineBatch, LineProgram, LineValues,
-        PartialLinePlan, PartialLineProgram,
+        FilterBatch, FilterResult, FilterSet, FilterSlot, LineBatch, LineProgram, LineValues, PartialLinePlan,
+        PartialLineProgram,
     };
+    pub use crate::compiler::fused::{FilterPlan, FilterScan};
     pub use crate::style::batch::{
         LayerPlan, LayerPlanError, LayerPlanErrorKind, LayerScan, LayerScanError, PropertyPlan, PropertyScan,
     };
@@ -187,9 +188,12 @@ pub use expr::{
 };
 pub use filter::compile_filter;
 pub use parse::ParseError;
-pub use property::{NumberEvaluator, PropValue};
+#[cfg(any(test, feature = "renderer"))]
+pub use property::NumberEvaluator;
+pub use property::PropValue;
 pub use value::{Object, Value};
 
+#[cfg(any(test, feature = "renderer", feature = "archive"))]
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
@@ -229,6 +233,7 @@ pub struct Expression {
     zoom_programs: compiler::zoom::ZoomPrograms,
     compiled: Option<alloc::sync::Arc<compiler::Program>>,
     label: Option<Arc<compiler::label::Label>>,
+    #[cfg(any(test, feature = "renderer", feature = "archive"))]
     number_input: Option<Box<property::NumberInput>>,
     expr: Expr,
     kind: Kind,

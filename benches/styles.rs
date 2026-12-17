@@ -12,7 +12,7 @@ use ml_style_vm::GeometryType;
 use ml_style_vm::{
     EvalContext, Expression, Feature, Properties, Value,
     plan::{FilterBatch, FilterPlan, LineProgram},
-    style::{Document, LayerType, Paint},
+    style::{LayerType, Paint, Style},
 };
 use serde_json::json;
 use std::{collections::BTreeMap, hint::black_box};
@@ -94,7 +94,7 @@ fn compare<T: PartialEq + std::fmt::Debug, const N: usize>(
 
 fn compare_filters<'a>(
     label: &str,
-    doc: &Document,
+    doc: &Style,
     sources: impl Iterator<Item = (Vec<(f64, &'a Feature)>, Vec<std::sync::Arc<Expression>>)>,
 ) {
     let groups: Vec<_> = sources
@@ -154,18 +154,18 @@ fn compare_filters<'a>(
 fn measure(input: &[u8], tile: Option<&mvt::Input>) {
     let style: serde_json::Value = serde_json::from_slice(input).unwrap();
     assert!(style["layers"].as_array().is_some_and(|v| !v.is_empty()));
-    drop(Document::parse_lenient(style.clone()));
+    drop(Style::parse_lenient(style.clone()));
     let mut times = [0.; 9];
     for t in &mut times {
         let input = style.clone();
         let start = now();
-        let parsed = Document::parse_lenient(input);
+        let parsed = Style::parse_lenient(input);
         *t = now() - start;
         black_box(parsed);
     }
-    let doc = Document::parse_lenient(style);
+    let doc = Style::parse_lenient(style);
     times.sort_unstable_by(f64::total_cmp);
-    report(&format!("  {} layers, Document::parse_lenient {:.1} us", doc.layers().len(), times[4] * 1000.));
+    report(&format!("  {} layers, Style::parse_lenient {:.1} us", doc.layers().len(), times[4] * 1000.));
     let data = features();
     let contexts = |name: Option<&str>| -> Vec<_> {
         if let Some(t) = tile {

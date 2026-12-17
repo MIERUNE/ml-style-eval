@@ -1,6 +1,6 @@
 use ml_style_vm::{
     EvalContext, Feature, Properties, TagTable, Value, analysis::FilterConstraints, analysis::PropertyKeys,
-    compile_expression, compile_filter, style::Document,
+    compile_expression, compile_filter, style::Style,
 };
 use serde_json::{Value as J, json};
 use std::sync::Arc;
@@ -123,7 +123,7 @@ fn preserve_fallbacks_and_unknown_inputs() {
 
 #[test]
 fn document_pruning_is_opt_in_and_can_use_distinct_zoom_inputs() {
-    let doc = Document::parse_lenient(json!({"layers":[
+    let doc = Style::parse_lenient(json!({"layers":[
         {"type":"line","source":"v","source-layer":"roads","minzoom":8,"maxzoom":16,
          "filter":["all",[">=",["zoom"],12],["==",["get","class"],"motorway"]],
          "paint":{"line-width":["get","width"]}},
@@ -192,7 +192,9 @@ fn successful_evaluations_are_never_pruned() {
 
 #[test]
 fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
-    use ml_style_vm::plan::{FilterBatch, FilterPlan};
+    #[cfg(feature = "renderer")]
+    use ml_style_vm::plan::FilterBatch;
+    use ml_style_vm::plan::FilterPlan;
     let predicate = Arc::new(
         compile_expression(
             &json!(["all", [">", ["number", ["get", "n"]], 0], ["==", ["get", "k"], 1]]),
@@ -205,7 +207,9 @@ fn a_true_error_default_cannot_use_reject_on_error_shortcuts() {
     let ctx = EvalContext::new(&feature);
     assert!(predicate.try_evaluate(&ctx).is_err());
     assert!(predicate.evaluate(&ctx).is_truthy());
+    #[cfg(feature = "renderer")]
     assert!(!FilterBatch::supports(&predicate));
+    #[cfg(feature = "renderer")]
     assert!(FilterBatch::compile(&[&predicate, &predicate]).is_empty());
     assert!(predicate.filter_equality().is_none());
     let plan = FilterPlan::compile(&[predicate.clone(), predicate], 0.);

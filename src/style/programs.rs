@@ -61,11 +61,15 @@ pub(super) enum Declaration<'a> {
 
 pub(super) type SharedDefaults = Arc<[Option<PropValue>]>;
 
-// Local to one compilation, so global state is fixed. The keys borrow the
+// The optional revision key lets an unchanged layer carry its expressions
+// into the next cache without serializing them again.
+pub(super) type ProgramEntry = (Arc<Expression>, Option<Arc<[u8]>>);
+
+// Local to one compilation, so state defaults are fixed. The keys borrow the
 // input. The expressions and default values can outlive the lookup tables.
 pub(super) struct Programs<'a> {
     pub(super) reuse: Option<super::incremental::Reuse<'a>>,
-    expressions: HashMap<Prehashed<(Declaration<'a>, Syntax<'a>)>, Arc<Expression>>,
+    expressions: HashMap<Prehashed<(Declaration<'a>, Syntax<'a>)>, ProgramEntry>,
     defaults: [Option<PropValue>; crate::keys::SPECS.len()],
     // The defaults of each layer type by slot, keyed by kind (layout or paint) and type.
     // The property maps of the layers share them.
@@ -94,16 +98,20 @@ impl<'a> Programs<'a> {
         // Hashing, equality and incremental serialization all walk the input.
         crate::check_expression_depth(input)?;
         let key = Prehashed::new((declaration, Syntax(input)));
-        Ok(match self.expressions.entry(key) {
-            Entry::Occupied(e) => e.get().clone(),
+        let (expr, key) = match self.expressions.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
                 let program = match &mut self.reuse {
                     Some(cache) => cache.resolve(declaration, input, build)?,
-                    None => Arc::new(build()?),
+                    None => (Arc::new(build()?), None),
                 };
-                e.insert(program).clone()
+                e.insert(program)
             }
-        })
+        };
+        if let (Some(cache), Some(key)) = (&mut self.reuse, key) {
+            cache.keys.push(key.clone());
+        }
+        Ok(expr.clone())
     }
 
     fn property_expression(
@@ -113,7 +121,7 @@ impl<'a> Programs<'a> {
         spec: &Spec<'a>,
         state: ExpressionState<'_>,
     ) -> Result<PropValue, Vec<ParseError>> {
-        self.get(declaration, input, || state.compile(|bound| crate::compile_with_spec(input, spec, bound, true)))
+        self.get(declaration, input, || crate::compile_with_spec(input, spec, None, true).map(|e| state.apply(e)))
             .map(PropValue::from)
     }
 
@@ -165,27 +173,19 @@ pub(super) fn compile_non_expression(value: &J, spec: &Spec<'_>) -> Option<PropV
 
 #[derive(Clone, Copy)]
 pub(super) enum ExpressionState<'a> {
-    Dynamic(&'a Arc<Object>),
     Shared(&'a Arc<Object>),
     Separate(&'a J),
 }
 
 impl ExpressionState<'_> {
-    pub(super) fn compile(
-        self,
-        build: impl FnOnce(Option<Arc<Object>>) -> Result<Expression, Vec<ParseError>>,
-    ) -> Result<Expression, Vec<ParseError>> {
-        match self {
-            Self::Shared(state) => build(Some(state.clone())),
-            Self::Separate(state) => build(crate::state_from_json(Some(state))),
-            Self::Dynamic(defaults) => {
-                let mut expression = build(None)?;
-                if expression.dependencies().contains(crate::Dependencies::GLOBAL_STATE) {
-                    expression.dynamic_defaults = Some(defaults.clone());
-                }
-                Ok(expression)
-            }
+    pub(super) fn apply(self, mut expression: Expression) -> Expression {
+        if expression.dependencies().contains(crate::Dependencies::GLOBAL_STATE) {
+            expression.dynamic_defaults = match self {
+                Self::Shared(state) => Some(state.clone()),
+                Self::Separate(state) => crate::state_from_json(Some(state)),
+            };
         }
+        expression
     }
 }
 

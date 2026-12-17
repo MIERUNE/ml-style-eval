@@ -1,12 +1,11 @@
-//! Cost of reading global state in layer scans. Each case compares state bound at
-//! compilation with state read during evaluation, with and without overrides.
+//! Cost of reading global state in layer scans. Each case compares literal values with state read during evaluation, with and without overrides.
 #[path = "support/timing.rs"]
 mod timing;
 
 use ml_style_vm::{
     EvalContext, Feature, GlobalState, Properties, TagTable, Value,
     plan::{LayerPlan, LayerScan},
-    style::{CompiledLayers, Paint, StyleCompiler},
+    style::{CompiledLayers, Paint},
 };
 use serde_json::{Value as J, json};
 use std::{collections::BTreeSet, hint::black_box, sync::Arc};
@@ -117,13 +116,14 @@ fn each(scan: &mut LayerScan, features: &[Feature]) -> Rows {
 fn case(kind: &str, count: u32, reads: &str, features: &[Feature]) {
     use Paint::*;
     let keys: &[Paint] = if kind == "line" { &[LineWidth, LineColor, LineOpacity] } else { &[FillOpacity, FillColor] };
+    let literals = style(kind, count, "none");
     let style = style(kind, count, reads);
-    let bound = StyleCompiler::new(&style).compile();
-    let dynamic = StyleCompiler::new(&style).with_dynamic_global_state().compile();
+    let bound = CompiledLayers::compile(&literals).0;
+    let dynamic = CompiledLayers::compile(&style).0;
     let defaults = GlobalState::from_values(&json!({"hide": "tunnel", "scale": 2, "dark": false})).unwrap();
     let changed = GlobalState::from_values(&json!({"hide": "bridge", "scale": 3, "dark": true})).unwrap();
     let modes = [(&bound, None), (&dynamic, None), (&dynamic, Some(&defaults))];
-    let plans = modes.map(|(layers, _)| LayerPlan::from_layers(layers.iter(), keys.iter().copied()).unwrap());
+    let plans = modes.map(|(layers, _)| LayerPlan::new(layers.iter(), keys.iter().copied()).unwrap());
     let mut scans = [0, 1, 2].map(|i| plans[i].scan(context(modes[i].1).environment()));
 
     // All paths must agree before timing. The overrides repeat the declared defaults.
@@ -191,7 +191,7 @@ fn case(kind: &str, count: u32, reads: &str, features: &[Feature]) {
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn run_benchmarks() {
-    report("ns per feature. bulk: bound / dynamic / dynamic with overrides. per feature: bound / dynamic");
+    report("ns per feature. bulk: literal / dynamic / dynamic with overrides. per feature: literal / dynamic");
     for order in ["contiguous", "shuffled", "cycled"] {
         let (features, distinct) = features(order);
         report(&format!("{order}: {distinct} attribute combinations among the first 32 of {FEATURES} features"));

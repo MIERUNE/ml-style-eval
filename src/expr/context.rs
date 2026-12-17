@@ -248,7 +248,7 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// Set global state overrides for dynamically compiled expressions.
+    /// Set runtime overrides for the style's global state defaults.
     pub fn with_global_state(mut self, state: crate::GlobalState) -> Self {
         self.environment.globals.global_state = Some(state);
         self

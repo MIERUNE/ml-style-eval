@@ -1,14 +1,23 @@
 //! Compile related style expressions together. Functions of
 //! a single string can also reuse their outputs across features and tiles.
-use super::{Arena, Bin, Boolean, CAP, Choice, Function, InputLayout, NodeId, Number, Op, Type, count, mode};
+use super::{Arena, Bin, Boolean, CAP, Function, InputLayout, NodeId, Op, Type, count, mode};
+#[cfg(any(test, feature = "renderer"))]
+use super::{Choice, Number};
+#[cfg(any(test, feature = "renderer"))]
 use crate::GeometryType;
+#[cfg(any(test, feature = "renderer"))]
 use crate::property::PropertyRepr;
-use crate::{Dependencies, EvalContext, Expression, Feature, PropValue, Properties, Value};
+#[cfg(any(test, feature = "renderer"))]
+use crate::{Dependencies, EvalContext, Feature, PropValue, Value};
+use crate::{Expression, Properties};
+#[cfg(any(test, feature = "renderer"))]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::tile_inputs::BoundDictionary;
+#[cfg(any(test, feature = "renderer"))]
 mod line_batch;
+#[cfg(any(test, feature = "renderer"))]
 pub use line_batch::LineBatch;
 mod plan;
 pub(crate) use plan::FilterWorker;
@@ -39,6 +48,7 @@ pub(super) fn enabled() -> u8 {
 
 /// Evaluated line properties. Color is still in style space, before opacity.
 #[non_exhaustive]
+#[cfg(any(test, feature = "renderer"))]
 pub struct LineValues<'a> {
     /// Line opacity before compositing.
     pub opacity: f64,
@@ -56,6 +66,7 @@ pub struct LineValues<'a> {
 
 /// Joint evaluation of the six common line properties.
 /// Builders return `None` when a required property is unavailable.
+#[cfg(any(test, feature = "renderer"))]
 pub struct LineProgram {
     fixed_zoom: Option<f64>,
     inputs: InputLayout,
@@ -64,17 +75,20 @@ pub struct LineProgram {
 
 /// A reusable line program and the properties that still require individual evaluation.
 #[derive(Debug)]
+#[cfg(any(test, feature = "renderer"))]
 pub struct PartialLinePlan {
     pub(super) program: LineProgram,
     remaining: Vec<(LineOutput, PropValue)>,
     ramp: Option<super::color_match::Ramp>,
 }
 
+#[cfg(any(test, feature = "renderer"))]
 enum PlanRef<'a> {
     Owned(Box<PartialLinePlan>),
     Shared(&'a PartialLinePlan),
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl PlanRef<'_> {
     fn get(&self) -> &PartialLinePlan {
         match self {
@@ -85,6 +99,7 @@ impl PlanRef<'_> {
 }
 
 /// One scan of a partial line plan. The dictionary and sampled color are local to this scan.
+#[cfg(any(test, feature = "renderer"))]
 pub struct PartialLineProgram<'a> {
     plan: PlanRef<'a>,
     dictionary: BoundDictionary,
@@ -95,6 +110,7 @@ pub struct PartialLineProgram<'a> {
 
 // Each property's discriminant is its slot in the combined result.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(any(test, feature = "renderer"))]
 enum LineOutput {
     Opacity,
     Width,
@@ -104,6 +120,7 @@ enum LineOutput {
     Color,
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl LineOutput {
     const ALL: [Self; 6] = [Self::Opacity, Self::Width, Self::Gap, Self::Offset, Self::Blur, Self::Color];
 
@@ -120,8 +137,10 @@ impl LineOutput {
     }
 }
 
+#[cfg(any(test, feature = "renderer"))]
 type LineResults = [f64; LineOutput::ALL.len()];
 
+#[cfg(any(test, feature = "renderer"))]
 impl<'a> LineValues<'a> {
     fn from_results(values: LineResults, color: &'a Value) -> Self {
         use LineOutput::*;
@@ -136,17 +155,19 @@ impl<'a> LineValues<'a> {
     }
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl core::fmt::Debug for LineProgram {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("LineProgram").field(&self.inputs.fields).finish()
     }
 }
+#[cfg(any(test, feature = "renderer"))]
 impl LineProgram {
     /// True when all six properties exist and depend at most on zoom.
     pub fn is_shared(layer: &crate::style::Layer) -> bool {
-        layer.ty == crate::style::LayerType::Line
+        layer.data.ty == crate::style::LayerType::Line
             && LineOutput::ALL.iter().all(|output| {
-                layer.paint.get(output.property().0).is_some_and(|p| Dependencies::ZOOM.contains(p.dependencies()))
+                layer.data.paint.get(output.property().0).is_some_and(|p| Dependencies::ZOOM.contains(p.dependencies()))
             })
     }
 
@@ -174,12 +195,12 @@ impl LineProgram {
     }
 
     fn compile(layer: &crate::style::Layer, partial: bool, zoom: Option<f64>) -> Option<PartialLinePlan> {
-        if layer.ty != crate::style::LayerType::Line {
+        if layer.data.ty != crate::style::LayerType::Line {
             return None;
         }
         let props = LineOutput::ALL.map(|output| {
             let (key, kind) = output.property();
-            (output, layer.paint.get(key), kind)
+            (output, layer.data.paint.get(key), kind)
         });
         if enabled() & PAINT == 0 || props.iter().all(|(_, p, _)| p.is_none_or(PropValue::is_feature_constant)) {
             return None;
@@ -317,6 +338,7 @@ impl LineProgram {
     }
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl PartialLinePlan {
     /// Compile once per layer. The plan owns its inputs and can outlive the layer.
     pub fn build(layer: &crate::style::Layer) -> Option<Self> {
@@ -329,6 +351,7 @@ impl PartialLinePlan {
     }
 }
 
+#[cfg(any(test, feature = "renderer"))]
 impl<'a> PartialLineProgram<'a> {
     fn new(plan: PlanRef<'a>) -> Self {
         Self {
@@ -395,6 +418,7 @@ const MAX_FILTERS: usize = 31;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FilterSlot(u32);
 
+#[cfg(any(test, feature = "renderer"))]
 impl FilterSlot {
     /// Zero-based position within the batch, as returned by [`FilterResult::matching_indices`].
     pub const fn index(self) -> usize {
@@ -404,7 +428,9 @@ impl FilterSlot {
 
 /// Active filters from the same batch.
 #[derive(Default)]
+#[cfg(any(test, feature = "renderer"))]
 pub struct FilterSet(u32);
+#[cfg(any(test, feature = "renderer"))]
 impl FilterSet {
     /// Mark the filter slot as matched.
     pub fn insert(&mut self, slot: FilterSlot) {
@@ -415,6 +441,7 @@ impl FilterSet {
 /// Decisions for one feature. A failed guard requires individual evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilterResult(u32);
+#[cfg(any(test, feature = "renderer"))]
 impl FilterResult {
     /// Query a slot from the batch that produced this result. `None` means the
     /// original expression must be evaluated before accepting or rejecting the feature.
@@ -529,6 +556,7 @@ impl FilterBatch {
     }
 
     /// Return disjoint ranges into the input slice. Evaluate uncovered filters individually.
+    #[cfg(any(test, feature = "renderer"))]
     pub fn compile(filters: &[&Expression]) -> Vec<(core::ops::Range<usize>, Self)> {
         Self::compile_batches(filters, None)
     }
@@ -615,6 +643,7 @@ impl FilterBatch {
     }
 
     /// Evaluate all predicates on one feature, using the zoom for filter evaluation.
+    #[cfg(any(test, feature = "renderer"))]
     pub fn evaluate(&self, zoom: f64, geometry: GeometryType, props: &Properties) -> FilterResult {
         self.run(zoom, Some(geometry.as_str()), props, None)
     }
@@ -657,6 +686,7 @@ impl FilterBatch {
 
 #[cfg(feature = "internal-testing")]
 #[doc(hidden)]
+#[cfg(any(test, feature = "renderer"))]
 impl LineProgram {
     pub fn field_count(&self) -> usize {
         self.inputs.fields.len()
@@ -691,9 +721,11 @@ mod tests {
 mod wire_schema {
     use super::*;
     use crate::archive::{Corrupt, Reader, Result, Wire, Writer};
+    #[cfg(any(test, feature = "renderer"))]
     variants!(LineOutput {
         0 => Opacity, 1 => Width, 2 => Gap, 3 => Offset, 4 => Blur, 5 => Color,
     });
+    #[cfg(any(test, feature = "renderer"))]
     record!(PartialLinePlan { program, remaining, ramp });
     impl Wire for FilterBatch {
         fn put(&self, w: &mut Writer) -> Result<()> {
@@ -717,6 +749,7 @@ mod wire_schema {
             })
         }
     }
+    #[cfg(any(test, feature = "renderer"))]
     impl Wire for LineProgram {
         fn put(&self, w: &mut Writer) -> Result<()> {
             w.put(&self.fixed_zoom)?;

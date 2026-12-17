@@ -1,14 +1,15 @@
+#![cfg(feature = "renderer")]
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
     EvalContext, Feature, PropValue, Properties, TagTable, Value, compile_expression,
     plan::LineProgram,
-    style::{Document, Paint},
+    style::{Paint, Style},
 };
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
-fn line(paint: Json) -> Document {
-    Document::parse_lenient(json!({"version":8,"layers":[{"id":"a","type":"line","paint":paint}]}))
+fn line(paint: Json) -> Style {
+    Style::parse_lenient(json!({"version":8,"layers":[{"id":"a","type":"line","paint":paint}]}))
 }
 
 fn tagged(table: &Arc<TagTable>, start: u32, end: u32) -> Feature {

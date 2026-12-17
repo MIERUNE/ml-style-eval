@@ -1,38 +1,35 @@
 //! Binary snapshots of compiled styles, expressions and renderer plans.
 //!
-//! Enable the experimental `archive` feature to cache a compiled [`Document`] or [`Expression`] across runs. Store the bytes returned by [`Archive::to_bytes`]. To load them, call [`Archive::from_bytes`] and pass the archive by value to [`Document::from_archive`] or [`Expression::from_archive`].
+//! Enable the experimental `archive` feature to cache a compiled [`Style`] or [`Expression`] across runs. Store the bytes returned by [`Archive::to_bytes`]. To load them, call [`Archive::from_bytes`] and pass the archive by value to [`Style::from_archive`] or [`Expression::from_archive`].
 //!
 //! **Only load trusted archives.** CRC32 detects accidental corruption. Limit the input size before decoding. Restoration has a separate 64 MiB accounting budget and a nesting limit of 192 decoder frames.
 //!
 //! ```
-//! use ml_style_vm::{archive::Archive, style::Document};
-//! let doc = Document::parse_lenient(serde_json::json!({"version":8,"sources":{},"layers":[]}));
+//! use ml_style_vm::{archive::Archive, style::Style};
+//! let doc = Style::parse_lenient(serde_json::json!({"version":8,"sources":{},"layers":[]}));
 //! let data = doc.to_archive()?.to_bytes()?;
 //! let archive = Archive::from_bytes(&data)?;
-//! let restored = Document::from_archive(archive)?;
+//! let restored = Style::from_archive(archive)?;
 //! assert!(restored.layers().is_empty());
 //! # Ok::<(),Box<dyn core::error::Error>>(())
 //! ```
 //!
 //! # Cache compatibility
 //!
-//! Combine [`format_key`] with a digest of the input and compilation options. The key covers the archive version, internal schema, math backend (standard library or `libm`) and crate release. For bit-exact results, keep caches local to the same target and toolchain.
+//! Combine [`format_key`] with a digest of the input and compilation options. The key covers the archive version, internal schema, `renderer` feature, math backend (standard library or `libm`) and crate release. For bit-exact results, keep caches local to the same target and toolchain.
 //!
 //! The binary format may change between patch releases. Keep the original JSON and recompile it if decoding or restoration fails.
 //!
 //! # Renderer plans
 //!
-//! Use [`ArchiveBuilder`] to store filter batches, filter plans, line programs and [`PropertyKeys`] alongside a document. Pass the result of [`PropertyKeys::for_layers`] to [`ArchiveBuilder::property_keys`] for the layers you select.
+//! Use [`ArchiveBuilder`] to store filter plans and [`PropertyKeys`] alongside a style. The optional `renderer` feature adds filter batches and line programs. Pass the result of [`PropertyKeys::for_layers`] to [`ArchiveBuilder::property_keys`] for the layers you select.
 //!
 //! Store the returned IDs and versioned renderer metadata in your own wrapper. Validate the metadata separately and resolve the IDs against the vectors returned by [`Archive::restore`].
 //!
 //! Restoration allocates new objects. Identical VM instruction sequences share one archive record and one immutable allocation after restoration. Each program has its own input slots, lookup tables and initially empty runtime caches.
-use crate::{
-    Expression, PropValue,
-    analysis::PropertyKeys,
-    plan::{FilterBatch, FilterPlan, LineProgram, PartialLinePlan},
-    style::Document,
-};
+#[cfg(feature = "renderer")]
+use crate::plan::{FilterBatch, LineProgram, PartialLinePlan};
+use crate::{Expression, PropValue, analysis::PropertyKeys, plan::FilterPlan, style::Style};
 use alloc::borrow::ToOwned;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -43,10 +40,10 @@ pub(crate) use codec::{Reader, Wire, Writer};
 use schema::SCHEMA;
 
 /// Record schema revision. Bump on changes to the interpretation of any field.
-pub const ARCHIVE_VERSION: u16 = 8;
+pub const ARCHIVE_VERSION: u16 = 9;
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
-/// Opaque cache key component for the archive version, schema, math backend and crate release.
+/// Opaque cache key component for the archive version, schema, `renderer` feature, math backend and crate release.
 /// Include a digest of the input and compilation options separately. A matching
 /// key does not validate the bytes. Only load archives from trusted sources.
 pub fn format_key() -> String {
@@ -169,16 +166,19 @@ pub struct ArchiveBuilder {
 #[non_exhaustive]
 pub struct Restored {
     /// Compiled style, when included.
-    pub document: Option<Document>,
+    pub document: Option<Style>,
     /// Property analyses in registration order, indexed by [`ArchiveBuilder::property_keys`].
     pub property_keys: Vec<PropertyKeys>,
     /// Explicit expressions and expressions referenced from the style or plans.
     pub expressions: Vec<Arc<Expression>>,
     /// Filter batches.
+    #[cfg(feature = "renderer")]
     pub filter_batches: Vec<FilterBatch>,
     /// Multi-output line programs.
+    #[cfg(feature = "renderer")]
     pub line_programs: Vec<LineProgram>,
     /// Partial line plans.
+    #[cfg(feature = "renderer")]
     pub partial_line_plans: Vec<PartialLinePlan>,
     /// Filter plans.
     pub filter_plans: Vec<FilterPlan>,
@@ -186,11 +186,11 @@ pub struct Restored {
 
 impl ArchiveBuilder {
     /// Include the compiled document once.
-    pub fn document(&mut self, doc: &Document) -> Result<()> {
+    pub fn document(&mut self, doc: &Style) -> Result<()> {
         if self.document {
             return Err(ArchiveError::Duplicate);
         }
-        self.writer.intern(Tag::Document, doc)?;
+        self.writer.intern(Tag::Style, doc)?;
         self.document = true;
         Ok(())
     }
@@ -198,8 +198,8 @@ impl ArchiveBuilder {
     /// The caller chooses which layers to analyze and keeps the mapping from groups to IDs.
     ///
     /// ```
-    /// use ml_style_vm::{analysis::PropertyKeys, archive::ArchiveBuilder, style::Document};
-    /// let doc = Document::parse_lenient(serde_json::json!({"layers":[
+    /// use ml_style_vm::{analysis::PropertyKeys, archive::ArchiveBuilder, style::Style};
+    /// let doc = Style::parse_lenient(serde_json::json!({"layers":[
     ///     {"id":"roads","type":"line","filter":["has","class"]}
     /// ]}));
     /// let mut builder = ArchiveBuilder::default();
@@ -217,14 +217,17 @@ impl ArchiveBuilder {
         self.writer.expression(e)
     }
     /// Register a batch and return its ID.
+    #[cfg(feature = "renderer")]
     pub fn filter_batch(&mut self, p: &FilterBatch) -> Result<u32> {
         self.writer.intern(Tag::Filter, p)
     }
     /// Register a line program and return its ID.
+    #[cfg(feature = "renderer")]
     pub fn line_program(&mut self, p: &LineProgram) -> Result<u32> {
         self.writer.intern(Tag::Line, p)
     }
     /// Register a partial line plan and return its ID.
+    #[cfg(feature = "renderer")]
     pub fn partial_line_plan(&mut self, p: &PartialLinePlan) -> Result<u32> {
         self.writer.intern(Tag::Partial, p)
     }
@@ -293,16 +296,21 @@ impl Archive {
                 }};
             }
             match tag {
-                Tag::Document => {
-                    let doc = r.get::<Document>()?;
+                Tag::Style => {
+                    let doc = r.get::<Style>()?;
                     if out.document.is_some() || !doc.valid() {
                         return Err(Corrupt);
                     }
                     out.document = Some(doc)
                 }
+                #[cfg(feature = "renderer")]
                 Tag::Filter => push!(filter_batches, FilterBatch),
+                #[cfg(feature = "renderer")]
                 Tag::Line => push!(line_programs, LineProgram),
+                #[cfg(feature = "renderer")]
                 Tag::Partial => push!(partial_line_plans, PartialLinePlan),
+                #[cfg(not(feature = "renderer"))]
+                Tag::Filter | Tag::Line | Tag::Partial => return Err(Corrupt),
                 Tag::FilterPlan => push!(filter_plans, FilterPlan),
                 Tag::PropertyKeys => push!(property_keys, PropertyKeys),
                 _ => {
@@ -320,7 +328,7 @@ impl Archive {
     }
 }
 
-impl Document {
+impl Style {
     /// Snapshot compiled layers, sources, resources and global state.
     pub fn to_archive(&self) -> Result<Archive> {
         let mut b = ArchiveBuilder::default();
@@ -387,7 +395,7 @@ mod tests {
 
     #[test]
     fn property_keys_share_strings_with_document() {
-        let doc = Document::parse_lenient(serde_json::json!({"layers":[
+        let doc = Style::parse_lenient(serde_json::json!({"layers":[
             {"id":"a","type":"line","filter":["==",["get","class"],"road"]}
         ]}));
         let mut builder = ArchiveBuilder::default();

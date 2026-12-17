@@ -1,16 +1,17 @@
+#![cfg(feature = "renderer")]
 use ml_style_vm::{
     EvalContext, Feature, Properties, Value,
     plan::LineProgram,
-    style::{Paint, StyleCompiler},
+    style::{CompiledLayers, Paint},
 };
 use serde_json::json;
 
 #[test]
-fn numeric_endpoints_use_the_compiled_styles_global_state() {
+fn numeric_endpoints_use_runtime_overrides() {
     let style = json!({"state":{"scale":{"default":3}},"layers":[{"id":"road","type":"line","paint":{
         "line-width":["interpolate",["linear"],["zoom"],0,["number",["get","w"]],10,["number",["global-state","scale"],1]]
     }}]});
-    let (layers, issues) = StyleCompiler::new(&style).compile_with_diagnostics();
+    let (layers, issues) = CompiledLayers::compile(&style);
     assert!(issues.is_empty(), "{issues:?}");
     let p = layers[0].paint(Paint::LineWidth);
     let Value::Object(props) = Value::from_json(&json!({"w":7})) else { unreachable!() };
@@ -21,7 +22,7 @@ fn numeric_endpoints_use_the_compiled_styles_global_state() {
         let ctx = EvalContext::at_zoom(zoom).with_feature(&feature).with_global_state(state.clone().into());
         let expected = p.evaluate(&ctx).as_f64();
         if zoom == 5. {
-            assert_eq!(expected, Some(5.));
+            assert_eq!(expected, Some(53.));
         }
         assert_eq!(numbers.evaluate(&ctx), expected);
     }
@@ -35,7 +36,7 @@ fn line_batches_do_not_reuse_values_at_another_zoom() {
     let style = json!({"layers":[{"type":"line","paint":{
         "line-width":["interpolate",["linear"],["zoom"],0,["number",["get","w"]],10,12]
     }}]});
-    let layers = StyleCompiler::new(&style).compile();
+    let layers = CompiledLayers::compile(&style).0;
     let layer = &layers[0];
     let width = layer.paint(Paint::LineWidth);
     assert!(matches!(width.curve().stops, Cow::Borrowed([0., 10.])));
@@ -61,7 +62,7 @@ fn partial_and_numeric_evaluation_observe_image_changes() {
         "line-opacity":["number",["get","o"],1],
         "line-blur":["case",["==",["to-string",["coalesce",["image","special"],["image","default"]]],"special"],7,1]
     }}]});
-    let (layers, issues) = StyleCompiler::new(&style).compile_with_diagnostics();
+    let (layers, issues) = CompiledLayers::compile(&style);
     assert!(issues.is_empty(), "{issues:?}");
     let layer = &layers[0];
     let Value::Object(props) = Value::from_json(&json!({"w":5,"o":0.5})) else { unreachable!() };
@@ -89,7 +90,7 @@ fn line_progress_is_neither_shared_nor_cached_by_feature() {
             "line-offset":["number",["get","offset"]]
         }}
     ]});
-    let (layers, issues) = StyleCompiler::new(&style).compile_with_diagnostics();
+    let (layers, issues) = CompiledLayers::compile(&style);
     assert!(issues.is_empty(), "{issues:?}");
     assert!(!LineProgram::is_shared(&layers[0]));
     let layer = &layers[1];

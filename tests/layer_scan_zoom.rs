@@ -1,7 +1,7 @@
 use ml_style_vm::{
     EvalContext,
     plan::LayerPlan,
-    style::{Paint, StyleCompiler},
+    style::{CompiledLayers, Paint},
 };
 use serde_json::json;
 
@@ -12,8 +12,8 @@ fn tile_filter_and_display_paint_use_independent_zooms() {
          "filter":["step",["zoom"],false,12,true],
          "paint":{"line-width":["interpolate",["linear"],["zoom"],10,2,14,10]}}
     ]});
-    let layers = StyleCompiler::new(&style).compile_filtered();
-    assert!(layers[0].layer().filter().is_some());
+    let layers = CompiledLayers::compile(&style).0;
+    assert!(layers[0].filter().is_some());
     let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
 
     let feature = ml_style_vm::Feature::default();
@@ -48,10 +48,10 @@ fn tile_filter_and_display_paint_use_independent_zooms() {
 fn mixed_selection_preserves_order_and_rebinds_tags_with_or_without_sharing() {
     use ml_style_vm::{
         Feature, Properties, TagTable, Value,
-        style::{Document, Layout, Property},
+        style::{Layout, Property, Style},
     };
     use std::sync::Arc;
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[
         {"id":"points","type":"circle","source":"points",
          "layout":{"circle-sort-key":["number",["get","rank"]]},
          "paint":{"circle-radius":["number",["get","radius"]]}}
@@ -89,7 +89,7 @@ fn bulk_indices_survive_chunk_boundaries_and_switches_to_single_evaluation() {
         {"id":"b","type":"line","filter":["==",["get","k"],2],"paint":{"line-width":4}},
         {"id":"c","type":"line","paint":{"line-width":5}}
     ]});
-    let layers = StyleCompiler::new(&style).compile_filtered();
+    let layers = CompiledLayers::compile(&style).0;
     let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
     let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(12.));
     let table = Arc::new(TagTable::new(vec!["k".into()], vec![Value::Number(1.), Value::Number(2.)], vec![0, 0, 0, 1]));
@@ -120,7 +120,7 @@ fn state_is_local_to_one_feature() {
     use ml_style_vm::{Feature, Object, Value};
     let style =
         json!({"layers":[{"id":"a","type":"line","paint":{"line-width":["number",["feature-state","width"],2]}}]});
-    let layers = StyleCompiler::new(&style).compile_filtered();
+    let layers = CompiledLayers::compile(&style).0;
     let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
     let mut scan = plan.scan(&ml_style_vm::Environment::default());
     let f = Feature::default();
@@ -138,7 +138,7 @@ fn bulk_rejects_stateful_outputs_before_visiting() {
     use ml_style_vm::{Environment, Feature, plan::LayerScanError};
     let style =
         json!({"layers":[{"id":"a","type":"line","paint":{"line-width":["number",["feature-state","width"],2]}}]});
-    let layers = StyleCompiler::new(&style).compile_filtered();
+    let layers = CompiledLayers::compile(&style).0;
     let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
     let mut scan = plan.scan(&Environment::default());
     assert_eq!(
@@ -161,7 +161,7 @@ fn wide_scan_keeps_shared_and_unfiltered_layers_in_input_order() {
         })
         .collect();
     let style = json!({"layers":layers});
-    let layers = StyleCompiler::new(&style).compile_filtered();
+    let layers = CompiledLayers::compile(&style).0;
     let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
     let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(12.));
     let table = Arc::new(TagTable::new(
@@ -234,8 +234,8 @@ fn short_filters_reuse_only_decisions_and_resume_at_dictionary_changes() {
             })
             .collect();
         let style = json!({"layers":definitions});
-        let layers = StyleCompiler::new(&style).compile_filtered();
-        assert!(layers.iter().all(|l| l.layer().filter().is_some()));
+        let layers = CompiledLayers::compile(&style).0;
+        assert!(layers.iter().all(|l| l.filter().is_some()));
         let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
         for zoom in [10., 11.] {
             let mut scan = plan.scan(&ml_style_vm::Environment::at_zoom(12.).with_filter_zoom(zoom));
@@ -254,7 +254,7 @@ fn short_filters_reuse_only_decisions_and_resume_at_dictionary_changes() {
 fn single_filter_visits_hits_in_order_across_words_and_chunks() {
     use ml_style_vm::{Feature, Value};
     let style = json!({"layers":[{"id":"a","type":"line","filter":["==",["id"],1]}]});
-    let layers = StyleCompiler::new(&style).compile_filtered();
+    let layers = CompiledLayers::compile(&style).0;
     let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
     let mut scan = plan.scan(&ml_style_vm::Environment::default());
     let mut features = vec![Feature::default(); 32779];
@@ -277,8 +277,8 @@ fn sample_inputs_are_not_layer_outputs() {
         let style = json!({"layers":[{"id":"gradient","type":ty, "paint":{
            (ml_style_vm::style::Key::name(key)):["interpolate", ["linear"], [operator],0,"red",1,"blue"]
         }}]});
-        let layers = StyleCompiler::new(&style).compile();
-        let err = LayerPlan::from_layers(&layers, [key]).err().unwrap();
+        let layers = CompiledLayers::compile(&style).0;
+        let err = LayerPlan::new(&layers, [key]).err().unwrap();
         assert_eq!(err.kind, LayerPlanErrorKind::SampleInput);
         assert_eq!(err.layer_id, "gradient");
     }
@@ -289,8 +289,8 @@ fn spatial_scan_preflights_the_whole_batch_and_prefers_feature_tiles() {
     use ml_style_vm::{CanonicalTileId, Environment, Feature, GeometryType, plan::LayerScanError};
     let style = json!({"layers":[{"id":"a","type":"circle","filter":["within",
         {"type":"Polygon","coordinates":[[[-5,-5],[5,-5],[5,5],[-5,5],[-5,-5]]]}]}]});
-    let layers = StyleCompiler::new(&style).compile();
-    let plan = LayerPlan::from_layers(&layers, [Paint::CircleRadius]).unwrap();
+    let layers = CompiledLayers::compile(&style).0;
+    let plan = LayerPlan::new(&layers, [Paint::CircleRadius]).unwrap();
     let mut scan = plan.scan(&Environment::default());
     let world = CanonicalTileId { z: 0, x: 0, y: 0 };
     let point = Feature::default().with_geometry_type(GeometryType::Point);
@@ -315,8 +315,8 @@ fn layer_scan_owns_its_environment_across_tiles() {
     let style = json!({"layers":(0..8).map(|i|json!({"id":i.to_string(),"type":"line",
         "filter":["==",["get","k"],["global-state","accept"]],
         "paint":{"line-width":["step",["zoom"],["+",1,["number",["global-state","width"]]],2,["+",2,["number",["global-state","width"]]]]}})).collect::<Vec<_>>()});
-    let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile();
-    let plan = LayerPlan::from_layers(&layers, [Paint::LineWidth]).unwrap();
+    let layers = CompiledLayers::compile(&style).0;
+    let plan = LayerPlan::new(&layers, [Paint::LineWidth]).unwrap();
     let mut env =
         Environment::at_zoom(1.).with_global_state(GlobalState::from_values(&json!({"accept":"a","width":3})).unwrap());
     let mut first = plan.scan(&env);

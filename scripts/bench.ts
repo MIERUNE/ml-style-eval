@@ -1,6 +1,6 @@
 // Run with Node.js 26 from a checkout of the pull request head.
 import {execFileSync} from 'node:child_process';
-import {appendFileSync, copyFileSync, mkdirSync, mkdtempDisposableSync, statSync, symlinkSync} from 'node:fs';
+import {appendFileSync, copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync, statSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {wasmEnv, wasmModes, type WasmMode} from './wasm-build.ts';
@@ -27,7 +27,10 @@ function build(dir: string, config: 'default' | WasmMode) {
         '--target-dir', join(dir, 'target'), '--message-format=json',
         ...targets.flatMap(name => ['--bench', name]),
     ];
-    if (wasm) args.push('--target', 'wasm32-unknown-unknown');
+    if (wasm) {
+        args.push('--target', 'wasm32-unknown-unknown');
+        if (/^renderer\s*=/m.test(readFileSync(join(dir, 'Cargo.toml'), 'utf8'))) args.push('--features', 'renderer');
+    }
     const output = execFileSync('cargo', args, {
         cwd: headRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
         env: wasm ? wasmEnv(config) : { ...process.env, ML_STYLE_BENCH_SAMPLE: '1' },

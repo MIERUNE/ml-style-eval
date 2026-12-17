@@ -22,8 +22,8 @@ fn to_number_uses_the_same_string_rules_for_constants_and_attributes() {
 
 #[test]
 fn ordinary_and_prepared_properties_use_the_same_runtime_inputs() {
-    use ml_style_vm::style::{Document, Paint};
-    let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{
+    use ml_style_vm::style::{Paint, Style};
+    let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{
         "line-width":["case",["boolean",["feature-state","active"],false],8,2],
         "line-gap-width":{"stops":[[0,0],[10,4]]},
         "line-offset":1
@@ -49,10 +49,10 @@ fn ordinary_and_prepared_properties_use_the_same_runtime_inputs() {
 
 #[test]
 fn property_image_lookup_follows_sprite_changes() {
-    use ml_style_vm::style::{Document, Layout};
+    use ml_style_vm::style::{Layout, Style};
     use std::collections::HashSet;
 
-    let doc = Document::parse_lenient(json!({"layers":[{"type":"symbol","layout":{
+    let doc = Style::parse_lenient(json!({"layers":[{"type":"symbol","layout":{
         "icon-image":["coalesce",["image","special"],["image","default"]]
     }}]}));
     let icon = doc.layers()[0].layout(Layout::IconImage);

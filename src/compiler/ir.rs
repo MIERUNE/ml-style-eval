@@ -60,9 +60,11 @@ impl Arena {
         nodes.push(op);
         id
     }
+    #[cfg(any(test, feature = "renderer"))]
     pub(super) fn checkpoint(&self) -> usize {
         self.0.borrow().len()
     }
+    #[cfg(any(test, feature = "renderer"))]
     pub(super) fn rewind(&self, mark: usize) {
         self.0.borrow_mut().truncate(mark);
     }

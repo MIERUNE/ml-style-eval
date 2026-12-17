@@ -32,7 +32,7 @@ tags! {
     Array,
     Object,
     Tape,
-    Document,
+    Style,
     Filter,
     Line,
     Partial,
@@ -134,7 +134,7 @@ pub(super) struct Tables {
     arrays: Vec<Arc<[crate::Value]>>,
     objects: Vec<Arc<crate::Object>>,
     tapes: Vec<crate::compiler::Tape>,
-    heights: [Vec<usize>; Tag::Document as usize],
+    heights: [Vec<usize>; Tag::Style as usize],
 }
 pub(crate) struct Reader<'a> {
     bytes: &'a [u8],

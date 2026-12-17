@@ -152,7 +152,7 @@ fn planned_batches_dispatch_step_filters() {
 #[test]
 fn plan_outlives_its_document_and_releases_filters() {
     let (plan, weak) = {
-        let doc = ml_style_vm::style::Document::parse_lenient(json!({"version":8,"layers":[
+        let doc = ml_style_vm::style::Style::parse_lenient(json!({"version":8,"layers":[
             {"id":"a","type":"line","source":"v","filter":["step",["zoom"],false,12,["has","code"]]},
             {"id":"b","type":"line","source":"v","filter":["has","name"]}
         ]}));

@@ -1,7 +1,7 @@
 use ml_style_vm::{
     Feature, Properties, Value,
     style::{
-        DiagnosticCode as Code, Document, LayerType, Layout, Light, Paint, Projection, RootKey, RootProperties, Sky,
+        DiagnosticCode as Code, LayerType, Layout, Light, Paint, Projection, RootKey, RootProperties, Sky, Style,
         Terrain, lint, validate,
     },
 };
@@ -15,7 +15,7 @@ fn extrusion_uses_the_same_feature_and_zoom_inputs_as_other_layers() {
             "paint":{"fill-extrusion-height":["number",["get","height"]],
                 "fill-extrusion-base":1,"fill-extrusion-opacity":["interpolate",["linear"],["zoom"],8,0,12,1]}}]});
     assert_eq!(validate(&style), vec![]);
-    let doc = Document::parse_lenient(style);
+    let doc = Style::parse_lenient(style);
     let layer = &doc.layers()[0];
     assert_eq!(layer.layer_type(), &LayerType::FillExtrusion);
     assert!(!layer.has_uncompiled_inputs());
@@ -43,7 +43,7 @@ fn extrusion_properties_use_the_style_rewriters() {
     }}]});
     assert_eq!(ml_style_vm::style::migrate(&mut style).converted_functions, 1);
     assert_eq!(ml_style_vm::style::optimize(&mut style), 1);
-    let doc = Document::parse_lenient(style);
+    let doc = Style::parse_lenient(style);
     let paint = |key| doc.layers()[0].paint(key).evaluate(&ml_style_vm::EvalContext::at_zoom(12.));
     assert_eq!(paint(Paint::FillExtrusionHeight).as_f64(), Some(10.));
     assert_eq!(paint(Paint::FillExtrusionOpacity).as_f64(), Some(0.25));
@@ -58,7 +58,7 @@ fn every_root_property_in_the_bundled_examples_can_be_evaluated() {
         style[name] = reference["$root"][name]["example"].clone();
     }
     assert_eq!(validate(&style), vec![]);
-    let doc = Document::parse_lenient(style);
+    let doc = Style::parse_lenient(style);
     fn check<K: RootKey>(section: &RootProperties<K>, keys: &[K], reference: &serde_json::Value) {
         let fields = reference.as_object().unwrap();
         assert_eq!(keys.len(), fields.len());
@@ -80,7 +80,7 @@ fn every_root_property_in_the_bundled_examples_can_be_evaluated() {
 
 #[test]
 fn missing_required_field_keeps_the_other_slots_in_place() {
-    let doc = Document::parse_lenient(json!({"terrain":{"exaggeration":2}}));
+    let doc = Style::parse_lenient(json!({"terrain":{"exaggeration":2}}));
     let terrain = doc.terrain().unwrap();
     assert!(terrain.get(Terrain::Source).is_none());
     assert!(terrain.evaluate("source", 0.).is_none());
@@ -89,7 +89,7 @@ fn missing_required_field_keeps_the_other_slots_in_place() {
 
 #[test]
 fn root_sections_evaluate_camera_expressions_and_defaults() {
-    let empty = Document::parse_lenient(json!({}));
+    let empty = Style::parse_lenient(json!({}));
     assert!(
         empty.light().is_none() && empty.sky().is_none() && empty.terrain().is_none() && empty.projection().is_none()
     );
@@ -101,7 +101,7 @@ fn root_sections_evaluate_camera_expressions_and_defaults() {
         "terrain":{"source":"dem"},
         "projection":{"type":["interpolate",["linear"],["zoom"],10,"vertical-perspective",12,"mercator"]}});
     assert_eq!(lint(&style), vec![]);
-    let doc = Document::parse_lenient(style);
+    let doc = Style::parse_lenient(style);
     let light = doc.light().unwrap();
     assert_eq!(light.evaluate("intensity", 2.5).unwrap().as_f64(), Some(0.25));
     assert_eq!(light.evaluate("position", 5.).unwrap().to_json(), json!([2., 15., 30.]));
@@ -140,7 +140,7 @@ fn invalid_root_values_report_paths_and_fall_back_individually() {
     ] {
         assert!(diagnostics.iter().any(|d| d.path == path && d.code == code), "{path} {diagnostics:?}");
     }
-    let doc = Document::parse_lenient(style);
+    let doc = Style::parse_lenient(style);
     assert_eq!(doc.light().unwrap().evaluate("intensity", 0.).unwrap().as_f64(), Some(0.5));
     assert_eq!(doc.sky().unwrap().evaluate("horizon-fog-blend", 0.).unwrap().as_f64(), Some(0.3));
     assert_eq!(doc.projection().unwrap().evaluate("type", 0.).unwrap().as_str(), Some("mercator"));
@@ -154,7 +154,7 @@ fn projection_preserves_literal_transition_states() {
     ] {
         let style = json!({"version":8,"sources":{},"layers":[],"projection":{"type":state}});
         assert_eq!(validate(&style), vec![]);
-        assert_eq!(Document::parse_lenient(style).projection().unwrap().evaluate("type", 4.).unwrap().to_json(), state);
+        assert_eq!(Style::parse_lenient(style).projection().unwrap().evaluate("type", 4.).unwrap().to_json(), state);
     }
 }
 
@@ -180,7 +180,7 @@ fn root_properties_bind_declared_state_and_evaluate_zoom_functions() {
                  "position":{"stops":[[0,[1,10,20]],[10,[3,20,40]]]}},
         "sky":{"atmosphere-blend":["global-state","blend"]},
         "projection":{"type":["global-state","projection"]}});
-    for doc in [Document::parse(style.clone()).unwrap(), Document::parse_lenient(style)] {
+    for doc in [Style::parse(style.clone()).unwrap(), Style::parse_lenient(style)] {
         let light = doc.light().unwrap();
         assert_eq!(light.evaluate("anchor", 0.).unwrap().as_str(), Some("map"));
         assert_eq!(light.evaluate("intensity", 5.).unwrap().as_f64(), Some(0.5));
@@ -202,7 +202,7 @@ fn root_zoom_functions_reject_invalid_stops_and_feature_inputs() {
         json!(["get", "x"]),
     ] {
         let style = json!({"version":8,"sources":{},"layers":[],"light":{"intensity":intensity}});
-        assert!(Document::parse(style).is_err(), "{intensity}");
+        assert!(Style::parse(style).is_err(), "{intensity}");
     }
 }
 
@@ -218,7 +218,7 @@ fn legacy_zoom_stops_follow_the_same_ordering_at_root_and_layer_level() {
         let layer = json!({"version":8,"sources":{},"layers":[{"id":"bg","type":"background",
             "paint":{"background-opacity":{"stops":stops}}}]});
         for style in [root, layer] {
-            assert_eq!(Document::parse(style.clone()).is_ok(), valid, "{style}");
+            assert_eq!(Style::parse(style.clone()).is_ok(), valid, "{style}");
         }
     }
 }

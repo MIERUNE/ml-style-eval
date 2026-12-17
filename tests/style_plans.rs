@@ -29,13 +29,10 @@ fn style() -> J {
 fn plan_error_identifies_the_first_missing_output_in_input_order() {
     let mut input = style();
     input["layers"][2] = json!({"id":"parks","type":"fill","source":"s"});
-    let compiler = StyleCompiler::new(&input);
-    let layers = compiler.compile();
-    let filtered = compiler.compile_filtered();
+    let layers = CompiledLayers::compile(&input).0;
+    let filtered = Style::parse_lenient(input).into_parts().layers;
     let keys = [Property::Layout(Layout::Visibility), Paint::LineWidth.into(), Layout::LineCap.into()];
-    for result in
-        [LayerPlan::from_layers([&layers[0], &layers[2]], keys), LayerPlan::new([&filtered[0], &filtered[2]], keys)]
-    {
+    for result in [LayerPlan::new([&layers[0], &layers[2]], keys), LayerPlan::new([&filtered[0], &filtered[2]], keys)] {
         let Err(error) = result else { panic!("fill has no line-width") };
         assert_eq!(error.layer_index, 1);
         assert_eq!(error.layer_id, "parks");
@@ -52,19 +49,19 @@ fn same(a: &PropValue, b: &PropValue) -> bool {
 }
 #[test]
 fn incremental_edits_retain_only_valid_programs() {
-    let mut c = IncrementalCompiler::default();
+    let mut c = StyleCompiler::default();
     let mut j = style();
-    let (a, issues) = c.update(j.clone());
+    let (a, issues) = c.compile(&j).into_parts();
     assert_eq!(issues, validate(&j));
     assert_eq!(c.reused_expressions(), 0);
     let n = c.cached_expressions();
-    let (b, _) = c.update(j.clone());
+    let (b, _) = c.compile(&j).into_parts();
     assert_eq!(n, c.reused_expressions());
     let width = Paint::LineWidth;
     let offset = Paint::LineOffset;
     assert!(same(a.layers()[0].paint(width), b.layers()[1].paint(width)));
     j["state"]["k"]["default"] = json!(8);
-    let (updated, _) = c.update(j.clone());
+    let (updated, _) = c.compile(&j).into_parts();
     assert_eq!(c.reused_expressions(), n - 1);
     assert!(same(a.layers()[0].paint(width), updated.layers()[0].paint(width)));
     for (doc, v) in [(&a, 3.), (&updated, 8.)] {
@@ -73,24 +70,24 @@ fn incremental_edits_retain_only_valid_programs() {
     j["layers"][0]["filter"] = json!(["==", ["get", "class"], "trail"]);
     j["layers"][2]["paint"]["line-width"] = json!(["number", ["get", "width"], 2]);
     j["layers"].as_array_mut().unwrap().swap(0, 2);
-    let (edited, issues) = c.update(j.clone());
+    let (edited, issues) = c.compile(&j).into_parts();
     assert_eq!(issues, validate(&j));
     assert_eq!(edited.layers()[1].layout_group_index(), 1);
     assert_eq!(edited.layers()[2].layout_group_index(), 1);
     assert!(Arc::ptr_eq(edited.layers()[1].filter().unwrap(), edited.layers()[2].filter().unwrap()));
     assert!(!same(edited.layers()[0].paint(width), a.layers()[2].paint(width)));
     j["layers"][2]["filter"] = json!(["=="]);
-    let (invalid, issues) = c.update(j.clone());
+    let (invalid, issues) = c.compile(&j).into_parts();
     assert_eq!(issues, validate(&j));
     assert!(invalid.layers()[1].filter().is_none());
     j["layers"] = json!([]);
-    c.update(j);
+    c.compile(&j).into_parts();
     assert_eq!(c.cached_expressions(), 0);
 }
 
 #[test]
 fn batch_agrees_with_individual_values_across_tiles_and_zooms() {
-    let doc = Document::parse_lenient(json!({"layers":[{"type":"line","paint":{
+    let doc = Style::parse_lenient(json!({"layers":[{"type":"line","paint":{
         "line-width":["interpolate",["linear"],["zoom"],0,0,10,["number",["get","w"],1]],
         "line-opacity":["case",["boolean",["feature-state","selected"],false],0.8,0.1],
         "line-color":["interpolate",["linear"],["zoom"],0,"red",10,"blue"]
@@ -124,7 +121,7 @@ fn batch_agrees_with_individual_values_across_tiles_and_zooms() {
 #[test]
 fn filtered_group_matches_individual_layers_in_order() {
     let style = style();
-    let layers = StyleCompiler::new(&style).compile_filtered();
+    let layers = CompiledLayers::compile(&style).0;
     let keys = [Paint::LineWidth, Paint::LineOpacity];
     let plan = LayerPlan::new(&layers, keys).unwrap();
 
@@ -139,12 +136,11 @@ fn filtered_group_matches_individual_layers_in_order() {
             let mut actual = Vec::new();
             plan.scan(ctx.environment())
                 .evaluate(&f, |l, row| {
-                    actual.push((layers[l].layer().id().to_owned(), row.iter().map(Value::to_json).collect::<Vec<_>>()))
+                    actual.push((layers[l].id().to_owned(), row.iter().map(Value::to_json).collect::<Vec<_>>()))
                 })
                 .unwrap();
             let expected = layers
                 .iter()
-                .map(FilteredLayer::layer)
                 .filter_map(|l| {
                     if !l.filter()?.evaluate(&ctx).is_truthy() {
                         return None;
@@ -159,7 +155,7 @@ fn filtered_group_matches_individual_layers_in_order() {
 
 #[test]
 fn mixed_outputs_follow_image_changes() {
-    let d = Document::parse_lenient(json!({"layers":[{"type":"symbol","layout":{
+    let d = Style::parse_lenient(json!({"layers":[{"type":"symbol","layout":{
         "icon-image":["coalesce",["image","a"],["image","b"]]
     }}]}));
     let plan = d.layers()[0]
@@ -188,15 +184,15 @@ fn errors_can_be_propagated() {
 
 #[test]
 fn update_distinguishes_signed_zero_and_reordered_literals() {
-    let mut compiler = IncrementalCompiler::default();
+    let mut compiler = StyleCompiler::default();
     let mut j = style();
     j["layers"][0]["paint"]["line-offset"] = json!(["literal", 0.0]);
     j["layers"][0]["paint"]["line-width"] = json!(["number", ["get", "w"], 1]);
-    let (a, _) = compiler.update(j.clone());
+    let (a, _) = compiler.compile(&j).into_parts();
     j["layers"][0]["paint"]["line-offset"] = json!(["literal", -0.0]);
-    let (b, _) = compiler.update(j);
+    let (b, _) = compiler.compile(&j).into_parts();
     for (d, n) in [(&a, 0.0_f64), (&b, -0.0_f64)] {
-        let plan = LayerPlan::from_layers(d.layers(), [Paint::LineOffset]).unwrap();
+        let plan = LayerPlan::new(d.layers(), [Paint::LineOffset]).unwrap();
         let f = Feature::new(Properties::Object(Arc::new(Object::from_iter([("class".into(), Value::from("road"))]))));
         let mut ctx = EvalContext::default().with_feature(&f);
         ctx.set_zoom(10.);
@@ -209,7 +205,7 @@ fn update_distinguishes_signed_zero_and_reordered_literals() {
     }}]});
     for (obj, n) in [(json!({"a":1,"b":2}), 1.), (json!({"b":2,"a":1}), 0.)] {
         j["layers"][0]["paint"]["background-opacity"][1][1][1][1] = obj;
-        let (d, issues) = compiler.update(j.clone());
+        let (d, issues) = compiler.compile(&j).into_parts();
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(d.layers()[0].paint(Paint::BackgroundOpacity).evaluate(&EvalContext::default()).as_f64(), Some(n));
     }
@@ -217,9 +213,9 @@ fn update_distinguishes_signed_zero_and_reordered_literals() {
 
 #[test]
 fn incremental_update_rebuilds_geometry_and_group_indices() {
-    let mut compiler = IncrementalCompiler::default();
+    let mut compiler = StyleCompiler::default();
     let mut json = style();
-    let (before, _) = compiler.update(json.clone());
+    let (before, _) = compiler.compile(&json).into_parts();
     assert_eq!(before.layers()[2].layout_zoom_group_index(), 2);
     assert!(!before.layers()[2].needs_geometry());
 
@@ -227,7 +223,7 @@ fn incremental_update_rebuilds_geometry_and_group_indices() {
     json["layers"][0]["filter"] = json!(["within", {
         "type":"Polygon", "coordinates":[[[-5,-5],[5,-5],[5,5],[-5,5],[-5,-5]]]
     }]);
-    let (after, issues) = compiler.update(json);
+    let (after, issues) = compiler.compile(&json).into_parts();
     assert!(issues.is_empty(), "{issues:?}");
     let layer = &after.layers()[0];
     assert_eq!(layer.id(), "paths");
@@ -250,36 +246,38 @@ fn incremental_update_rebuilds_geometry_and_group_indices() {
 
 #[test]
 fn updating_global_state_keeps_old_filter_and_state_in_sync() {
-    let mut compiler = IncrementalCompiler::default();
+    let mut compiler = StyleCompiler::default();
     let mut input = style();
     input["layers"][0]["filter"] = json!(["==", ["global-state", "k"], 3]);
-    let (before, issues) = compiler.update(input.clone());
+    let (before, issues) = compiler.compile(&input).into_parts();
     assert!(issues.is_empty(), "{issues:?}");
     input["state"]["k"]["default"] = json!(8);
-    let (after, issues) = compiler.update(input);
+    let (after, issues) = compiler.compile(&input).into_parts();
     assert!(issues.is_empty(), "{issues:?}");
 
     // A caller may reuse the same context when switching between revisions.
-    let ctx = EvalContext::at_zoom(14.).with_global_state(after.global_state().clone());
+    let ctx = EvalContext::at_zoom(14.);
+    let overridden = ctx.clone().with_global_state(after.global_state().clone());
     for (doc, k) in [(&before, 3.), (&after, 8.), (&before, 3.)] {
         assert_eq!(doc.global_state().values()["k"].as_f64(), Some(k));
         let actual = doc.layers()[0].filter().unwrap().try_evaluate(&ctx).unwrap();
         assert_eq!(actual.is_truthy(), k == 3.);
+        assert!(!doc.layers()[0].filter().unwrap().evaluate(&overridden).is_truthy());
     }
 }
 
 #[test]
 fn owned_layers_keep_the_compilers_sharing_indices() {
     let input = style();
-    let compiler = StyleCompiler::new(&input);
+    let compiler = || CompiledLayers::compile(&input);
     let groups = |layer: &Layer| (layer.id().to_owned(), layer.layout_group_index(), layer.layout_zoom_group_index());
-    let expected = compiler.compile().iter().map(groups).collect::<Vec<_>>();
+    let expected = compiler().0.iter().map(groups).collect::<Vec<_>>();
     assert_eq!(expected[1].1, 0);
     assert_eq!(expected[2].1, 2);
-    let filtered = compiler.compile_filtered();
-    assert_eq!(filtered.iter().map(|l| groups(l.layer())).collect::<Vec<_>>(), expected);
-    let (layers, _) = compiler.compile_with_diagnostics();
-    let parts = Document::parse_lenient(input).into_parts();
+    let compiled = StyleCompiler::new().compile(&input);
+    assert_eq!(compiled.style().layers().iter().map(groups).collect::<Vec<_>>(), expected);
+    let (layers, _) = compiler();
+    let parts = Style::parse_lenient(input).into_parts();
     for owned in [layers, parts.layers] {
         let moved: Vec<_> = owned.into_iter().map(|l| groups(&l)).collect();
         assert_eq!(moved, expected);
@@ -287,18 +285,17 @@ fn owned_layers_keep_the_compilers_sharing_indices() {
 }
 
 #[test]
-fn visibility_respects_the_layer_binding_mode_and_zoom_range() {
+fn visibility_respects_state_overrides_and_zoom_range() {
     let style = json!({"state":{"vis":{"default":"none"}},"layers":[
         {"id":"a","type":"line","minzoom":3,"maxzoom":6,"layout":{"visibility":["global-state","vis"]}}
     ]});
-    let fixed = StyleCompiler::new(&style).compile();
-    let (dynamic, issues) = StyleCompiler::new(&style).with_dynamic_global_state().compile_with_diagnostics();
+    let (dynamic, issues) = CompiledLayers::compile(&style);
     assert!(issues.is_empty(), "{issues:?}");
     let state = ml_style_vm::GlobalState::from_values(&json!({"vis":"visible"})).unwrap();
     assert!(dynamic[0].is_hidden(&EvalContext::at_zoom(3.)));
     for (zoom, hidden) in [(2., true), (3., false), (5.5, false), (6., true)] {
         let ctx = EvalContext::at_zoom(zoom).with_global_state(state.clone());
-        assert!(fixed[0].is_hidden(&ctx));
+        assert!(dynamic[0].is_hidden(&EvalContext::at_zoom(zoom)));
         assert_eq!(dynamic[0].is_hidden(&ctx), hidden);
     }
 }
@@ -306,7 +303,7 @@ fn visibility_respects_the_layer_binding_mode_and_zoom_range() {
 #[test]
 fn shared_filters_query_images_for_each_layer() {
     let filter = json!(["==", ["to-string", ["coalesce", ["image", "first"], ["image", "fallback"]]], "first"]);
-    let doc = Document::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},"layers":[
+    let doc = Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},"layers":[
         {"id":"a","type":"line","source":"s","filter":filter},
         {"id":"b","type":"line","source":"s","filter":filter}
     ]}))
@@ -321,7 +318,7 @@ fn shared_filters_query_images_for_each_layer() {
     };
     let feature = Feature::default();
     let ctx = EvalContext::new(&feature).with_image_lookup(&lookup);
-    let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth]).unwrap();
+    let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
     let mut accepted = Vec::new();
     plan.scan(ctx.environment())
         .evaluate(&feature, |layer, _| accepted.push(doc.layers()[layer].id().to_owned()))
@@ -341,9 +338,9 @@ fn shared_filters_query_images_for_each_layer() {
 #[test]
 fn owned_plans_preserve_selection_after_dropping_layers() {
     fn build() -> (ml_style_vm::plan::PropertyPlan, LayerPlan) {
-        let layers = StyleCompiler::new(&style()).compile_filtered();
+        let layers = CompiledLayers::compile(&style()).0;
         let keys = [Paint::LineOpacity, Paint::LineWidth, Paint::LineOpacity];
-        let properties = layers[0].layer().prepare_properties(keys).unwrap();
+        let properties = layers[0].prepare_properties(keys).unwrap();
         let group = [&layers[2], &layers[0], &layers[1]];
         (properties, LayerPlan::new(group, keys).unwrap())
     }
@@ -375,4 +372,39 @@ fn owned_plans_preserve_selection_after_dropping_layers() {
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn plan_compatibility_tracks_order_filters_constants_and_selected_programs() {
+    let mut input = json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},
+        "state":{"width":{"default":2}},"layers":[
+        {"id":"a","type":"line","source":"s","filter":["has","kind"],
+         "paint":{"line-width":["number",["global-state","width"]],"line-color":"red"}},
+        {"id":"b","type":"line","source":"s","paint":{"line-width":0}}
+    ]});
+    let mut compiler = StyleCompiler::new();
+    let first = compiler.compile(&input).into_result().unwrap();
+    let plan = LayerPlan::new(first.layers(), [Paint::LineWidth]).unwrap();
+    assert!(plan.is_compatible_with(first.layers()));
+    assert!(!plan.is_compatible_with(first.layers().iter().rev()));
+    assert!(!plan.is_compatible_with(&first.layers()[..1]));
+    assert!(!plan.is_compatible_with(first.layers().iter().chain(first.layers())));
+    drop(first);
+    input["layers"][0]["paint"]["line-color"] = json!("blue");
+    let second = compiler.compile(&input).into_result().unwrap();
+    assert!(plan.is_compatible_with(second.layers()));
+    for (path, value) in [
+        ("/layers/1/paint/line-width", json!(-0.0)),
+        ("/layers/1/paint/line-width", json!(3)),
+        ("/layers/0/filter", json!(["has", "other"])),
+        ("/state/width/default", json!(4)),
+    ] {
+        let mut edited = input.clone();
+        *edited.pointer_mut(path).unwrap() = value;
+        let mut fresh = StyleCompiler::new();
+        let original = fresh.compile(&input).into_result().unwrap();
+        let plan = LayerPlan::new(original.layers(), [Paint::LineWidth]).unwrap();
+        let updated = fresh.compile(&edited).into_result().unwrap();
+        assert!(!plan.is_compatible_with(updated.layers()), "{path}");
+    }
 }

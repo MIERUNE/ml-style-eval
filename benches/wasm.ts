@@ -17,6 +17,7 @@ const source = Buffer.from(mvt?.[2] ?? '');
 if (mvt && (!Number.isFinite(zoom) || zoom < 0 || !source.length)) throw new Error('Invalid MVT zoom or source');
 const tile = mvt ? readFileSync(mvt[3]) : Buffer.alloc(0);
 const args = ['build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--bench', bench, '--message-format=json'];
+if (bench === 'line_paint' || bench === 'styles') args.push('--features', 'renderer');
 if (compare) args.push('--features', 'internal-testing');
 const output = execFileSync('cargo', args, {
     cwd: new URL('../', import.meta.url),

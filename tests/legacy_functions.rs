@@ -28,7 +28,7 @@ fn number_spec() -> Json {
 fn conflicting_stops_stay_on_the_direct_evaluator() {
     use ml_style_vm::{
         compile_property_expression, convert_function,
-        style::{Document, migrate},
+        style::{Style, migrate},
     };
     for (f, index, z, expected, converted) in [
         (json!({"stops":[[1,2],[1.0,4],[5,8]]}), 1, 2., 5., 3.5),
@@ -38,7 +38,7 @@ fn conflicting_stops_stay_on_the_direct_evaluator() {
     ] {
         let mut style = json!({"version":8,"sources":{"r":{"type":"vector","tiles":["x"]}},
             "layers":[{"id":"road","type":"line","source":"r","source-layer":"r","paint":{"line-width":f}}]});
-        let document = Document::parse(style.clone()).unwrap();
+        let document = Style::parse(style.clone()).unwrap();
         let width = document.layers()[0].paint("line-width");
         assert_eq!(width.evaluate(&EvalContext::at_zoom(z)).as_f64(), Some(expected));
         let errors = convert_function(&f, &number_spec()).unwrap_err();

@@ -1,4 +1,4 @@
-use ml_style_vm::style::{Document, OptimizationOptions, optimize_with_options, validate};
+use ml_style_vm::style::{OptimizationOptions, Style, optimize_with_options, validate};
 use serde_json::{Value, json};
 
 fn line(filter: Value, paint: Value) -> Value {
@@ -22,7 +22,7 @@ fn dropped_filters_cannot_restrict_paint_or_inherited_paint_inputs() {
         let paint = json!({"line-width":["match",["get","x"],"a",1,2]});
         let mut style = line(filter, paint.clone());
         style["layers"].as_array_mut().unwrap().push(json!({"id":"copy","ref":"roads","paint":paint}));
-        let doc = Document::parse_lenient(style.clone());
+        let doc = Style::parse_lenient(style.clone());
         assert_eq!(doc.layers().len(), 2);
         assert!(doc.layers().iter().all(|layer| layer.filter().is_none()));
         assert_preserved(style);

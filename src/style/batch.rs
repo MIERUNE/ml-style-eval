@@ -3,7 +3,7 @@
 mod grouped;
 mod tiles;
 
-use super::{FilteredLayer, Key, Layer, Layout, Paint};
+use super::{Key, Layer, Layout, Paint};
 use crate::{
     CanonicalTileId, Dependencies as D, Environment, EvalContext, Feature, PreparedBindings, PreparedExpression,
     PropValue, Properties, PropertyKeys, TagTable, Type, Value, compiler::fused::FilterWorker, hash::HashMap,
@@ -36,8 +36,8 @@ impl From<Layout> for Property {
 impl Property {
     fn get(self, layer: &Layer) -> Option<&PropValue> {
         match self {
-            Self::Paint(k) => layer.paint.get(k),
-            Self::Layout(k) => layer.layout.get(k),
+            Self::Paint(k) => layer.data.paint.get(k),
+            Self::Layout(k) => layer.data.layout.get(k),
         }
     }
 }
@@ -80,7 +80,43 @@ impl Layer {
     }
 }
 
+impl core::fmt::Debug for PropertyPlan {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PropertyPlan").field("outputs", &self.output_count()).finish_non_exhaustive()
+    }
+}
+
 impl PropertyPlan {
+    fn matches_output(&self, output: Output, value: &PropValue) -> bool {
+        use crate::property::PropertyRepr::*;
+        match output {
+            Output::Expression(i) => matches!(&value.0, Expr(e) if Arc::ptr_eq(e, &self.programs[i].expr)),
+            Output::Direct(i) => match (&self.direct[i].0, &value.0) {
+                (Function(a), Function(b)) => Arc::ptr_eq(a, b),
+                (Constant(a), Constant(b)) => match (a, b) {
+                    (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                    (Value::Color(a), Value::Color(b)) => {
+                        a == b
+                            && a.premultiplied_rgba().map(f64::to_bits) == b.premultiplied_rgba().map(f64::to_bits)
+                            && a.rgba().map(f64::to_bits) == b.rgba().map(f64::to_bits)
+                    }
+                    (Value::Padding(a), Value::Padding(b)) => a.map(f64::to_bits) == b.map(f64::to_bits),
+                    (Value::Formatted(a), Value::Formatted(b)) => Arc::ptr_eq(a, b),
+                    (Value::NumberArray(a), Value::NumberArray(b)) => Arc::ptr_eq(a, b),
+                    (Value::ColorArray(a), Value::ColorArray(b)) => Arc::ptr_eq(a, b),
+                    (Value::VariableAnchorOffsetCollection(a), Value::VariableAnchorOffsetCollection(b)) => {
+                        Arc::ptr_eq(a, b)
+                    }
+                    (Value::ResolvedImage(a), Value::ResolvedImage(b)) => Arc::ptr_eq(a, b),
+                    (Value::ProjectionDefinition(a), Value::ProjectionDefinition(b)) => Arc::ptr_eq(a, b),
+                    (Value::Collator(a), Value::Collator(b)) => Arc::ptr_eq(a, b),
+                    _ => a.strict_eq(b),
+                },
+                _ => false,
+            },
+        }
+    }
+
     /// Compile a selection from properties that will share one evaluation context.
     pub fn new<'a>(properties: impl IntoIterator<Item = &'a PropValue>) -> Self {
         let mut shared = HashMap::default();
@@ -465,54 +501,32 @@ pub struct LayerPlan {
     intervals: crate::sync::Mutex<Vec<Arc<FilterPlan>>>,
     selection: LayerSelection,
     properties: PropertyPlan,
-    width: usize,
-    // Filter-based simplifications require finite zooms. Store originals only
-    // for the outputs where specialization actually replaced the program.
-    originals: HashMap<usize, PropValue>,
+    keys: Vec<Property>,
+    bindings: Vec<(String, Option<usize>)>,
 }
 
 impl LayerPlan {
-    /// Build from [`FilteredLayer`] values with paint specialized for matching features.
-    /// For ordinary layers, use [Self::from_layers]. Both constructors use the same
-    /// keys for every layer and defer filter planning until [Self::scan].
-    ///
-    /// # Errors
-    /// Returns the first unavailable or sample-dependent property in layer order, then key order.
-    pub fn new<'a, K: Into<Property>>(
-        layers: impl IntoIterator<Item = &'a FilteredLayer>,
-        keys: impl IntoIterator<Item = K>,
-    ) -> Result<Self, LayerPlanError> {
-        Self::build(layers.into_iter().map(|l| (l.layer(), Some(l))), keys)
-    }
-
-    /// Select existing layers from a [`super::Document`], including incremental
+    /// Select existing layers from a [`super::Style`], including incremental
     /// revisions. This shares their original programs without recompiling paint.
     ///
     /// # Errors
     /// Returns the first unavailable or sample-dependent property in layer order, then key order.
-    pub fn from_layers<'a, K: Into<Property>>(
+    pub fn new<'a, K: Into<Property>>(
         layers: impl IntoIterator<Item = &'a Layer>,
-        keys: impl IntoIterator<Item = K>,
-    ) -> Result<Self, LayerPlanError> {
-        Self::build(layers.into_iter().map(|l| (l, None)), keys)
-    }
-
-    fn build<'a, K: Into<Property>>(
-        layers: impl Iterator<Item = (&'a Layer, Option<&'a FilteredLayer>)>,
         keys: impl IntoIterator<Item = K>,
     ) -> Result<Self, LayerPlanError> {
         let keys = keys.into_iter().map(Into::into).collect::<Vec<_>>();
         let mut filters = Vec::new();
         let mut ids = HashMap::default();
         let mut slots = Vec::new();
-        let mut originals = HashMap::default();
+        let mut bindings = Vec::new();
         let mut properties = Vec::new();
         let mut inputs = D::default();
-        for (layer_index, (layer, filtered)) in layers.enumerate() {
-            if let Some(filter) = &layer.filter {
+        for (layer_index, layer) in layers.into_iter().enumerate() {
+            if let Some(filter) = &layer.data.filter {
                 inputs = inputs | filter.dependencies();
             }
-            let slot = layer.filter.as_ref().map(|f| {
+            let slot = layer.data.filter.as_ref().map(|f| {
                 // Each layer must observe its own image lookup, even for a shared filter.
                 if f.dependencies().contains(D::AVAILABLE_IMAGES) {
                     filters.push(f.clone());
@@ -524,6 +538,7 @@ impl LayerPlan {
                 })
             });
             slots.push(slot);
+            bindings.push((layer.id().into(), slot));
             for &key in &keys {
                 let unavailable = || LayerPlanError {
                     kind: LayerPlanErrorKind::Unavailable,
@@ -532,19 +547,12 @@ impl LayerPlan {
                     property: key,
                 };
                 let original = key.get(layer).ok_or_else(unavailable)?;
-                let selected = match (key, filtered) {
-                    (Property::Paint(k), Some(filtered)) => filtered.specialized(k).ok_or_else(unavailable)?,
-                    _ => original,
-                };
-                let deps = original.dependencies() | selected.dependencies();
+                let deps = original.dependencies();
                 if deps.intersects(D::LINE_PROGRESS | D::HEATMAP_DENSITY | D::ELEVATION | D::ACCUMULATED) {
                     return Err(LayerPlanError { kind: LayerPlanErrorKind::SampleInput, ..unavailable() });
                 }
                 inputs = inputs | deps;
-                if !core::ptr::eq(selected, original) {
-                    originals.insert(properties.len(), original.clone());
-                }
-                properties.push(selected);
+                properties.push(original);
             }
         }
         let properties = PropertyPlan::new(properties);
@@ -554,10 +562,38 @@ impl LayerPlan {
             selection: LayerSelection::new(slots, filters.len()),
             filters,
             intervals: Default::default(),
-            originals,
+
             properties,
-            width: keys.len(),
+            keys,
+            bindings,
         })
+    }
+
+    /// Can this plan still evaluate the same keys for these layers, in this order?
+    /// Reapply source and visibility selection first. Changed layer IDs, filters or
+    /// selected outputs require a rebuild. Unselected properties are ignored.
+    /// Independently compiled programs can conservatively return false.
+    pub fn is_compatible_with<'a>(&self, layers: impl IntoIterator<Item = &'a Layer>) -> bool {
+        let mut layers = layers.into_iter();
+        let mut outputs = self.properties.outputs.iter();
+        for (id, slot) in &self.bindings {
+            let Some(layer) = layers.next() else { return false };
+            if layer.id() != id {
+                return false;
+            }
+            match (slot, &layer.data.filter) {
+                (None, None) => {}
+                (Some(i), Some(filter)) if Arc::ptr_eq(&self.filters[*i], filter) => {}
+                _ => return false,
+            }
+            for &key in &self.keys {
+                let Some(value) = key.get(layer) else { return false };
+                if !self.properties.matches_output(*outputs.next().unwrap(), value) {
+                    return false;
+                }
+            }
+        }
+        layers.next().is_none()
     }
 
     // Direct zoom reads can create a new interval at every fractional zoom.
@@ -617,7 +653,7 @@ impl LayerPlan {
             filters: FilterWorker::shared(self.filters_at(filter_zoom)),
             matches: vec![false; self.filters.len()],
             accepted: Vec::new(),
-            properties: self.properties.scan_with_width(zoom, self.width),
+            properties: self.properties.scan_with_width(zoom, self.keys.len()),
         }
     }
 }
@@ -797,7 +833,7 @@ impl LayerPlan {
         filter_zoom: f64,
         mut visit: impl FnMut(usize, &[Value]),
     ) {
-        let width = self.width;
+        let width = self.keys.len();
         let mut bound = None;
         self.selection.visit(matches, accepted, |row| {
             if filter_zoom.is_finite() && ctx.environment.globals.zoom.is_finite() {
@@ -805,14 +841,9 @@ impl LayerPlan {
                 properties.row(ctx, ready, row * width..(row + 1) * width);
             } else {
                 properties.output.clear();
-                properties.output.extend((row * width..(row + 1) * width).map(|i| {
-                    if let Some(original) = self.originals.get(&i) {
-                        return original.evaluate(ctx);
-                    }
-                    match self.properties.outputs[i] {
-                        Output::Direct(id) => self.properties.direct[id].evaluate(ctx),
-                        Output::Expression(id) => self.properties.programs[id].expr.evaluate(ctx),
-                    }
+                properties.output.extend((row * width..(row + 1) * width).map(|i| match self.properties.outputs[i] {
+                    Output::Direct(id) => self.properties.direct[id].evaluate(ctx),
+                    Output::Expression(id) => self.properties.programs[id].expr.evaluate(ctx),
                 }));
             }
             visit(row, &properties.output);
@@ -823,13 +854,13 @@ impl LayerPlan {
 #[test]
 fn scan_allocates_only_for_expressions_and_reuses_only_repeated_scalars() {
     use serde_json::json;
-    let doc = super::Document::parse_lenient(json!({"layers":[
+    let doc = super::Style::parse_lenient(json!({"layers":[
         {"id":"a","type":"line","filter":["has","a"],"paint":{
             "line-width":["number",["get","w"],1],"line-offset":["number",["get","d"],0]}},
         {"id":"b","type":"line","paint":{"line-width":["number",["get","w"],1]}}
     ]}));
     let keys = [Paint::LineWidth, Paint::LineBlur, Paint::LineOffset];
-    let plan = LayerPlan::from_layers(doc.layers(), keys).unwrap();
+    let plan = LayerPlan::new(doc.layers(), keys).unwrap();
     let mut scan = plan.scan(&Environment::at_zoom(3.));
     assert_eq!(scan.properties.states.len(), 2);
     assert_eq!(scan.properties.shared.len(), 1);
@@ -854,10 +885,10 @@ fn scan_allocates_only_for_expressions_and_reuses_only_repeated_scalars() {
 
 #[test]
 fn scans_select_filter_intervals_at_the_filter_zoom() {
-    let doc = super::Document::parse_lenient(serde_json::json!({"layers":[
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
         {"id":"roads","type":"line","filter":["step",["zoom"],false,10,true,12,false]}
     ]}));
-    let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth]).unwrap();
+    let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
     assert!(crate::sync::try_lock(&plan.intervals).unwrap().is_empty());
     let first = plan.scan(&Environment::at_zoom(10.));
     let adjacent = plan.scan(&Environment::at_zoom(12.));
@@ -874,10 +905,10 @@ fn scans_select_filter_intervals_at_the_filter_zoom() {
 #[test]
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
 fn concurrent_scans_share_warm_filter_intervals() {
-    let doc = super::Document::parse_lenient(serde_json::json!({"layers":[
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
         {"id":"roads","type":"line","filter":["step",["zoom"],false,10,true]}
     ]}));
-    let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth]).unwrap();
+    let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
     let warm = [9., 10.].map(|z| plan.filters_at(z));
     let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
@@ -895,10 +926,10 @@ fn concurrent_scans_share_warm_filter_intervals() {
 
 #[test]
 fn exact_zooms_are_bounded_and_eviction_preserves_live_scans() {
-    let doc = super::Document::parse_lenient(serde_json::json!({"layers":[
+    let doc = super::Style::parse_lenient(serde_json::json!({"layers":[
         {"id":"roads","type":"line","filter":["<",["zoom"],10]}
     ]}));
-    let plan = LayerPlan::from_layers(doc.layers(), [Paint::LineWidth]).unwrap();
+    let plan = LayerPlan::new(doc.layers(), [Paint::LineWidth]).unwrap();
     let mut first = plan.scan(&Environment::at_zoom(9.5));
     for i in 0..10 {
         let zoom = 10. + i as f64 / 10.;

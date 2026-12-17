@@ -1,5 +1,5 @@
 //! Regression tests for automatic zoom specialization across shared layers.
-use super::{Document, Layout, Paint};
+use super::{Layout, Paint, Style};
 use crate::{EvalContext, Feature, Object, Properties, Value};
 use alloc::sync::Arc;
 use serde_json::json;
@@ -11,7 +11,7 @@ fn shared_layers_prepare_once_and_keep_independent_zoom_views() {
     }});
     let mut other = layer.clone();
     other["id"] = json!("b");
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[layer,other]}));
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[layer,other]}));
     let width = |i: usize| doc.layers[i].paint(Paint::LineWidth);
     let a = width(0).as_expression().unwrap();
     let b = width(1).as_expression().unwrap();
@@ -41,7 +41,7 @@ fn shared_layers_prepare_once_and_keep_independent_zoom_views() {
 
 #[test]
 fn filters_layout_and_legacy_properties_use_the_actual_context() {
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[{
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[{
         "id":"labels","type":"symbol",
         "filter":["step",["zoom"],false,10,["==",["get","class"],"city"]],
         "layout":{"text-size":["step",["zoom"],8,10,["number",["get","size"]]],
@@ -49,7 +49,7 @@ fn filters_layout_and_legacy_properties_use_the_actual_context() {
                   "text-field":["concat","City ",["get","class"]]}
     }]}));
     let layer = &doc.layers[0];
-    let filter = layer.filter.as_ref().unwrap();
+    let filter = layer.data.filter.as_ref().unwrap();
     let mut predicate = filter.scan();
     // The filter changes at the zoom boundary.
     assert!(filter.prepare_zoom(12.).program.is_some());

@@ -1,14 +1,15 @@
+#![cfg(feature = "renderer")]
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
     EvalContext, Feature, Properties, Value,
     plan::{FilterPlan, LineProgram},
-    style::{Document, Paint::*},
+    style::{Paint::*, Style},
 };
 use serde_json::json;
 
 #[test]
 fn prepared_properties_and_filters_agree_with_fixed_zoom_batches() {
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[
         {"id":"roads","type":"line","filter":["step",["zoom"],false,12,["has","width"]],
          "paint":{
              "line-width":["interpolate",["linear"],["zoom"],10,1,16,["number",["get","width"]]],

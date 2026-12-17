@@ -2,7 +2,7 @@ use ml_style_vm::{
     analysis::ExecutionPath,
     analysis::PropertyKeys,
     compile_expression,
-    style::{self, DiagnosticCode as C, Document, OptimizationOptions, Severity},
+    style::{self, DiagnosticCode as C, OptimizationOptions, Severity, Style},
 };
 use serde_json::{Value as J, json};
 fn document(layers: J) -> J {
@@ -85,7 +85,7 @@ fn requirements_union_filters_and_widen_unbounded_inputs() {
         {"id":"z","type":"line","source":"map","source-layer":"ways","minzoom":12,"paint":{"line-width":["get",["get","key"]]}},
         {"id":"none","type":"line","source":"map","source-layer":"other","filter":["all",["==","k",1],["==","k",2]]}
     ]));
-    let doc = Document::parse_lenient(input);
+    let doc = Style::parse_lenient(input);
     let groups = doc.requirements(0.0..12.);
     assert_eq!(groups.len(), 1);
     let group = groups.values().next().unwrap();
@@ -213,7 +213,7 @@ fn overzoom_keeps_tile_filter_inputs_in_visible_layers() {
     ]));
     input["sources"]["map"]["maxzoom"] = json!(14);
     assert!(!style::lint(&input).iter().any(|d| d.code == C::ImpossibleFilter));
-    let doc = Document::parse_lenient(input);
+    let doc = Style::parse_lenient(input);
     let tile = 14.0..14.0f64.next_up();
     assert!(doc.requirements(16.0..17.0).is_empty());
     let groups = doc.requirements_with_filter_zooms(16.0..18.0, tile.clone());
@@ -258,7 +258,7 @@ fn public_execution_paths_group_internal_backends() {
 
 #[test]
 fn requirements_preserve_promoted_ids_by_source_layer() {
-    let doc = Document::parse(json!({"version":8,"sources":{
+    let doc = Style::parse(json!({"version":8,"sources":{
         "v":{"type":"vector","url":"v.json","promoteId":{"roads":"rid","water":"wid"}},
         "g":{"type":"geojson","data":"g.json","promoteId":"fid"}
     },"layers":[

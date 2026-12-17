@@ -47,12 +47,14 @@ std = [
     "crc32fast?/std",
 ]
 archive = ["dep:crc32fast"]
+# Opt in to the low-level renderer integration APIs.
+renderer = []
 
 # Both testing features and the APIs they expose are outside the SemVer guarantees.
 # Cross-check compiled expression results against the tree evaluator.
 internal-verify-vm = ["std"]
 # Backend switches, inspection and counters for tests and benchmarks.
-internal-testing = ["std"]
+internal-testing = ["std", "renderer"]
 
 [[bench]]
 name = "compile"
@@ -76,6 +78,7 @@ harness = false
 
 [[bench]]
 name = "styles"
+required-features = ["renderer"]
 harness = false
 
 [[bench]]
@@ -92,4 +95,5 @@ harness = false
 
 [[bench]]
 name = "line_paint"
+required-features = ["renderer"]
 harness = false

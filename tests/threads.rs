@@ -84,21 +84,23 @@ fn shared_expressions_match_sequential_results() {
 #[test]
 fn traits() {
     use ml_style_vm::{
-        ExpressionScan, GlobalState, NumberEvaluator, ParseErrors, PropValue,
-        plan::{FilterBatch, FilterPlan, LayerPlan, LineProgram, PropertyPlan},
+        ExpressionScan, GlobalState, ParseErrors, PropValue,
+        plan::{FilterPlan, LayerPlan, PropertyPlan},
         source::Source,
-        style::{Document, IncrementalCompiler, Layer, StyleCompiler},
+        style::{Compilation, Layer, Style, StyleCompiler},
     };
     fn share<T: Send + Sync>() {}
-    share::<Document>();
+    share::<Style>();
     share::<ExpressionScan>();
-    share::<IncrementalCompiler>();
+    share::<Compilation>();
     share::<Expression>();
     share::<Layer>();
     share::<StyleCompiler>();
     share::<FilterPlan>();
-    share::<FilterBatch>();
-    share::<LineProgram>();
+    #[cfg(feature = "renderer")]
+    share::<ml_style_vm::plan::FilterBatch>();
+    #[cfg(feature = "renderer")]
+    share::<ml_style_vm::plan::LineProgram>();
     share::<Feature>();
     share::<Value>();
     share::<GlobalState>();
@@ -106,13 +108,14 @@ fn traits() {
     share::<PropertyPlan>();
     share::<Source>();
     share::<ParseErrors>();
-    share::<NumberEvaluator>();
+    #[cfg(feature = "renderer")]
+    share::<ml_style_vm::NumberEvaluator>();
     share::<PropValue>();
 }
 
 #[test]
 fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
-    use ml_style_vm::style::{Document, Paint};
+    use ml_style_vm::style::{Paint, Style};
     let width = json!([
         "interpolate",
         ["linear"],
@@ -122,7 +125,7 @@ fn workers_scan_shared_prepared_widths_across_tiles_and_zooms() {
         18,
         ["match", ["get", "class"], "road", 6, "rail", 4, 2]
     ]);
-    let doc = Document::parse_lenient(json!({"version":8,"layers":[
+    let doc = Style::parse_lenient(json!({"version":8,"layers":[
         {"id":"a","type":"line","paint":{"line-width":width}},
         {"id":"b","type":"line","paint":{"line-width":width}}
     ]}));

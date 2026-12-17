@@ -3,7 +3,7 @@ use ml_style_vm::{
     analysis::Dependencies as D,
     analysis::ExecutionPath,
     analysis::PropertyKeys,
-    style::{self, Document, Severity},
+    style::{self, Severity, Style},
 };
 use serde_json::{Value as J, json};
 use std::{
@@ -69,7 +69,7 @@ fn property(p: &PropValue) -> J {
     }
 }
 
-fn describe(doc: Document, id: Option<String>) -> Result<J, String> {
+fn describe(doc: Style, id: Option<String>) -> Result<J, String> {
     let mut result = Vec::new();
     for l in doc.layers() {
         if id.as_ref().is_some_and(|id| *id != l.id()) {
@@ -170,7 +170,7 @@ fn run() -> Result<bool, String> {
             style
         }
         "inspect" => {
-            let doc = Document::parse_lenient(style);
+            let doc = Style::parse_lenient(style);
             let sources: Vec<_> = doc.sources().iter().map(|(id, _)| id).collect();
             let layers: Vec<_> = doc
                 .layers()
@@ -184,10 +184,10 @@ fn run() -> Result<bool, String> {
                 .collect();
             json!({"sources":sources,"layers":layers})
         }
-        "explain" => describe(Document::parse_lenient(style), layer)?,
+        "explain" => describe(Style::parse_lenient(style), layer)?,
         "requirements" => {
             let style_count = style["layers"].as_array().ok_or("Expected a layers array.")?.len();
-            let doc = Document::parse_lenient(style);
+            let doc = Style::parse_lenient(style);
             if doc.layers().len() != style_count {
                 return Err("Missing layer types. Run validate before extracting requirements.".into());
             }

@@ -9,7 +9,7 @@ use ml_style_vm::{
         LayerPlan, LayerScan, LineBatch, LineProgram, LineValues, PartialLinePlan, PartialLineProgram, PropertyPlan,
         PropertyScan,
     },
-    style::{CompiledLayers, Layer, Paint, StyleCompiler},
+    style::{CompiledLayers, Layer, Paint},
 };
 use serde_json::{Value as J, json};
 use std::{hint::black_box, sync::Arc};
@@ -218,7 +218,7 @@ fn run<'a>(method: usize, fresh: bool, s: &Setup<'a>, kept: &mut Scans<'a>, sink
 fn section(count: u32, order: &str) {
     let (features, classes) = features(count, order);
     let style = style();
-    let layers = StyleCompiler::new(&style).compile();
+    let layers = CompiledLayers::compile(&style).0;
     let buckets: Vec<Vec<usize>> =
         (0..LAYERS).map(|layer| (0..features.len()).filter(|&i| classes[i] == layer).collect()).collect();
 
@@ -235,7 +235,7 @@ fn section(count: u32, order: &str) {
         },
         |layers: &CompiledLayers| {
             // The first scan now builds the filter program for this interval.
-            let plan = LayerPlan::from_layers(layers.iter(), KEYS).unwrap();
+            let plan = LayerPlan::new(layers.iter(), KEYS).unwrap();
             drop(black_box(plan.scan(&Environment::at_zoom(ZOOM))));
         },
     ];
@@ -261,7 +261,7 @@ fn section(count: u32, order: &str) {
     let fixed: Vec<_> = layers.iter().map(|l| LineProgram::build_at_zoom(l, ZOOM)).collect();
     let partial: Vec<_> = layers.iter().map(PartialLinePlan::build).collect();
     let properties: Vec<_> = layers.iter().map(|l| l.prepare_properties(KEYS).unwrap()).collect();
-    let plan = LayerPlan::from_layers(layers.iter(), KEYS).unwrap();
+    let plan = LayerPlan::new(layers.iter(), KEYS).unwrap();
     let setup = Setup {
         layers: &layers,
         features: &features,

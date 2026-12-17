@@ -36,14 +36,14 @@ fn layer_diagnostics_report_filters_and_properties_before_fallback() {
         {"id": "road", "type": "line", "filter": ["==", ["get", "class"]],
          "paint": {"fill-color": "red", "line-width": ["+", 1, "bad"], "line-opacity": 0.5}}
     ]});
-    let compiler = StyleCompiler::new(&style);
+    let compiler = LayerCompiler::new(&style);
     let diagnostics = compiler.layer_diagnostics();
     assert_eq!(diagnostics.len(), 3);
     assert!(diagnostics.iter().all(|d| d.severity == Severity::Error && d.code == DiagnosticCode::Compilation));
     assert_eq!(diagnostics[0].path, "layers[1].filter");
     assert_eq!(diagnostics[1].path, r#"layers[1].paint["fill-color"]"#);
     assert_eq!(diagnostics[2].path, r#"layers[1].paint["line-width"][2]"#);
-    assert!(compiler.compile()[1].filter.is_none());
+    assert!(compiler.compile()[1].data.filter.is_none());
 }
 
 #[test]
@@ -83,17 +83,17 @@ fn optimize_keeps_nonconstant_inputs_errors_and_layer_groups() {
     for (index, key) in [(0, "line-opacity"), (1, "line-offset"), (2, "fill-color")] {
         assert_eq!(after["layers"][index]["paint"][key], before["layers"][index]["paint"][key]);
     }
-    let old = StyleCompiler::new(&before);
-    let new = StyleCompiler::new(&after);
+    let old = LayerCompiler::new(&before);
+    let new = LayerCompiler::new(&after);
     assert_eq!(old.layer_diagnostics(), new.layer_diagnostics());
     for (a, b) in old.compile().iter().zip(new.compile()) {
         assert_eq!(
             (a.layout_group_index, a.layout_zoom_group_index),
             (b.layout_group_index, b.layout_zoom_group_index)
         );
-        for (name, _) in a.paint.declarations() {
-            let a = a.paint[name].evaluate(&crate::EvalContext::at_zoom(10.0));
-            let b = b.paint[name].evaluate(&crate::EvalContext::at_zoom(10.0));
+        for (name, _) in a.data.paint.declarations() {
+            let a = a.data.paint[name].evaluate(&crate::EvalContext::at_zoom(10.0));
+            let b = b.data.paint[name].evaluate(&crate::EvalContext::at_zoom(10.0));
             if let (Value::Number(a), Value::Number(b)) = (&a, &b) {
                 assert_eq!(a.to_bits(), b.to_bits());
             } else {
@@ -110,12 +110,15 @@ fn compiled_programs_share_only_scalar_state() {
             {"id": "a", "type": "line", "filter": ["==", ["global-state", "x"], 3],
              "paint": {"line-width": ["number", ["global-state", "x"], 5]}}
         ]});
-        let compiler = StyleCompiler::new(&style);
+        let compiler = LayerCompiler::new(&style);
         let layers = compiler.compile();
         let layer = &layers[0];
-        let width = layer.paint[Paint::LineWidth].as_expression().unwrap();
-        let filter = layer.filter.as_ref().unwrap();
-        assert_eq!(Arc::ptr_eq(width.global_state.as_ref().unwrap(), filter.global_state.as_ref().unwrap()), shared);
+        let width = layer.data.paint[Paint::LineWidth].as_expression().unwrap();
+        let filter = layer.data.filter.as_ref().unwrap();
+        assert_eq!(
+            Arc::ptr_eq(width.dynamic_defaults.as_ref().unwrap(), filter.dynamic_defaults.as_ref().unwrap()),
+            shared
+        );
     }
 }
 
@@ -126,7 +129,7 @@ fn diagnostics_come_from_the_compilation_they_describe() {
         {"id": "road", "type": "line", "layout": {"line-cap": null, "line-join": "round"},
          "paint": {"line-color": "not a color", "line-width": null, "line-opacity": ["get"]}}
     ]});
-    let compiler = StyleCompiler::new(&style);
+    let compiler = LayerCompiler::new(&style);
     let (layers, diagnostics) = compiler.compile_with_diagnostics();
     // The untyped layer is skipped, so its filter is not compiled or reported.
     let found: Vec<_> = diagnostics.iter().map(|d| d.path.as_str()).collect();
@@ -152,12 +155,12 @@ fn diagnostics_follow_a_custom_property_table() {
     ]});
     let spec = json!({"paint_line": {"line-width": {"type": "number", "default": 1,
         "property-type": "data-driven", "expression": {"interpolated": true, "parameters": ["zoom", "feature"]}}}});
-    let compiler = StyleCompiler::with_spec(&style, &spec);
+    let compiler = LayerCompiler::with_spec(&style, &spec);
     let paths: Vec<_> = compiler.layer_diagnostics().into_iter().map(|d| d.path).collect();
     assert_eq!(paths, [r#"layers[0].paint["line-blur"]"#, r#"layers[0].paint["line-width"][2]"#]);
     // A layer type missing from the table is not compiled, so not reported.
     let style = json!({"version": 8, "layers": [{"type": "fill", "paint": {"fill-color": ["get"]}}]});
-    assert!(StyleCompiler::with_spec(&style, &spec).layer_diagnostics().is_empty());
+    assert!(LayerCompiler::with_spec(&style, &spec).layer_diagnostics().is_empty());
 }
 
 #[test]
@@ -186,8 +189,8 @@ fn optimize_combines_scalar_match_arms_without_removing_explicit_values() {
         assert_eq!(paint[key], before["layers"][0]["paint"][key]);
     }
     assert_eq!(after["layers"][1]["layout"]["icon-offset"], json!([0, 0]));
-    let old = StyleCompiler::new(&before);
-    let new = StyleCompiler::new(&after);
+    let old = LayerCompiler::new(&before);
+    let new = LayerCompiler::new(&after);
     assert_eq!(old.layer_diagnostics(), new.layer_diagnostics());
     let a = old.compile();
     let b = new.compile();
@@ -203,17 +206,17 @@ fn optimize_combines_scalar_match_arms_without_removing_explicit_values() {
         let Value::Object(props) = Value::from_json(&properties) else { unreachable!() };
         let feature = crate::Feature { properties: Properties::Object(props), ..Default::default() };
         let eval = |layers: &[Layer]| {
-            layers[0].paint[Paint::LineColor]
+            layers[0].data.paint[Paint::LineColor]
                 .evaluate(&crate::EvalContext::at_zoom(10.0).with_feature(&feature))
                 .to_json()
         };
         assert_eq!(eval(&a), eval(&b));
     }
-    assert!(b[1].layout.is_set(Layout::IconOffset));
+    assert!(b[1].data.layout.is_set(Layout::IconOffset));
 }
 
 fn layers(layers: J) -> CompiledLayers {
-    StyleCompiler::new(&json!({"version": 8, "layers": layers})).compile()
+    LayerCompiler::new(&json!({"version": 8, "layers": layers})).compile()
 }
 
 #[test]
@@ -222,18 +225,18 @@ fn null_uses_defaults_without_erasing_the_declaration() {
         {"id":"a","type":"line","paint":{"line-width":null,"line-color":null},"layout":{"line-cap":null}},
         {"id":"b","type":"line"}
     ]});
-    let compiler = StyleCompiler::new(&style);
+    let compiler = LayerCompiler::new(&style);
     let (layers, diagnostics) = compiler.compile_with_diagnostics();
     assert!(diagnostics.is_empty());
     let eval = |p: &PropValue| p.evaluate(&crate::EvalContext::at_zoom(0.)).to_json();
     for key in [Paint::LineWidth, Paint::LineColor] {
-        assert_eq!(layers[0].paint.declared(key), Some(Declared::Null));
-        assert_eq!(layers[1].paint.declared(key), None);
+        assert_eq!(layers[0].data.paint.declared(key), Some(Declared::Null));
+        assert_eq!(layers[1].data.paint.declared(key), None);
         let default = eval(layers[1].paint(key));
         assert!(!default.is_null());
         assert_eq!(eval(layers[0].paint(key)), default);
     }
-    assert_eq!(layers[0].layout.declared("line-cap"), Some(Declared::Null));
+    assert_eq!(layers[0].data.layout.declared("line-cap"), Some(Declared::Null));
     assert_eq!(eval(layers[0].layout("line-cap")), json!("butt"));
 }
 
@@ -263,15 +266,17 @@ fn declared_tells_omitted_null_and_default_values_apart() {
     let l = &layers(json!([{"id": "l", "type": "line", "paint": {
         "line-opacity": 1, "line-blur": null, "line-width": ["get", "w"], "line-foo": 1
     }}]))[0];
-    assert_eq!(l.paint.declared("line-opacity"), Some(Declared::Value));
-    assert_eq!(l.paint.declared("line-blur"), Some(Declared::Null));
-    assert_eq!(l.paint.declared("line-width"), Some(Declared::Expression));
-    assert_eq!(l.paint.declared("line-color"), None);
+    assert_eq!(l.data.paint.declared("line-opacity"), Some(Declared::Value));
+    assert_eq!(l.data.paint.declared("line-blur"), Some(Declared::Null));
+    assert_eq!(l.data.paint.declared("line-width"), Some(Declared::Expression));
+    assert_eq!(l.data.paint.declared("line-color"), None);
     // A line cannot declare a key outside its supported property set.
-    assert_eq!(l.paint.declared("line-foo"), None);
-    assert!(l.paint.get("line-foo").is_none());
-    assert!(l.paint.is_set("line-opacity") && !l.paint.is_set("line-blur") && !l.paint.is_set("line-color"));
-    let mut names: Vec<_> = l.paint.declarations().map(|(name, _)| name).collect();
+    assert_eq!(l.data.paint.declared("line-foo"), None);
+    assert!(l.data.paint.get("line-foo").is_none());
+    assert!(
+        l.data.paint.is_set("line-opacity") && !l.data.paint.is_set("line-blur") && !l.data.paint.is_set("line-color")
+    );
+    let mut names: Vec<_> = l.data.paint.declarations().map(|(name, _)| name).collect();
     names.sort();
     assert_eq!(names, ["line-blur", "line-opacity", "line-width"]);
 }
@@ -281,25 +286,25 @@ fn tokens_resolve_in_values_that_are_neither_expressions_nor_data_driven() {
     let l = &layers(json!([{"id": "l", "type": "symbol", "layout": {
         "text-field": "{name}", "icon-image": ["literal", "{name}"]
     }}]))[0];
-    assert!(l.layout.resolves_tokens("text-field"));
-    assert!(l.layout.resolves_tokens(Layout::TextField));
-    assert!(!l.layout.resolves_tokens("unknown"));
-    assert!(!l.layout.resolves_tokens(Layout::Visibility));
-    assert!(!l.paint.resolves_tokens(Paint::TextColor));
-    assert!(!l.paint.resolves_tokens("icon-image"));
-    assert!(!l.layout.resolves_tokens("icon-image"));
+    assert!(l.data.layout.resolves_tokens("text-field"));
+    assert!(l.data.layout.resolves_tokens(Layout::TextField));
+    assert!(!l.data.layout.resolves_tokens("unknown"));
+    assert!(!l.data.layout.resolves_tokens(Layout::Visibility));
+    assert!(!l.data.paint.resolves_tokens(Paint::TextColor));
+    assert!(!l.data.paint.resolves_tokens("icon-image"));
+    assert!(!l.data.layout.resolves_tokens("icon-image"));
     let l = &layers(json!([{"id": "l", "type": "symbol", "layout": {
         "text-field": {"type": "identity", "property": "name"}
     }}]))[0];
-    assert!(!l.layout.resolves_tokens("text-field"));
-    assert!(l.layout.resolves_tokens("icon-image"));
+    assert!(!l.data.layout.resolves_tokens("text-field"));
+    assert!(l.data.layout.resolves_tokens("icon-image"));
 }
 
 #[test]
 fn token_lookup_respects_custom_layer_properties() {
     let input = json!({"layers":[{"type":"custom", "layout":{"text-field":"{label}"}}]});
     let spec = json!({"layout_custom":{"text-field":{"type":"string"}}});
-    let layers = StyleCompiler::with_spec(&input, &spec).compile();
+    let layers = LayerCompiler::with_spec(&input, &spec).compile();
     let layout = layers[0].layout_properties();
     assert!(layout.resolves_tokens("text-field"));
     assert!(!layout.resolves_tokens("icon-image"));
@@ -329,18 +334,18 @@ fn compiled_layers_outlive_borrowed_style_and_spec() {
         ]});
         let reference = spec().clone();
         [
-            StyleCompiler::new(&style).compile(),
-            StyleCompiler::with_spec(&style, &reference).compile(),
-            Document::parse_lenient(style).layers,
+            LayerCompiler::new(&style).compile(),
+            LayerCompiler::with_spec(&style, &reference).compile(),
+            Style::parse_lenient(style).layers,
         ]
     };
     for layers in results {
         let child = &layers[0];
-        assert_eq!(child.id, "child");
-        assert_eq!(child.source.as_deref(), Some("parent"));
-        assert_eq!(child.source_layer.as_deref(), Some("roads"));
-        assert_eq!((child.min_zoom, child.max_zoom), (3., 12.));
-        assert!(child.filter.is_none());
+        assert_eq!(child.data.id, "child");
+        assert_eq!(child.data.source.as_deref(), Some("parent"));
+        assert_eq!(child.data.source_layer.as_deref(), Some("roads"));
+        assert_eq!((child.data.min_zoom, child.data.max_zoom), (3., 12.));
+        assert!(child.data.filter.is_none());
         assert_eq!(child.paint("line-width").evaluate(&crate::EvalContext::at_zoom(0.)).as_f64(), Some(3.));
     }
 }
@@ -355,8 +360,8 @@ fn refs_use_only_direct_parents_in_compilation_and_optimization() {
     ]});
     assert_eq!(optimize(&mut style), 3);
     assert_eq!(optimize(&mut style), 0);
-    let layers = StyleCompiler::new(&style).compile();
-    assert_eq!(layers.iter().map(|l| l.ty.name()).collect::<Vec<_>>(), ["fill", "line", "line", "fill"]);
+    let layers = LayerCompiler::new(&style).compile();
+    assert_eq!(layers.iter().map(|l| l.data.ty.name()).collect::<Vec<_>>(), ["fill", "line", "line", "fill"]);
 }
 
 #[test]
@@ -368,9 +373,9 @@ fn ref_layers_take_the_layout_their_parent_declares() {
         {"id": "c", "type": "symbol", "source": "s", "layout": {"text-field": ["concat", "{x}", ""], "text-overlap": "always"}}
     ]));
     let (a, b, c) = (&ls[0], &ls[1], &ls[2]);
-    assert_eq!((&b.ty, b.source.as_deref(), b.min_zoom), (&LayerType::Symbol, Some("s"), 3.0));
-    assert!(b.layout.is_set("text-overlap") && !b.layout.resolves_tokens("text-field"));
-    assert!(b.paint.is_set("text-color") && !a.paint.is_set("text-color"));
+    assert_eq!((&b.data.ty, b.data.source.as_deref(), b.data.min_zoom), (&LayerType::Symbol, Some("s"), 3.0));
+    assert!(b.data.layout.is_set("text-overlap") && !b.data.layout.resolves_tokens("text-field"));
+    assert!(b.data.paint.is_set("text-color") && !a.data.paint.is_set("text-color"));
     assert_eq!((a.layout_group_index, b.layout_group_index, c.layout_group_index), (0, 0, 0));
     assert_eq!((a.layout_zoom_group_index, b.layout_zoom_group_index, c.layout_zoom_group_index), (0, 0, 2));
 }
@@ -385,7 +390,7 @@ fn sharing_keys_compare_definitions_as_written() {
         {"id": "c", "type": "line", "source": "s", "source-layer": "roads", "filter": ["==", "k", 2]},
         {"id": "d", "type": "line", "source": "s", "source-layer": "roads", "filter": ["==", "k", 1], "layout": null}
     ]));
-    let ids: Vec<_> = ls.iter().map(|l| l.id.as_str()).collect();
+    let ids: Vec<_> = ls.iter().map(|l| l.data.id.as_str()).collect();
     assert_eq!(ids, ["a", "sourceless", "b", "c", "d"]);
     let keys: Vec<_> = ls.iter().map(|l| (l.layout_group_index, l.layout_zoom_group_index)).collect();
     assert_eq!(keys, [(0, 0), (1, 1), (0, 2), (3, 3), (4, 4)]);
@@ -403,11 +408,11 @@ fn programs_are_shared_within_one_compilation_and_declaration() {
     let mut other = road.clone();
     other["id"] = json!("other");
     let style = json!({"layers":[road, other, {"type":"heatmap"}, {"type":"heatmap"}]});
-    let compiler = StyleCompiler::new(&style);
+    let compiler = LayerCompiler::new(&style);
     let ls = compiler.compile();
     let width = expr(ls[0].paint(Paint::LineWidth));
     assert!(std::ptr::eq(width, expr(ls[1].paint(Paint::LineWidth))));
-    assert!(Arc::ptr_eq(ls[0].filter.as_ref().unwrap(), ls[1].filter.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(ls[0].data.filter.as_ref().unwrap(), ls[1].data.filter.as_ref().unwrap()));
     assert!(std::ptr::eq(expr(ls[2].paint("heatmap-color")), expr(ls[3].paint("heatmap-color"))));
     let gap = expr(ls[0].paint(Paint::LineGapWidth));
     assert!(!std::ptr::eq(width, gap));
@@ -417,7 +422,7 @@ fn programs_are_shared_within_one_compilation_and_declaration() {
     assert_eq!(gap.evaluate(&ctx).as_f64(), Some(0.));
     assert!(!std::ptr::eq(width, expr(compiler.compile()[0].paint(Paint::LineWidth))));
 
-    let custom = StyleCompiler::with_spec(&style, spec()).compile();
+    let custom = LayerCompiler::with_spec(&style, spec()).compile();
     assert!(std::ptr::eq(expr(custom[0].paint(Paint::LineWidth)), expr(custom[1].paint(Paint::LineWidth))));
     assert!(!std::ptr::eq(expr(custom[0].paint(Paint::LineWidth)), expr(custom[0].paint(Paint::LineGapWidth))));
 }
@@ -506,7 +511,7 @@ fn indexed_groups_preserve_first_match_and_json_equality() {
     const REF_PROPERTIES: [&str; 7] = ["type", "source", "source-layer", "minzoom", "maxzoom", "filter", "layout"];
     let typed: Vec<_> = resolved.filter(|l| l["type"].is_string()).collect();
     let style = json!({"layers": definitions});
-    for compiled in [StyleCompiler::new(&style).compile(), Document::parse_lenient(style).layers] {
+    for compiled in [LayerCompiler::new(&style).compile(), Style::parse_lenient(style).layers] {
         assert_eq!(compiled.len(), typed.len());
         for (i, layer) in compiled.iter().enumerate() {
             let first =
@@ -521,7 +526,7 @@ fn indexed_groups_preserve_first_match_and_json_equality() {
 fn geometry_is_needed_for_within_and_distance_anywhere_they_are_evaluated() {
     let poly = json!({"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]});
     let point = json!({"type": "Point", "coordinates": [0, 0]});
-    let needs = |layer: J| layers(json!([layer]))[0].needs_geometry;
+    let needs = |layer: J| layers(json!([layer]))[0].data.needs_geometry;
     assert!(needs(json!({"id": "f", "type": "fill", "filter": ["within", poly]})));
     assert!(needs(json!({"id": "f", "type": "fill", "filter": ["all", ["has", "k"], ["!", ["within", poly]]]})));
     assert!(needs(json!({"id": "p", "type": "circle", "paint": {"circle-radius": ["case", ["within", poly], 5, 1]}})));
@@ -547,9 +552,9 @@ fn layers_of_types_not_covered_are_kept_as_written() {
         {"id": "f", "type": "fill", "source": "s"},
         {"id": "g", "type": "fill", "source": "s"}
     ]));
-    assert_eq!(ls[0].ty, LayerType::Unsupported("custom".into()));
-    assert!(ls[0].paint.get("custom-height").is_none());
-    assert_eq!((ls[1].ty.name(), ls[1].layout_group_index, ls[2].layout_group_index), ("fill", 1, 1));
+    assert_eq!(ls[0].data.ty, LayerType::Unsupported("custom".into()));
+    assert!(ls[0].data.paint.get("custom-height").is_none());
+    assert_eq!((ls[1].data.ty.name(), ls[1].layout_group_index, ls[2].layout_group_index), ("fill", 1, 1));
     // Every supported layer kind maps to a typed variant.
     for ty in spec().as_object().unwrap().keys().filter_map(|k| k.strip_prefix("paint_")) {
         assert!(!matches!(LayerType::parse(ty), LayerType::Unsupported(_)), "{ty}");
@@ -566,15 +571,18 @@ fn default_layers_compile_like_definitions_that_set_nothing_else() {
     }
     for ty in spec().as_object().unwrap().keys().filter_map(|k| k.strip_prefix("paint_")) {
         let style = json!({"layers": [{"id": "l", "type": ty, "source": "s"}]});
-        let written = &StyleCompiler::with_spec(&style, spec()).compile()[0];
+        let written = &LayerCompiler::with_spec(&style, spec()).compile()[0];
         let default = Layer::with_defaults("l", LayerType::parse(ty), "s");
-        assert_eq!((&default.id, &default.ty, &default.source), (&written.id, &written.ty, &written.source));
-        assert_eq!((default.min_zoom, default.max_zoom), (written.min_zoom, written.max_zoom));
-        assert!(default.filter.is_none() && !default.needs_geometry);
-        assert_eq!(props(&default.layout), props(&written.layout));
-        assert_eq!(props(&default.paint), props(&written.paint));
-        assert_eq!(default.layout.declarations().count() + default.paint.declarations().count(), 0);
-        assert!(!props(&default.paint).is_empty());
+        assert_eq!(
+            (&default.data.id, &default.data.ty, &default.data.source),
+            (&written.data.id, &written.data.ty, &written.data.source)
+        );
+        assert_eq!((default.data.min_zoom, default.data.max_zoom), (written.data.min_zoom, written.data.max_zoom));
+        assert!(default.data.filter.is_none() && !default.data.needs_geometry);
+        assert_eq!(props(&default.data.layout), props(&written.data.layout));
+        assert_eq!(props(&default.data.paint), props(&written.data.paint));
+        assert_eq!(default.data.layout.declarations().count() + default.data.paint.declarations().count(), 0);
+        assert!(!props(&default.data.paint).is_empty());
     }
 }
 
@@ -629,11 +637,11 @@ fn generated_keys_match_the_reference_table() {
 #[test]
 fn properties_are_found_by_key_or_by_name() {
     let l = &layers(json!([{"id": "l", "type": "line", "paint": {"line-width": 2, "line-blur": null}}]))[0];
-    assert!(std::ptr::eq(&l.paint[Paint::LineWidth], &l.paint["line-width"]));
+    assert!(std::ptr::eq(&l.data.paint[Paint::LineWidth], &l.data.paint["line-width"]));
     assert_eq!(l.paint(Paint::LineWidth).evaluate(&crate::EvalContext::at_zoom(0.0)).as_f64(), Some(2.0));
-    assert_eq!(l.paint.declared(Paint::LineBlur), Some(Declared::Null));
-    assert!(l.paint.get(Paint::FillColor).is_none() && l.paint.get("fill-color").is_none());
-    assert!(l.layout.get(Layout::Visibility).is_some() && l.layout.get("line-cap").is_some());
+    assert_eq!(l.data.paint.declared(Paint::LineBlur), Some(Declared::Null));
+    assert!(l.data.paint.get(Paint::FillColor).is_none() && l.data.paint.get("fill-color").is_none());
+    assert!(l.data.layout.get(Layout::Visibility).is_some() && l.data.layout.get("line-cap").is_some());
     // String lookup reaches custom declarations that lack a generated key.
     let table = json!({
         "layout_line": {"visibility": {"type": "enum", "default": "visible"}},
@@ -647,24 +655,27 @@ fn properties_are_found_by_key_or_by_name() {
         {"id": "l", "type": "line", "paint": {"line-glow": 5}},
         {"id": "e", "type": "fill-extrusion", "paint": {"fill-extrusion-height": 7}}
     ]});
-    let ls = StyleCompiler::with_spec(&style, &table).compile();
+    let ls = LayerCompiler::with_spec(&style, &table).compile();
     let at = |p: &PropValue| p.evaluate(&crate::EvalContext::at_zoom(0.0)).as_f64();
-    assert_eq!((at(&ls[0].paint["line-glow"]), ls[0].paint.declared("line-glow")), (Some(5.0), Some(Declared::Value)));
+    assert_eq!(
+        (at(&ls[0].data.paint["line-glow"]), ls[0].data.paint.declared("line-glow")),
+        (Some(5.0), Some(Declared::Value))
+    );
     assert_eq!(at(ls[0].paint(Paint::LineWidth)), Some(1.0));
-    assert!(ls[0].paint.get(Paint::LineColor).is_none() && ls[0].layout.get(Layout::Visibility).is_some());
-    assert_eq!(at(&ls[1].paint["fill-extrusion-height"]), Some(7.0));
+    assert!(ls[0].data.paint.get(Paint::LineColor).is_none() && ls[0].data.layout.get(Layout::Visibility).is_some());
+    assert_eq!(at(&ls[1].data.paint["fill-extrusion-height"]), Some(7.0));
     // Typed lookup stays within the slots of the built-in layer kind.
-    assert!(ls[1].paint.get("fill-color").is_some() && ls[1].paint.get(Paint::FillColor).is_none());
-    assert_eq!(ls[0].paint.declarations().collect::<Vec<_>>(), [("line-glow", Declared::Value)]);
+    assert!(ls[1].data.paint.get("fill-color").is_some() && ls[1].data.paint.get(Paint::FillColor).is_none());
+    assert_eq!(ls[0].data.paint.declarations().collect::<Vec<_>>(), [("line-glow", Declared::Value)]);
 }
 
 #[test]
 fn documents_list_sprites_and_glyphs() {
-    let doc = Document::parse_lenient(json!({"version": 8, "glyphs": "/g/{fontstack}/{range}.pbf",
+    let doc = Style::parse_lenient(json!({"version": 8, "glyphs": "/g/{fontstack}/{range}.pbf",
         "sprite": [{"id": "a", "url": "/a"}, {"id": "b"}, {"id": "c", "url": "/c"}], "layers": []}));
     let ids: Vec<_> = doc.sprites.iter().map(|s| (s.id.as_str(), s.url.as_str())).collect();
     assert_eq!(ids, [("a", "/a"), ("c", "/c")]);
     assert_eq!(doc.glyphs.as_deref(), Some("/g/{fontstack}/{range}.pbf"));
-    let doc = Document::parse_lenient(json!({"version": 8, "sprite": "/s", "layers": []}));
+    let doc = Style::parse_lenient(json!({"version": 8, "sprite": "/s", "layers": []}));
     assert_eq!(doc.sprites, [Sprite { id: "default".into(), url: "/s".into() }]);
 }

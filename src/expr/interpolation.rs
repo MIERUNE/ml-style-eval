@@ -1,6 +1,8 @@
 //! Stop selection, interpolation curves and blending between stop outputs.
 
-use super::{EvalContext, EvalResult, Expr, Node, RuntimeError, TreeContext, bindings, runtime_error};
+#[cfg(any(test, feature = "renderer"))]
+use super::{EvalContext, bindings};
+use super::{EvalResult, Expr, Node, RuntimeError, TreeContext, runtime_error};
 use crate::math;
 use crate::{
     color::{Color, ColorSpace},
@@ -274,10 +276,12 @@ fn blend_stop_outputs(ty: &Type, space: ColorSpace, lower: &Value, upper: &Value
 }
 
 impl Expr {
+    #[cfg(any(test, feature = "renderer"))]
     pub(crate) fn numeric_endpoints(&self, ctx: &EvalContext, i: usize) -> Option<[f64; 2]> {
         self.endpoints(&TreeContext::new(ctx), i)
     }
 
+    #[cfg(any(test, feature = "renderer"))]
     fn endpoints(&self, ctx: &TreeContext, i: usize) -> Option<[f64; 2]> {
         match &self.node {
             Node::Let { bindings, result } => {

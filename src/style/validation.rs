@@ -10,7 +10,7 @@ pub(super) fn descending_stop(previous: Option<f64>, current: f64) -> bool {
     previous.is_some_and(|prev| current < prev)
 }
 
-use super::{CompiledStyle, Layer, LayerType, StyleCompiler, inherited};
+use super::{CompiledStyle, Layer, LayerCompiler, LayerType, inherited};
 use crate::sync::LazyLock;
 use crate::{Node, Value, spec::violated_limit};
 use alloc::collections::BTreeSet;
@@ -261,8 +261,8 @@ impl Report {
                 }
             } else if let Some(layer) = lint {
                 let prop = match section {
-                    "layout" => layer.layout.get(key.as_str()),
-                    _ => layer.paint.get(key.as_str()),
+                    "layout" => layer.data.layout.get(key.as_str()),
+                    _ => layer.data.paint.get(key.as_str()),
                 };
                 // Inspect the folded node before evaluation substitutes a default.
                 if let Some(expr) = prop.and_then(crate::PropValue::as_expression)
@@ -334,7 +334,7 @@ pub(super) fn check_with_cache<'a>(
     reuse: Option<super::incremental::Reuse<'a>>,
 ) -> (CompiledStyle, Vec<Diagnostic>) {
     let mut out = Report { diagnostics: Vec::new(), lint };
-    let compiler = StyleCompiler::new(style);
+    let compiler = LayerCompiler::new(style);
     let mut unused = check_sources(style, lint, &mut out);
     let sections = super::root::sections(style, &compiler.global_state().0, &mut |code, path, message| {
         out.error(code, path, message)
@@ -395,8 +395,8 @@ pub(super) fn check_with_cache<'a>(
         }
         let get = |key| inherited(layer, parent, key).unwrap_or(&J::Null);
         let Some((_, program)) = programs.next_if(|(source, _)| *source == i) else { continue };
-        let ty = program.ty.name();
-        if matches!(program.ty, LayerType::Unsupported(_)) {
+        let ty = program.data.ty.name();
+        if matches!(program.data.ty, LayerType::Unsupported(_)) {
             out.error(Structure, format!("{path}.type"), format!("Unknown layer type {ty:?}."));
         }
         for key in ["minzoom", "maxzoom"] {
@@ -406,7 +406,7 @@ pub(super) fn check_with_cache<'a>(
                 out.error(ZoomRange, format!("{path}.{key}"), "Expected a zoom from 0 to 24.");
             }
         }
-        if program.min_zoom >= program.max_zoom {
+        if program.data.min_zoom >= program.data.max_zoom {
             out.error(ZoomRange, format!("{path}.maxzoom"), "maxzoom must exceed minzoom.");
         }
         let source = if ty == "background" {
@@ -487,10 +487,10 @@ fn check_sources<'a>(style: &'a J, lint: bool, out: &mut Report) -> BTreeSet<&'a
 }
 
 fn check_filter(out: &mut Report, layer: &Layer, path: LayerPath) {
-    let Some(filter) = &layer.filter else { return };
+    let Some(filter) = &layer.data.filter else { return };
     if matches!(filter.expr.node, Node::Literal(Value::Bool(true))) {
         out.warn(RedundantFilter, format!("{path}.filter"), "This filter always passes.");
-    } else if layer.min_zoom < layer.max_zoom
+    } else if layer.data.min_zoom < layer.data.max_zoom
         // An overzoomed layer may filter at a lower tile zoom.
         && filter.filter_constraints(f64::NEG_INFINITY..f64::INFINITY).is_impossible()
     {

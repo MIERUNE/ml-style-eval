@@ -1,8 +1,8 @@
 use ml_style_vm::{
     EvalContext, Feature, GlobalState, Properties, Value,
     analysis::Dependencies,
-    plan::{FilterPlan, LineProgram},
-    style::{Paint, StyleCompiler},
+    plan::FilterPlan,
+    style::{CompiledLayers, Paint},
 };
 use serde_json::json;
 
@@ -25,7 +25,7 @@ fn prepared_properties_follow_actual_inputs_and_preserve_raw_errors() {
             "line-offset":["step",["zoom"],7,10,["number",["global-state","x"]]]
         }
     }]});
-    let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile();
+    let layers = CompiledLayers::compile(&style).0;
     let offset = layers[0].paint(Paint::LineOffset);
     let mut ctx = EvalContext::at_zoom(12.);
     let mut original = offset.scan();
@@ -46,14 +46,14 @@ fn prepared_properties_follow_actual_inputs_and_preserve_raw_errors() {
 }
 
 #[test]
-fn document_preparation_keeps_bound_state_and_live_image_lookups() {
+fn style_respects_state_overrides_and_live_image_lookups() {
     let style = json!({"state":{"icon":{"default":"marker"}},"layers":[{
         "id":"icons","type":"symbol","layout":{"icon-image":["image",["string",["global-state","icon"]]]}
     }]});
-    let doc = ml_style_vm::style::Document::parse_lenient(style);
+    let doc = ml_style_vm::style::Style::parse_lenient(style);
     let available = std::cell::Cell::new(false);
     let lookup = |name: &str| {
-        assert_eq!(name, "marker");
+        assert_eq!(name, "other");
         available.get()
     };
     let ctx = EvalContext::at_zoom(12.)
@@ -75,7 +75,7 @@ fn property_scan_tracks_state_snapshots_and_zoom_without_feature_tags() {
             "line-offset":["number",["global-state","offset"],2]
         }
     }]});
-    let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile();
+    let layers = CompiledLayers::compile(&style).0;
     let plan = layers[0].prepare_properties([Paint::LineWidth, Paint::LineOffset, Paint::LineWidth]).unwrap();
     let mut ctx = EvalContext::at_zoom(5.);
     for (state, zoom, width, offset) in [
@@ -111,7 +111,7 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
         "line-gap-width":["number",["get","w"]],
         "line-blur":["number",["global-state","missing"],8]
     }}]});
-    let (layers, issues) = StyleCompiler::new(&style).with_dynamic_global_state().compile_with_diagnostics();
+    let (layers, issues) = CompiledLayers::compile(&style);
     assert!(issues.is_empty(), "{issues:?}");
     let layer = &layers[0];
     let filter = layer.filter().unwrap();
@@ -120,8 +120,10 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
     assert!(filter.dependencies().contains(Dependencies::GLOBAL_STATE));
     let mut scan = width.scan();
     let properties = layer.prepare_properties([Paint::LineWidth]).unwrap();
+    #[cfg(feature = "renderer")]
     let mut numbers = width.number_evaluator_at_zoom(5.);
-    let mut partial = LineProgram::build_partial(layer).unwrap();
+    #[cfg(feature = "renderer")]
+    let mut partial = ml_style_vm::plan::LineProgram::build_partial(layer).unwrap();
     let plan = FilterPlan::compile(std::slice::from_ref(filter), 5.);
     let Value::Object(props) = Value::from_json(&json!({"w":7,"kind":"road"})) else { unreachable!() };
     let feature = Feature::new(Properties::Object(props));
@@ -140,10 +142,14 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
         assert_eq!(width.evaluate(&ctx).as_f64(), Some(expected));
         assert_eq!(scan.evaluate(&ctx).as_f64(), Some(expected));
         assert_eq!(props_scan.evaluate(&feature)[0].as_f64(), Some(expected));
+        #[cfg(feature = "renderer")]
         assert_eq!(numbers.evaluate(&ctx), Some(expected));
-        let line = partial.evaluate(&ctx).unwrap();
-        assert_eq!(line.width, expected);
-        assert_eq!(line.blur, 8.);
+        #[cfg(feature = "renderer")]
+        {
+            let line = partial.evaluate(&ctx).unwrap();
+            assert_eq!(line.width, expected);
+            assert_eq!(line.blur, 8.);
+        }
         assert!(matches!(filter.evaluate(&ctx), Value::Bool(b) if b == matches));
         let mut out = [!matches];
         filters.evaluate(&feature, &mut out);
@@ -178,7 +184,7 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
         let style = json!({"state":{"kind":{"default":kind}}, "layers":[{
             "id":"transport", "type":"line", "filter":["==",["get","kind"],["global-state","kind"]]
         }]});
-        StyleCompiler::new(&style).with_dynamic_global_state().compile()[0].filter().unwrap().clone()
+        CompiledLayers::compile(&style).0[0].filter().unwrap().clone()
     });
     let plan = FilterPlan::compile(&filters, 5.);
     let table = Arc::new(TagTable::new(
@@ -219,7 +225,7 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
 
 #[test]
 fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
-    use ml_style_vm::style::{Document, Severity, lint, validate};
+    use ml_style_vm::style::{Severity, Style, lint, validate};
     let state = json!({"a":5, "b\"c":null, "empty":{}, "ok":{"default":7}});
     let style = json!({"version":8, "sources":{}, "layers":[], "state":state});
     let errors = GlobalState::from_declarations(&state).unwrap_err();
@@ -233,10 +239,10 @@ fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
         assert_eq!(issue.path, format!("state{}", error.path));
         assert_eq!(issue.severity, Severity::Warning);
     }
-    let strict = Document::parse(style.clone()).unwrap();
-    let (doc, issues) = Document::parse_with_diagnostics(style.clone());
+    let strict = Style::parse(style.clone()).unwrap();
+    let (doc, issues) = ml_style_vm::style::StyleCompiler::new().compile(&style).into_parts();
     assert!(issues.is_empty());
-    for loaded in [strict, doc, Document::parse_lenient(style)] {
+    for loaded in [strict, doc, Style::parse_lenient(style)] {
         assert_eq!(loaded.global_state().values().get("ok").unwrap().as_f64(), Some(7.));
         for key in ["a", "b\"c", "empty"] {
             assert!(matches!(loaded.global_state().values().get(key), Some(Value::Null)));
@@ -246,7 +252,7 @@ fn malformed_declarations_warn_in_styles_but_fail_standalone_conversion() {
 
 #[test]
 fn document_snapshot_can_bind_an_independent_filter() {
-    let doc = ml_style_vm::style::Document::parse(json!({
+    let doc = ml_style_vm::style::Style::parse(json!({
         "version": 8, "sources": {}, "layers": [], "state": {"enabled":{"default": true}}
     }))
     .unwrap();
@@ -266,7 +272,7 @@ fn filter_and_property_scans_keep_independent_environment_snapshots() {
         {"type":"line","id":"road","filter":["step",["zoom"],false,10,["==",["global-state","scale"],2]],
          "paint":{"line-width":["interpolate",["linear"],["zoom"],0,0,10,["number",["global-state","scale"]]]}}
     ]});
-    let layers = StyleCompiler::new(&style).with_dynamic_global_state().compile();
+    let layers = CompiledLayers::compile(&style).0;
     let layer = &layers[0];
     let filters = FilterPlan::compile(std::slice::from_ref(layer.filter().unwrap()), 10.);
     let props = layer.prepare_properties([Paint::LineWidth]).unwrap();

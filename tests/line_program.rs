@@ -1,13 +1,14 @@
+#![cfg(feature = "renderer")]
 use ml_style_vm::GeometryType;
 use ml_style_vm::{
     CanonicalTileId, EvalContext, Feature, Properties, Value,
     plan::{LineProgram, PartialLinePlan},
-    style::{Document, Paint},
+    style::{Paint, Style},
 };
 use serde_json::{Value as Json, json};
 
-fn document(paint: Json) -> Document {
-    Document::parse_lenient(json!({"version": 8, "layers": [{"id": "roads", "type": "line", "paint": paint}]}))
+fn document(paint: Json) -> Style {
+    Style::parse_lenient(json!({"version": 8, "layers": [{"id": "roads", "type": "line", "paint": paint}]}))
 }
 
 fn feature(props: Json) -> Feature {
@@ -15,7 +16,7 @@ fn feature(props: Json) -> Feature {
     Feature::new(Properties::Object(o))
 }
 
-fn compare(doc: &Document, missing: usize, features: &[Feature]) {
+fn compare(doc: &Style, missing: usize, features: &[Feature]) {
     use Paint::*;
     let layer = &doc.layers()[0];
     assert!(LineProgram::build(layer).is_none());

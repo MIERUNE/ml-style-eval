@@ -3,8 +3,8 @@ use serde_json::{Value as Json, json};
 
 #[test]
 fn property_errors_survive_zoom_preparation_and_scanning() {
-    use ml_style_vm::style::{Document, Paint};
-    let doc = Document::parse(json!({
+    use ml_style_vm::style::{Paint, Style};
+    let doc = Style::parse(json!({
         "version":8, "sources":{"s":{"type":"vector","url":"local://tiles"}},
         "layers":[{"id":"road","type":"line","source":"s","source-layer":"road","paint":{
             "line-width":["step",["zoom"],2,10,["number",["get","width"]]],
