@@ -178,6 +178,8 @@ For GeoJSON, `GeoJsonOptions::promote_id` holds the string form only. A source-l
 
 `TileJson::min_zoom` and `TileJson::max_zoom` preserve fractional zoom levels as `f64`. Callers that select integer tile levels choose how to round these bounds.
 
+`TiledSource::url` is kept when the style also lists `tiles`. Fetch the document and pass it to `TiledSource::tile_json`. Fields set in the style take precedence and the document supplies the rest. `ImageSource::url` is optional because an image source may start empty and receive its image at runtime.
+
 `TileJson::encoding` preserves a recognized `TileEncoding::Vector` or `TileEncoding::Dem` value. A non-null style field overrides TileJSON. Missing and unknown names leave the field unset.
 
 For vector sources, `vector_encoding()` returns `VectorEncoding::Mvt` (the default) or `VectorEncoding::Mlt`. The caller supplies the tile decoder. For raster DEM sources, `dem_encoding()` defaults to `DemEncoding::Mapbox`. For `DemEncoding::Custom`, read the coefficients from `TiledSource::dem_factors`.
