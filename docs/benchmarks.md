@@ -36,7 +36,7 @@ GitHub Actions compares the PR's base and head commits on the same Linux runner.
 
 Each suite runs in 20 pairs of fresh processes, alternating which revision runs first. To keep the run short, each process takes one timed round after warm-up for expressions and colors, three rounds for spatial expressions and eleven for style compilation. Times are per operation. The change is the median of the 20 paired percentage changes, so it can differ from the percentage change between the two displayed medians.
 
-The report includes speedups and slowdowns with a median time change of at least 5% and an adjusted p-value of at most 0.05. It uses a two-sided exact sign test, excluding ties, with Holm correction across all native timing metrics. Regressions are informational.
+The report includes speedups and slowdowns with a median time change of at least 5% and an adjusted p-value of at most 0.05. It uses a two-sided exact sign test, excluding ties, with Holm correction across all native timing metrics. Regressions prevent automatic merging but leave the results available for manual review.
 
 The Actions summary and a single updated PR comment show the same results. When nothing qualifies, the workflow updates any previous comment and skips creating a new one. Fork and Dependabot PRs get the summary only.
 
@@ -46,6 +46,54 @@ To reproduce locally with Node.js 26, run these commands in the head checkout wi
 node --test scripts/bench.test.ts
 node scripts/bench.ts ../ml-style-vm-base
 ```
+
+### Automatic merging
+
+After CI and Benchmarks both succeed on the same head and base, the default
+branch workflow checks the PR again and merges only the tested head. Keep
+a PR in draft or apply the `no-auto-merge` label to hold it. Update a branch
+that has fallen behind main. Re-run CI or Benchmarks after clearing a hold.
+
+Eligible PRs target main from this repository. Human authors need write,
+maintain or admin access. Each commit must be verified by GitHub, with
+a trusted author and committer (including GitHub web edits). Unsigned
+commits remain eligible for manual review. Workflow, build script, automation,
+fuzz and benchmark changes require manual review, including Dependabot updates
+to Actions. Forks, unresolved change requests, failing or pending checks,
+and blocked merges also require attention.
+
+Both bot paths require a single commit on the tested base and a successful
+`verify-bot` job. The job runs the base revision's verifier and reads candidate
+files as Git blobs. It neither installs npm dependencies nor runs PR code.
+
+- Dependabot may update existing crates.io packages on a Cargo branch.
+  Only signed, stable patch and minor increases with unchanged dependency
+  sources and graph qualify. Major upgrades, ambiguous lockfile identities,
+  new packages and manifest changes beyond exact version values need review.
+- The Style Spec bot may update only the generated file set on its release
+  branch. The revision must advance on upstream main. The verifier compares
+  the reference, expression fixtures and generated files byte for byte using
+  upstream data and the base revision's generators. Changes to JS oracle
+  expectations beyond the version field require review.
+
+The [main ruleset](https://github.com/MIERUNE/ml-style-vm/rules/29929200)
+requires PRs, resolved conversations and up-to-date GitHub Actions checks.
+Keep its required check names in sync with changes to the CI matrix and
+benchmark jobs. Performance regressions block automatic merging only.
+
+The performance job must succeed. Any reported native slowdown or a gzip
+increase of at least 1 KiB in either WASM mode holds the PR. A speedup cannot
+cancel a regression elsewhere. WASM evaluation must run successfully in both
+modes. Its runtime is logged without a base comparison. Missing comparisons
+and legacy harness runs do not qualify.
+
+GitHub may require a maintainer to approve workflow runs on bot-created PRs.
+The merge job uses the repository's built-in token, so a merge does not
+trigger the usual push workflows. See [GitHub workflow triggers](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+
+Run the policy and benchmark tests with
+`node --test scripts/auto-merge.test.mjs scripts/bench.test.ts` and
+`python3 scripts/verify-bot.test.py` (Python 3.11 or later).
 
 ### Style compilation
 

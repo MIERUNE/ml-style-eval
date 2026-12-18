@@ -1,0 +1,38 @@
+name: Merge checked pull requests
+
+'on':
+  workflow_run:
+    workflows: [CI, Benchmarks]
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  pull-requests: read
+  statuses: read
+
+concurrency: merge-${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  merge:
+    if: >-
+      github.repository == 'MIERUNE/ml-style-vm' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Only use the trusted default branch. Do not load PR files, caches or artifacts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { pathToFileURL } = require('node:url')
+            const { autoMerge } = await import(pathToFileURL(process.cwd() + '/scripts/auto-merge.mjs').href)
+            core.info(await autoMerge(github, context))

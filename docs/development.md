@@ -146,9 +146,9 @@ The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come f
 
 The **Refresh Style Spec** workflow checks the npm latest release daily at 04:23 UTC
 and on manual runs from main. It uses the release's gitHead for the upstream
-checkout and opens one draft PR per revision. Review the generated tables,
-new expression cases and validation changes before merging. The workflow runs
-the Rust tests itself and reports failures in the draft. If generation fails,
+checkout and opens one PR per revision. Failed workspace tests leave a draft.
+Successful updates are eligible for [automatic merging](benchmarks.md#automatic-merging)
+once GitHub runs the PR checks. If generation fails,
 inspect the failed run for upstream changes requiring manual support.
 The repository must allow GitHub Actions to create pull requests.
 

@@ -79,3 +79,26 @@ test('only gzip size changes of at least 1 KiB in either direction trigger a WAS
     const native = new Map([['default/faster', samples(90)]]);
     assert.equal(report(native, 'abc', 'def', [{mode: '-simd128', format: 'uncompressed', base: 100, head: 100}]).changed, true);
 });
+
+test('automatic merging requires all native suites and both gzip sizes without regressions', () => {
+    const times = new Map(['compile', 'evaluate', 'color', 'spatial'].map(s => [`default/${s}/case`, samples(100)]));
+    const sizes = (['+simd128', '-simd128'] as const).map(mode => ({
+        mode, format: 'gzip -4' as const, base: 8192, head: 8192,
+    }));
+    const passed = () => report(times, 'base', 'head', sizes).passed;
+    assert.equal(passed(), true);
+    times.set('default/evaluate/case', samples(80));
+    sizes[0].head -= 1024;
+    assert.equal(passed(), true);
+    times.set('default/color/case', samples(105));
+    assert.equal(passed(), false);
+    times.set('default/color/case', samples(100));
+    sizes[1].head += 1024;
+    assert.equal(passed(), false);
+    sizes[1].head--;
+    assert.equal(passed(), true);
+    assert.equal(report(times).passed, false);
+    assert.equal(report(times, 'base', 'head', sizes.slice(1)).passed, false);
+    times.delete('default/spatial/case');
+    assert.equal(passed(), false);
+});

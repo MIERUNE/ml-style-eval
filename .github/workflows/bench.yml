@@ -37,6 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
+      passed: ${{ steps.compare.outputs.passed }}
       report: ${{ steps.compare.outputs.report }}
       changed: ${{ steps.compare.outputs.changed }}
     steps:
@@ -60,7 +61,9 @@ jobs:
         run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal --target wasm32-unknown-unknown
       - name: Test benchmark reporting
         working-directory: head
-        run: node --test scripts/bench.test.ts
+        run: |
+          node --test scripts/bench.test.ts scripts/auto-merge.test.mjs
+          python3 scripts/verify-bot.test.py
       - name: Compare native benchmarks and WASM binary size
         id: compare
         working-directory: head
@@ -68,6 +71,44 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/bench.ts ../base
+
+  # The merge workflow requires a successful job. A skipped job leaves the
+  # comparison available for manual review without failing normal PR checks.
+  performance:
+    needs: [measure, wasm]
+    if: needs.measure.outputs.passed == 'true'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: echo "Native timings and compressed WASM sizes passed."
+
+  # Independently verify bot proposals. Execute only the base revision's
+  # verifier and read proposed files as git blobs without checking them out.
+  verify-bot:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.pull_request.user.login == 'github-actions[bot]' && startsWith(github.head_ref, 'automation/style-spec-')) ||
+       (github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/cargo/')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - if: github.event.pull_request.user.login == 'github-actions[bot]'
+        run: git clone --filter=blob:none --single-branch --branch main --no-checkout https://github.com/maplibre/maplibre-style-spec.git "$RUNNER_TEMP/upstream"
+      - env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --depth=2 origin "refs/pull/$PR/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          python3 scripts/verify-bot.py "$HEAD_SHA" "$GITHUB_HEAD_REF" "$RUNNER_TEMP/upstream"
 
   # Only this job can write to the PR. It never checks out or runs the PR's code.
   comment:

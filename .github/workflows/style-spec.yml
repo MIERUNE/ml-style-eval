@@ -111,11 +111,13 @@ jobs:
             git fetch origin "$branch"
             git diff --exit-code --quiet HEAD FETCH_HEAD
           fi
-          gh pr create --draft --base main --head "$branch" --title "$title" \
+          options=()
+          if [[ "$TESTS" != success ]]; then options+=(--draft); fi
+          gh pr create "${options[@]}" --base main --head "$branch" --title "$title" \
             --body "Upstream https://github.com/maplibre/maplibre-style-spec/tree/$REVISION
 
           Rust workspace tests ($TESTS) — $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
 
-          Review generated tables and compatibility fixtures before merging."
+          Automatic merging requires successful CI and performance checks. Add no-auto-merge to hold this update."
         env:
           GH_TOKEN: ${{ github.token }}
