@@ -669,13 +669,13 @@ Keep the default recursion limit when deserializing JSON with `serde_json`. For 
 
 ### Expression evaluation limits
 
-The tree evaluator computes a `let` binding on first use and shares the result until that scope ends. Unused bindings are skipped. Each evaluation starts with fresh bindings.
+The tree evaluator computes a `let` binding on first use. A binding read by several `var` expressions shares the result until that scope ends. A binding read by a single `var` is computed where it is read and is not held. Unused bindings are skipped. Each evaluation starts with fresh bindings.
 
 | Limit | Default | Applies to |
 | --- | ---: | --- |
 | `MAX_BUILT_STRING` | 64 KiB | UTF-8 bytes built by `concat`, `join` (including separators) and `to-string`. Passing an existing string through `to-string` preserves it. |
 | `MAX_SPLIT_PARTS` | 65,536 | Parts returned by a single `split`. |
-| `MAX_BOUND_BYTES` | 16 MiB | Estimated size of the values held by all active `let` scopes. Arrays use a per-element estimate. |
+| `MAX_BOUND_BYTES` | 16 MiB | Estimated size of the shared values held by all active `let` scopes. Arrays use a per-element estimate. |
 
 Exceeding a limit during constant folding produces a compile error. At runtime, `try_evaluate` reports the error and `evaluate` returns the property default. These limits cover the operations above. Total memory use, evaluation time and recursion depth still depend on the input.
 
