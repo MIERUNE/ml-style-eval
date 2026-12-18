@@ -5,13 +5,16 @@
 use core::hash::{BuildHasher, Hasher};
 
 #[cfg(not(feature = "std"))]
-pub(crate) use hashbrown::{HashMap as Map, HashSet as Set, hash_map::Entry};
+use hashbrown as tables;
 #[cfg(feature = "std")]
-pub(crate) use std::collections::{HashMap as Map, HashSet as Set, hash_map::Entry};
+use std::collections as tables;
+pub(crate) use tables::hash_map::Entry;
 
 pub type KeyState = foldhash::fast::FixedState;
 pub type KeyHasher = foldhash::fast::FoldHasher<'static>;
-pub type HashMap<K, V> = Map<K, V, KeyState>;
+// Only expose collections with an explicit hash builder to the rest of the crate.
+pub type HashMap<K, V> = tables::HashMap<K, V, KeyState>;
+pub type HashSet<K> = tables::HashSet<K, KeyState>;
 pub type IndexMap<K, V> = indexmap::IndexMap<K, V, KeyState>;
 
 pub(crate) fn key_hasher() -> KeyHasher {

@@ -43,9 +43,8 @@ struct Table {
 
 #[derive(Debug, Clone)]
 enum Categories {
-    // Share zero's key across both signs. RandomState also mixes the bits
-    // where integer-valued floats tend to differ.
-    Numbers(crate::hash::Map<u64, usize>),
+    // Both signs of zero compare equal.
+    Numbers(HashMap<u64, usize>),
     Text { key_type: &'static str, indices: HashMap<String, usize> },
 }
 

@@ -132,7 +132,7 @@ fn modern_function(input: &J, spec: &Spec<'_>, tokens: bool) -> Result<J, &'stat
             return Err("Categorical stops require a property.");
         }
         let mut previous = None;
-        let mut labels = crate::hash::Set::new();
+        let mut labels = crate::hash::HashSet::default();
         for row in rows {
             if row.as_array().is_none_or(|r| r.len() != 2) {
                 return Err("Expected a pair at each stop.");
