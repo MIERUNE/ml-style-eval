@@ -702,7 +702,7 @@ The export pass folds numeric and boolean paint expressions that compile to fini
 - Internal hash tables use a fixed seed for reproducibility. They do not resist inputs crafted to cause hash collisions.
 - Math functions such as `sin` and `cos` use `libm` with or without `std`. Results can differ from JavaScript’s `Math` functions in the last bits.
 - With an empty delimiter, `split` returns one string per Unicode scalar value. For example, `["split", "😀", ""]` yields `["😀"]`. JavaScript splits the same input into two UTF-16 surrogate halves, which Rust strings cannot represent separately.
-- Number formatting uses US grouping and decimal separators for all locales.
+- Number formatting uses US grouping and decimal separators for all locales. The `number-format` expression checks three-letter currency codes, simple and compound unit identifiers, and the basic structure of locale tags. It does not canonicalize locales or fully validate Unicode extension contents. Invalid constant options fail compilation. Invalid dynamic options produce evaluation errors.
 
 ### Expression nesting
 

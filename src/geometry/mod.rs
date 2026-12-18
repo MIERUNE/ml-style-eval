@@ -177,6 +177,10 @@ impl Within {
             *cached = None;
         }
         let projected = cached.get_or_insert_with(|| self.project(c.z));
+        // Even an empty point set must fit strictly inside the polygon bounds.
+        if projected.bbox == EMPTY_BBOX {
+            return false;
+        }
         let shift = [c.x as f64 * EXTENT, c.y as f64 * EXTENT];
         let translate = |p: &P| [p[0] + shift[0], p[1] + shift[1]];
         let points = geometry.iter().flatten().map(translate);
@@ -247,7 +251,7 @@ impl MetricSegment {
         let finite = |distance: f64| if distance.is_finite() { distance } else { f64::NAN };
         let to_other = self.ends.map(|point| finite(other.squared_distance(point, ruler)));
         let to_self = other.ends.map(|point| finite(self.squared_distance(point, ruler)));
-        to_other[0].min(to_other[1]).min(to_self[0].min(to_self[1]))
+        js_min(js_min(to_other[0], to_other[1]), js_min(to_self[0], to_self[1]))
     }
 }
 
@@ -703,6 +707,15 @@ mod tests {
         assert_eq!(edge_set_distance(open_edges(&line), polygon_edges(&polygon), &ruler), 0.);
         assert!(edge_set_distance(open_edges(&outside_edge), polygon_edges(&polygon), &ruler) > 0.);
         assert!(edge_set_distance(open_edges(&[]), polygon_edges(&polygon), &ruler).is_infinite());
+    }
+
+    #[test]
+    fn segment_distance_propagates_an_invalid_endpoint() {
+        let ruler = CheapRuler::new(0.);
+        let a = MetricSegment::new([[0., 0.], [1., 0.]], &ruler);
+        let b = MetricSegment::new([[0., 1.], [f64::NAN, 1.]], &ruler);
+        assert!(a.squared_separation(&b, &ruler).is_nan());
+        assert!(b.squared_separation(&a, &ruler).is_nan());
     }
 
     #[test]

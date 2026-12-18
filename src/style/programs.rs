@@ -1,6 +1,5 @@
 use super::{Builtin, Declared, LayerType, PropertyMap, compiler::Report};
 use crate::{Expression, Object, ParseError, PropValue, Spec, Value, hash::HashMap};
-use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::hash::{BuildHasher, Hash, Hasher};
@@ -165,7 +164,8 @@ pub(super) fn compile_non_expression(value: &J, spec: &Spec<'_>) -> Option<PropV
             crate::check_depth(value, 1).ok()?;
             crate::expr::convert_property_array(spec.ty, &Value::from_json(value))?
         }
-        ("formatted", J::String(s)) => Value::Formatted(Arc::new(crate::value::Formatted::from(s.to_string()))),
+        // Plain text-field values stay strings, like defaults and legacy stops.
+        // The format expression constructs structured sections.
         _ => Value::from_json(value),
     };
     Some(PropValue::from(v))

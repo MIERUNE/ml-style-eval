@@ -2,10 +2,11 @@
 
 use super::named::named_color;
 use super::spaces::{display_p3_to_rgb, hsl_to_rgb, oklab_to_rgb, oklch_to_rgb};
+use crate::value::number::js_whitespace;
 
 /// Parse a CSS color as non-premultiplied RGBA components.
 pub fn parse_css_color(input: &str) -> Option<[f64; 4]> {
-    let input = input.trim();
+    let input = input.trim_matches(js_whitespace);
     if let Some(hex) = input.strip_prefix('#') {
         return hex_color(hex);
     }
@@ -28,7 +29,7 @@ pub fn parse_css_color(input: &str) -> Option<[f64; 4]> {
         "rgb" | "rgba" | "hsl" | "hsla" => rgb_or_hsl(args, name.starts_with("hsl")),
         "oklch" | "oklab" => {
             let polar = name == "oklch";
-            let ([l, x, y], alpha) = space_args(args, false)?;
+            let ([l, x, y], alpha) = space_args(args)?;
             let lightness = component(l, 1.0)?.clamp(0.0, 1.0);
             let second = component(x, 0.4)?;
             let alpha = component(alpha, 1.0)?.clamp(0.0, 1.0);
@@ -39,11 +40,11 @@ pub fn parse_css_color(input: &str) -> Option<[f64; 4]> {
             })
         }
         "color" => {
-            let rest = args.trim_start().strip_prefix("display-p3")?;
-            if !rest.starts_with(char::is_whitespace) {
+            let rest = args.trim_start_matches(js_whitespace).strip_prefix("display-p3")?;
+            if !rest.starts_with(js_whitespace) {
                 return None;
             }
-            let ([r, g, b], alpha) = space_args(rest, false)?;
+            let ([r, g, b], alpha) = space_args(rest)?;
             Some(display_p3_to_rgb([
                 component(r, 1.0)?,
                 component(g, 1.0)?,
@@ -76,18 +77,17 @@ type Arguments<'a> = ([&'a str; 3], &'a str);
 // The two syntaxes are disjoint. A comma-separated call requires another
 // comma before alpha. A space-separated call requires a slash there.
 fn comma_args(body: &str) -> Option<Arguments<'_>> {
-    let mut fields = body.split(',').map(|s| s.trim_ascii());
+    let mut fields = body.split(',').map(|s| s.trim_matches(js_whitespace));
     let channels = [fields.next()?, fields.next()?, fields.next()?];
     let alpha = fields.next().unwrap_or("1");
     fields.next().is_none().then_some((channels, alpha))
 }
 
-fn space_args(body: &str, ascii: bool) -> Option<Arguments<'_>> {
+fn space_args(body: &str) -> Option<Arguments<'_>> {
     let (main, alpha) = body.split_once('/').unwrap_or((body, "1"));
-    let mut fields =
-        main.split(|c: char| if ascii { c.is_ascii_whitespace() } else { c.is_whitespace() }).filter(|s| !s.is_empty());
+    let mut fields = main.split(js_whitespace).filter(|s| !s.is_empty());
     let channels = [fields.next()?, fields.next()?, fields.next()?];
-    let alpha = if ascii { alpha.trim_ascii() } else { alpha.trim() };
+    let alpha = alpha.trim_matches(js_whitespace);
     fields.next().is_none().then_some((channels, alpha))
 }
 
@@ -101,7 +101,7 @@ fn legacy_number(text: &str) -> Option<f64> {
 }
 
 fn rgb_or_hsl(body: &str, hsl: bool) -> Option<[f64; 4]> {
-    let (channels, alpha) = if body.contains(',') { comma_args(body)? } else { space_args(body, true)? };
+    let (channels, alpha) = if body.contains(',') { comma_args(body)? } else { space_args(body)? };
     let alpha = match alpha.strip_suffix('%') {
         Some(pct) => legacy_number(pct)? / 100.0,
         None => legacy_number(alpha)?,

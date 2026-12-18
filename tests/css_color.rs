@@ -61,3 +61,13 @@ fn named_colors_match_maplibre_rgba_bytes() {
         assert_eq!(parse_css_color(&format!("{name}x")), None, "{name}");
     }
 }
+
+#[test]
+fn css_functions_follow_javascript_whitespace() {
+    for space in ['\u{a0}', '\u{3000}', '\u{feff}', '\u{b}', '\u{2028}'] {
+        for input in [format!("rgb(255{space}0 0 /{space}25%)"), format!("hsla(0,{space}100%,50%{space},.25)")] {
+            assert_eq!(parse_css_color(&input), Some([1., 0., 0., 0.25]), "{input:?}");
+        }
+    }
+    assert!(parse_css_color("rgb(255\u{85}0 0)").is_none());
+}

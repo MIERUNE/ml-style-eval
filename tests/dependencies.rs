@@ -197,3 +197,16 @@ fn camera_inputs_are_live_filter_inputs_and_invalid_in_properties() {
         assert!(errors.iter().all(|e| e.message.contains("only supported in symbol layer filters")));
     }
 }
+
+#[test]
+fn camera_angles_use_javascript_zero_fallback() {
+    for op in ["pitch", "bearing"] {
+        let expr = compile_expression(&json!([op]), &J::Null, None).unwrap();
+        for value in [-0., f64::NAN, 0., -45., f64::INFINITY] {
+            let mut ctx = EvalContext::default();
+            ctx.set_globals(ctx.globals().clone().with_pitch(value).with_bearing(value));
+            let expected = if value == 0. || value.is_nan() { 0. } else { value };
+            assert_eq!(expr.evaluate(&ctx).as_f64().unwrap().to_bits(), expected.to_bits(), "{op} {value}");
+        }
+    }
+}

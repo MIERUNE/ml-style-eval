@@ -324,3 +324,12 @@ fn legacy_null_checks_require_a_present_property() {
         }
     }
 }
+
+#[test]
+fn missing_id_is_null_even_though_missing_properties_are_not() {
+    let f = Feature::default();
+    let ctx = EvalContext::new(&f);
+    for (key, expected) in [("$id", true), ("missing", false)] {
+        assert_eq!(filter(json!(["==", key, null])).evaluate(&ctx).is_truthy(), expected);
+    }
+}
