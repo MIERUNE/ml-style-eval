@@ -321,12 +321,12 @@ impl Expression {
     /// missing properties from null, and division distinguishes signed zeros.
     ///
     /// Returns `None` when these inputs cannot
-    /// identify a result, including when an image lookup may change between calls.
+    /// identify a result, including when a host callback may change between calls.
     pub fn filter_inputs(&self) -> Option<analysis::FilterInputs> {
         use Dependencies as D;
         if self.dependencies.intersects(
             D::FEATURE_ID
-                | D::AVAILABLE_IMAGES
+                | D::HOST_CALLBACKS
                 | D::FEATURE_STATE
                 | D::GEOMETRY
                 | D::ACCUMULATED

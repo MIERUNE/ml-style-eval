@@ -83,6 +83,8 @@ pub struct Environment<'a> {
     pub available_images: Option<&'a [String]>,
     /// Query an existing sprite dictionary. Takes precedence over `available_images`.
     pub image_lookup: Option<&'a dyn Fn(&str) -> bool>,
+    /// Host text shaping support for `is-supported-script`. Defaults to accepting all text.
+    pub supported_script: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 impl<'a> Environment<'a> {
@@ -121,6 +123,13 @@ impl<'a> Environment<'a> {
     /// checks of the same name during a batch. Skipped branches make no calls.
     pub fn with_image_lookup(mut self, lookup: &'a dyn Fn(&str) -> bool) -> Self {
         self.image_lookup = Some(lookup);
+        self
+    }
+
+    /// Ask the host whether it can render the entire input string legibly.
+    /// Without a callback, `is-supported-script` returns true.
+    pub fn with_supported_script(mut self, check: &'a dyn Fn(&str) -> bool) -> Self {
+        self.supported_script = Some(check);
         self
     }
 }
@@ -280,6 +289,13 @@ impl<'a> EvalContext<'a> {
     /// checks of the same name during a batch. Skipped branches make no calls.
     pub fn with_image_lookup(mut self, lookup: &'a dyn Fn(&str) -> bool) -> Self {
         self.environment.image_lookup = Some(lookup);
+        self
+    }
+
+    /// Ask the host whether it can render the entire input string legibly.
+    /// Without a callback, `is-supported-script` returns true.
+    pub fn with_supported_script(mut self, check: &'a dyn Fn(&str) -> bool) -> Self {
+        self.environment.supported_script = Some(check);
         self
     }
 

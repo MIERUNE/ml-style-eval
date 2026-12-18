@@ -313,3 +313,25 @@ fn packed_dispatch_rebinds_for_reordered_keys_values_and_zoom_changes() {
         assert!(weak.upgrade().is_none());
     }
 }
+
+#[test]
+fn script_support_is_checked_on_each_matching_path() {
+    let [filter] = filters([json!(["all", ["has", "kind"], ["is-supported-script", ["string", ["get", "kind"]]]])]);
+    assert!(filter.filter_inputs().is_none());
+    let plan = FilterPlan::new(&[filter]);
+    let mut batch = features(vec![Value::from("दिल्ली")], 64);
+    batch.push(Feature::default());
+    let calls = std::cell::Cell::new(0);
+    let check = |text: &str| {
+        assert_eq!(text, "दिल्ली");
+        calls.set(calls.get() + 1);
+        calls.get() % 2 == 1
+    };
+    let ctx = EvalContext::default().with_supported_script(&check);
+    let mut rows = [false; 65];
+    plan.evaluate_many(&ctx, &batch, &mut rows);
+    assert_eq!(calls.get(), 64);
+    assert_eq!(rows, std::array::from_fn(|i| i < 64 && i % 2 == 0));
+    plan.evaluate_many(&EvalContext::default(), &batch, &mut rows);
+    assert_eq!(rows, std::array::from_fn(|i| i < 64));
+}

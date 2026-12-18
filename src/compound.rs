@@ -504,10 +504,10 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
             ],
         },
         "!" => one(Pure, BOOLEAN, vec![BOOLEAN], |ctx, a, _| Ok(Value::Bool(!a[0].eval(ctx)?.is_truthy()))),
-        // True, as the style spec answers without an `isSupportedScript` global. MapLibre GL JS
-        // passes one that also asks whether it can shape the script and whether its RTL text
-        // plugin is loaded.
-        "is-supported-script" => one(Reads(D::SUPPORTED_SCRIPT), BOOLEAN, vec![STRING], |_, _, _| Ok(Value::Bool(true))),
+        "is-supported-script" => one(Reads(D::SUPPORTED_SCRIPT), BOOLEAN, vec![STRING], |ctx, a, _| {
+            let Some(check) = ctx.environment().supported_script else { return Ok(Value::Bool(true)) };
+            Ok(Value::Bool(check(&a[0].eval_text(ctx)?)))
+        }),
         "upcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::from(a[0].eval_text(ctx)?.to_uppercase()))),
         "downcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::from(a[0].eval_text(ctx)?.to_lowercase()))),
         "concat" => va(Pure, STRING, VALUE, |ctx, args, key| Ok(Value::from(concat(ctx, args, key)?))),
