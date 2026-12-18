@@ -43,7 +43,7 @@ for (const layer of layerTypes) {
     }
 }
 const types = Object.keys(spec).filter(k => k.startsWith('paint_')).map(k => k.slice('paint_'.length));
-const camel = (name: string) => name.split('-').map(w => w[0].toUpperCase() + w.slice(1)).join('');
+const camel = (name: string) => name.split(/[-_]/).map(w => w[0].toUpperCase() + w.slice(1)).join('');
 
 const out: string[] = [
     '// Regenerate this module with scripts/gen-property-keys.ts and reference/v8.json.',
@@ -221,7 +221,13 @@ for (const kind of ['layout', 'paint']) {
         '        match name.len() {',
         ...[...namesByLength].sort(([a], [b]) => a - b).flatMap(([length, names]) => [
             `            ${length} => match name {`,
-            ...names.map(name => `                ${JSON.stringify(name)} => Some(${variant(name)}),`),
+            ...names.map(name => {
+                const arm = `                ${JSON.stringify(name)} =>`;
+                const value = `Some(${variant(name)})`;
+                const line = `${arm} ${value},`;
+                // Match rustfmt's max_width for long property names.
+                return line.length <= 120 ? line : `${arm} {\n                    ${value}\n                }`;
+            }),
             '                _ => None,',
             '            },',
         ]),

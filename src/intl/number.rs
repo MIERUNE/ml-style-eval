@@ -240,8 +240,9 @@ mod tests {
         for (value, options, expected) in [
             (-0.0, json!({"currency":"USD"}), "-$0.00"),
             (1.65, json!({"currency":"USD","max-fraction-digits":1}), "$1.7"),
-            (1.65, json!({"currency":"USD","max-fraction-digits":0}), "$1.65"),
+            (1.65, json!({"currency":"USD","max-fraction-digits":0}), "$2"),
             (1.65, json!({"currency":"USD","max-fraction-digits":["literal",0]}), "$2"),
+            (1.0, json!({"currency":"USD","min-fraction-digits":0}), "$1"),
             (1.0, json!({"currency":"USD","min-fraction-digits":["literal",0]}), "$1"),
             (1.0, json!({"currency":"USD","min-fraction-digits":3}), "$1.000"),
         ] {

@@ -17,8 +17,8 @@ fn assert_preserved(mut style: Value) {
 
 #[test]
 fn dropped_filters_cannot_restrict_paint_or_inherited_paint_inputs() {
-    for angle in ["pitch", "bearing"] {
-        let filter = json!(["all", ["==", ["get", "x"], "b"], [">", [angle], 1]]);
+    for input in ["pitch", "bearing", "distance-from-camera"] {
+        let filter = json!(["all", ["==", ["get", "x"], "b"], [">", [input], 1]]);
         let paint = json!({"line-width":["match",["get","x"],"a",1,2]});
         let mut style = line(filter, paint.clone());
         style["layers"].as_array_mut().unwrap().push(json!({"id":"copy","ref":"roads","paint":paint}));

@@ -365,6 +365,9 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
         "properties" => one(Reads(D::FEATURE_PROPERTIES), OBJECT, vec![], |ctx, _, _| Ok(Value::Object(feature_properties(ctx)))),
         "geometry-type" => one(Reads(D::GEOMETRY_TYPE), STRING, vec![], |ctx, _, _| Ok(geometry_type(ctx))),
         "id" => one(Reads(D::FEATURE_ID), VALUE, vec![], |ctx, _, _| Ok(feature_id(ctx))),
+        "distance-from-camera" => one(Reads(D::DISTANCE_FROM_CAMERA), NUMBER, vec![], |ctx, _, _| {
+            Ok(Value::Number(ctx.environment.globals.distance_from_camera))
+        }),
         "pitch" => one(Reads(D::PITCH), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.pitch))),
         "bearing" => one(Reads(D::BEARING), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.bearing))),
         "zoom" => one(Reads(D::ZOOM), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.zoom))),

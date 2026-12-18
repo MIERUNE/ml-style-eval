@@ -297,6 +297,28 @@ pub mod values {
             Multidirectional => "multidirectional",
         }
     }
+    property_enum! {
+        HeatmapGeometryMode {
+            Point => "point",
+            Line => "line",
+            Polygon => "polygon",
+        }
+    }
+    property_enum! {
+        FillExtrusionRoofShape {
+            Flat => "flat",
+            Skillion => "skillion",
+            Gabled => "gabled",
+            Hipped => "hipped",
+            HalfHipped => "half_hipped",
+            Pyramidal => "pyramidal",
+            Mansard => "mansard",
+            Gambrel => "gambrel",
+            Saltbox => "saltbox",
+            Round => "round",
+            Dome => "dome",
+        }
+    }
 }
 
 /// Typed identifier for a bundled layout property.
@@ -411,14 +433,20 @@ pub enum Layout {
     SymbolHeightOffset,
     /// `symbol-height-anchor`
     SymbolHeightAnchor,
+    /// `heatmap-geometry-mode`
+    HeatmapGeometryMode,
     /// `fill-extrusion-rounded-corner-distance`
     FillExtrusionRoundedCornerDistance,
+    /// `fill-extrusion-roof-shape`
+    FillExtrusionRoofShape,
+    /// `fill-extrusion-roof-direction`
+    FillExtrusionRoofDirection,
 }
 
 impl Layout {
     /// Property identifiers indexed by their enum discriminant.
     #[rustfmt::skip]
-    pub const ALL: [Layout; 55] = [
+    pub const ALL: [Layout; 58] = [
         Layout::Visibility,
         Layout::FillSortKey,
         Layout::LineCap,
@@ -473,12 +501,15 @@ impl Layout {
         Layout::TextOptional,
         Layout::SymbolHeightOffset,
         Layout::SymbolHeightAnchor,
+        Layout::HeatmapGeometryMode,
         Layout::FillExtrusionRoundedCornerDistance,
+        Layout::FillExtrusionRoofShape,
+        Layout::FillExtrusionRoofDirection,
     ];
 }
 
 /// JSON names indexed by discriminant.
-const LAYOUT_NAMES: [&str; 55] = [
+const LAYOUT_NAMES: [&str; 58] = [
     "visibility",
     "fill-sort-key",
     "line-cap",
@@ -533,7 +564,10 @@ const LAYOUT_NAMES: [&str; 55] = [
     "text-optional",
     "symbol-height-offset",
     "symbol-height-anchor",
+    "heatmap-geometry-mode",
     "fill-extrusion-rounded-corner-distance",
+    "fill-extrusion-roof-shape",
+    "fill-extrusion-roof-direction",
 ];
 
 /// Map each layer kind's layout slots back to property identifiers.
@@ -627,11 +661,14 @@ const LAYOUT_SLOTS: [&[Option<Layout>]; 10] = [
     // heatmap
     &[
         Some(Layout::Visibility),
+        Some(Layout::HeatmapGeometryMode),
     ],
     // fill-extrusion
     &[
         Some(Layout::Visibility),
         Some(Layout::FillExtrusionRoundedCornerDistance),
+        Some(Layout::FillExtrusionRoofShape),
+        Some(Layout::FillExtrusionRoofDirection),
     ],
 ];
 
@@ -733,6 +770,7 @@ impl Key for Layout {
                 "icon-ignore-placement" => Some(Layout::IconIgnorePlacement),
                 "icon-text-fit-padding" => Some(Layout::IconTextFitPadding),
                 "text-ignore-placement" => Some(Layout::TextIgnorePlacement),
+                "heatmap-geometry-mode" => Some(Layout::HeatmapGeometryMode),
                 _ => None,
             },
             23 => match name {
@@ -740,8 +778,16 @@ impl Key for Layout {
                 "text-rotation-alignment" => Some(Layout::TextRotationAlignment),
                 _ => None,
             },
+            25 => match name {
+                "fill-extrusion-roof-shape" => Some(Layout::FillExtrusionRoofShape),
+                _ => None,
+            },
             27 => match name {
                 "text-variable-anchor-offset" => Some(Layout::TextVariableAnchorOffset),
+                _ => None,
+            },
+            29 => match name {
+                "fill-extrusion-roof-direction" => Some(Layout::FillExtrusionRoofDirection),
                 _ => None,
             },
             38 => match name {
@@ -810,7 +856,10 @@ impl crate::style::properties::Storage for Layout {
             Layout::TextOptional => 44,
             Layout::SymbolHeightOffset => 45,
             Layout::SymbolHeightAnchor => 46,
+            Layout::HeatmapGeometryMode => 1,
             Layout::FillExtrusionRoundedCornerDistance => 1,
+            Layout::FillExtrusionRoofShape => 2,
+            Layout::FillExtrusionRoofDirection => 3,
         }
     }
 
@@ -874,7 +923,10 @@ impl crate::style::properties::Storage for Layout {
             Layout::TextOptional => 0b0000100000,
             Layout::SymbolHeightOffset => 0b0000100000,
             Layout::SymbolHeightAnchor => 0b0000100000,
+            Layout::HeatmapGeometryMode => 0b0100000000,
             Layout::FillExtrusionRoundedCornerDistance => 0b1000000000,
+            Layout::FillExtrusionRoofShape => 0b1000000000,
+            Layout::FillExtrusionRoofDirection => 0b1000000000,
         }
     }
 
@@ -895,8 +947,8 @@ impl crate::style::Builtin for Layout {
         &[0, 6, 7, 8, 1, 9, 8, 10, 8, 8, 11, 12, 13, 14, 15, 16, 17, 8, 18, 19, 20, 20, 21, 22, 23, 24, 25, 26, 16, 27, 16, 28, 29, 19, 30, 31, 16, 32, 33, 34, 18, 8, 10, 8, 8, 16, 35], // symbol
         &[0], // hillshade
         &[0], // color-relief
-        &[0], // heatmap
-        &[0, 36], // fill-extrusion
+        &[0, 36], // heatmap
+        &[0, 37, 38, 1], // fill-extrusion
     ];
 }
 
@@ -1060,6 +1112,10 @@ pub enum Paint {
     FillExtrusionOpacity,
     /// `fill-extrusion-color`
     FillExtrusionColor,
+    /// `fill-extrusion-roof-color`
+    FillExtrusionRoofColor,
+    /// `fill-extrusion-roof-height`
+    FillExtrusionRoofHeight,
     /// `fill-extrusion-translate`
     FillExtrusionTranslate,
     /// `fill-extrusion-translate-anchor`
@@ -1072,12 +1128,20 @@ pub enum Paint {
     FillExtrusionBase,
     /// `fill-extrusion-vertical-gradient`
     FillExtrusionVerticalGradient,
+    /// `fill-extrusion-ambient-occlusion-wall-intensity`
+    FillExtrusionAmbientOcclusionWallIntensity,
+    /// `fill-extrusion-ambient-occlusion-wall-radius`
+    FillExtrusionAmbientOcclusionWallRadius,
+    /// `fill-extrusion-ambient-occlusion-ground-intensity`
+    FillExtrusionAmbientOcclusionGroundIntensity,
+    /// `fill-extrusion-ambient-occlusion-ground-radius`
+    FillExtrusionAmbientOcclusionGroundRadius,
 }
 
 impl Paint {
     /// Property identifiers indexed by their enum discriminant.
     #[rustfmt::skip]
-    pub const ALL: [Paint; 84] = [
+    pub const ALL: [Paint; 90] = [
         Paint::Resampling,
         Paint::BackgroundColor,
         Paint::BackgroundPattern,
@@ -1156,17 +1220,23 @@ impl Paint {
         Paint::HeatmapOpacity,
         Paint::FillExtrusionOpacity,
         Paint::FillExtrusionColor,
+        Paint::FillExtrusionRoofColor,
+        Paint::FillExtrusionRoofHeight,
         Paint::FillExtrusionTranslate,
         Paint::FillExtrusionTranslateAnchor,
         Paint::FillExtrusionPattern,
         Paint::FillExtrusionHeight,
         Paint::FillExtrusionBase,
         Paint::FillExtrusionVerticalGradient,
+        Paint::FillExtrusionAmbientOcclusionWallIntensity,
+        Paint::FillExtrusionAmbientOcclusionWallRadius,
+        Paint::FillExtrusionAmbientOcclusionGroundIntensity,
+        Paint::FillExtrusionAmbientOcclusionGroundRadius,
     ];
 }
 
 /// JSON names indexed by discriminant.
-const PAINT_NAMES: [&str; 84] = [
+const PAINT_NAMES: [&str; 90] = [
     "resampling",
     "background-color",
     "background-pattern",
@@ -1245,12 +1315,18 @@ const PAINT_NAMES: [&str; 84] = [
     "heatmap-opacity",
     "fill-extrusion-opacity",
     "fill-extrusion-color",
+    "fill-extrusion-roof-color",
+    "fill-extrusion-roof-height",
     "fill-extrusion-translate",
     "fill-extrusion-translate-anchor",
     "fill-extrusion-pattern",
     "fill-extrusion-height",
     "fill-extrusion-base",
     "fill-extrusion-vertical-gradient",
+    "fill-extrusion-ambient-occlusion-wall-intensity",
+    "fill-extrusion-ambient-occlusion-wall-radius",
+    "fill-extrusion-ambient-occlusion-ground-intensity",
+    "fill-extrusion-ambient-occlusion-ground-radius",
 ];
 
 /// Map each layer kind's paint slots back to property identifiers.
@@ -1372,12 +1448,18 @@ const PAINT_SLOTS: [&[Option<Paint>]; 10] = [
         None,
         Some(Paint::FillExtrusionOpacity),
         Some(Paint::FillExtrusionColor),
+        Some(Paint::FillExtrusionRoofColor),
+        Some(Paint::FillExtrusionRoofHeight),
         Some(Paint::FillExtrusionTranslate),
         Some(Paint::FillExtrusionTranslateAnchor),
         Some(Paint::FillExtrusionPattern),
         Some(Paint::FillExtrusionHeight),
         Some(Paint::FillExtrusionBase),
         Some(Paint::FillExtrusionVerticalGradient),
+        Some(Paint::FillExtrusionAmbientOcclusionWallIntensity),
+        Some(Paint::FillExtrusionAmbientOcclusionWallRadius),
+        Some(Paint::FillExtrusionAmbientOcclusionGroundIntensity),
+        Some(Paint::FillExtrusionAmbientOcclusionGroundRadius),
     ],
 ];
 
@@ -1515,6 +1597,11 @@ impl Key for Paint {
             },
             25 => match name {
                 "hillshade-highlight-color" => Some(Paint::HillshadeHighlightColor),
+                "fill-extrusion-roof-color" => Some(Paint::FillExtrusionRoofColor),
+                _ => None,
+            },
+            26 => match name {
+                "fill-extrusion-roof-height" => Some(Paint::FillExtrusionRoofHeight),
                 _ => None,
             },
             28 => match name {
@@ -1533,6 +1620,28 @@ impl Key for Paint {
             32 => match name {
                 "hillshade-illumination-direction" => Some(Paint::HillshadeIlluminationDirection),
                 "fill-extrusion-vertical-gradient" => Some(Paint::FillExtrusionVerticalGradient),
+                _ => None,
+            },
+            44 => match name {
+                "fill-extrusion-ambient-occlusion-wall-radius" => Some(Paint::FillExtrusionAmbientOcclusionWallRadius),
+                _ => None,
+            },
+            46 => match name {
+                "fill-extrusion-ambient-occlusion-ground-radius" => {
+                    Some(Paint::FillExtrusionAmbientOcclusionGroundRadius)
+                }
+                _ => None,
+            },
+            47 => match name {
+                "fill-extrusion-ambient-occlusion-wall-intensity" => {
+                    Some(Paint::FillExtrusionAmbientOcclusionWallIntensity)
+                }
+                _ => None,
+            },
+            49 => match name {
+                "fill-extrusion-ambient-occlusion-ground-intensity" => {
+                    Some(Paint::FillExtrusionAmbientOcclusionGroundIntensity)
+                }
                 _ => None,
             },
             _ => None,
@@ -1621,12 +1730,18 @@ impl crate::style::properties::Storage for Paint {
             Paint::HeatmapOpacity => 5,
             Paint::FillExtrusionOpacity => 1,
             Paint::FillExtrusionColor => 2,
-            Paint::FillExtrusionTranslate => 3,
-            Paint::FillExtrusionTranslateAnchor => 4,
-            Paint::FillExtrusionPattern => 5,
-            Paint::FillExtrusionHeight => 6,
-            Paint::FillExtrusionBase => 7,
-            Paint::FillExtrusionVerticalGradient => 8,
+            Paint::FillExtrusionRoofColor => 3,
+            Paint::FillExtrusionRoofHeight => 4,
+            Paint::FillExtrusionTranslate => 5,
+            Paint::FillExtrusionTranslateAnchor => 6,
+            Paint::FillExtrusionPattern => 7,
+            Paint::FillExtrusionHeight => 8,
+            Paint::FillExtrusionBase => 9,
+            Paint::FillExtrusionVerticalGradient => 10,
+            Paint::FillExtrusionAmbientOcclusionWallIntensity => 11,
+            Paint::FillExtrusionAmbientOcclusionWallRadius => 12,
+            Paint::FillExtrusionAmbientOcclusionGroundIntensity => 13,
+            Paint::FillExtrusionAmbientOcclusionGroundRadius => 14,
         }
     }
 
@@ -1714,12 +1829,18 @@ impl crate::style::properties::Storage for Paint {
             Paint::HeatmapOpacity => 0b0100000000,
             Paint::FillExtrusionOpacity => 0b1000000000,
             Paint::FillExtrusionColor => 0b1000000000,
+            Paint::FillExtrusionRoofColor => 0b1000000000,
+            Paint::FillExtrusionRoofHeight => 0b1000000000,
             Paint::FillExtrusionTranslate => 0b1000000000,
             Paint::FillExtrusionTranslateAnchor => 0b1000000000,
             Paint::FillExtrusionPattern => 0b1000000000,
             Paint::FillExtrusionHeight => 0b1000000000,
             Paint::FillExtrusionBase => 0b1000000000,
             Paint::FillExtrusionVerticalGradient => 0b1000000000,
+            Paint::FillExtrusionAmbientOcclusionWallIntensity => 0b1000000000,
+            Paint::FillExtrusionAmbientOcclusionWallRadius => 0b1000000000,
+            Paint::FillExtrusionAmbientOcclusionGroundIntensity => 0b1000000000,
+            Paint::FillExtrusionAmbientOcclusionGroundRadius => 0b1000000000,
         }
     }
 
@@ -1732,16 +1853,16 @@ impl crate::style::properties::Storage for Paint {
 impl crate::style::Builtin for Paint {
     const KIND: &'static str = "paint";
     const IDS: &'static [&'static [u8]] = &[
-        &[u8::MAX, 37, 38, 39], // background
-        &[u8::MAX, 33, 12, 39, 40, 41, 42, 43, 44, 15, 45], // fill
-        &[u8::MAX, 12, 39, 40, 41, 43, 44, 12, 16, 16, 16, 46, 15, 47], // line
-        &[u8::MAX, 48, 41, 16, 12, 43, 44, 44, 49, 16, 41, 12], // circle
-        &[50, 39, 40, 45, 45, 39, 45, 45, 50, 51], // raster
-        &[u8::MAX, 12, 41, 52, 16, 16, 43, 44, 12, 41, 52, 16, 16, 43, 44], // symbol
-        &[50, 53, 54, 49, 55, 56, 57, 37, 58], // hillshade
-        &[50, 39, 47], // color-relief
-        &[u8::MAX, 59, 12, 39, 60, 39], // heatmap
-        &[u8::MAX, 12, 41, 43, 44, 15, 16, 16, 33], // fill-extrusion
+        &[u8::MAX, 39, 40, 41], // background
+        &[u8::MAX, 33, 12, 41, 42, 43, 44, 45, 46, 15, 47], // fill
+        &[u8::MAX, 12, 41, 42, 43, 45, 46, 12, 16, 16, 16, 48, 15, 49], // line
+        &[u8::MAX, 50, 43, 16, 12, 45, 46, 46, 51, 16, 43, 12], // circle
+        &[52, 41, 42, 47, 47, 41, 47, 47, 52, 53], // raster
+        &[u8::MAX, 12, 43, 54, 16, 16, 45, 46, 12, 43, 54, 16, 16, 45, 46], // symbol
+        &[52, 55, 56, 51, 57, 58, 59, 39, 60], // hillshade
+        &[52, 41, 49], // color-relief
+        &[u8::MAX, 61, 12, 41, 62, 41], // heatmap
+        &[u8::MAX, 12, 43, 44, 63, 45, 46, 15, 16, 16, 33, 47, 64, 47, 64], // fill-extrusion
     ];
 }
 
@@ -1757,16 +1878,25 @@ pub enum Light {
     Color,
     /// `intensity`
     Intensity,
+    /// `shadow-intensity`
+    ShadowIntensity,
+    /// `ambient-color`
+    AmbientColor,
+    /// `ambient-intensity`
+    AmbientIntensity,
 }
 
 impl Light {
     /// Property identifiers indexed by their enum discriminant.
     #[rustfmt::skip]
-    pub const ALL: [Light; 4] = [
+    pub const ALL: [Light; 7] = [
         Light::Anchor,
         Light::Position,
         Light::Color,
         Light::Intensity,
+        Light::ShadowIntensity,
+        Light::AmbientColor,
+        Light::AmbientIntensity,
     ];
 }
 
@@ -1793,19 +1923,31 @@ impl<'a> crate::style::PropertyName<'a, Light> for Light {
 #[rustfmt::skip]
 pub(crate) static LIGHT: &[crate::style::root::Field] = &[
     crate::style::root::Field {
-        name: "anchor", spec: &SPECS[49], required: false, transition: false,
+        name: "anchor", spec: &SPECS[51], required: false, transition: false,
         min: None, max: None,
     },
     crate::style::root::Field {
-        name: "position", spec: &SPECS[61], required: false, transition: true,
+        name: "position", spec: &SPECS[65], required: false, transition: true,
         min: None, max: None,
     },
     crate::style::root::Field {
-        name: "color", spec: &SPECS[62], required: false, transition: true,
+        name: "color", spec: &SPECS[66], required: false, transition: true,
         min: None, max: None,
     },
     crate::style::root::Field {
-        name: "intensity", spec: &SPECS[55], required: false, transition: true,
+        name: "intensity", spec: &SPECS[57], required: false, transition: true,
+        min: Some(0_f64), max: Some(1_f64),
+    },
+    crate::style::root::Field {
+        name: "shadow-intensity", spec: &SPECS[47], required: false, transition: true,
+        min: Some(0_f64), max: Some(1_f64),
+    },
+    crate::style::root::Field {
+        name: "ambient-color", spec: &SPECS[67], required: false, transition: true,
+        min: None, max: None,
+    },
+    crate::style::root::Field {
+        name: "ambient-intensity", spec: &SPECS[68], required: false, transition: true,
         min: Some(0_f64), max: Some(1_f64),
     },
 ];
@@ -1867,31 +2009,31 @@ impl<'a> crate::style::PropertyName<'a, Sky> for Sky {
 #[rustfmt::skip]
 pub(crate) static SKY: &[crate::style::root::Field] = &[
     crate::style::root::Field {
-        name: "sky-color", spec: &SPECS[63], required: false, transition: true,
+        name: "sky-color", spec: &SPECS[69], required: false, transition: true,
         min: None, max: None,
     },
     crate::style::root::Field {
-        name: "horizon-color", spec: &SPECS[62], required: false, transition: true,
+        name: "horizon-color", spec: &SPECS[66], required: false, transition: true,
         min: None, max: None,
     },
     crate::style::root::Field {
-        name: "fog-color", spec: &SPECS[62], required: false, transition: true,
+        name: "fog-color", spec: &SPECS[66], required: false, transition: true,
         min: None, max: None,
     },
     crate::style::root::Field {
-        name: "fog-ground-blend", spec: &SPECS[55], required: false, transition: true,
+        name: "fog-ground-blend", spec: &SPECS[57], required: false, transition: true,
         min: Some(0_f64), max: Some(1_f64),
     },
     crate::style::root::Field {
-        name: "horizon-fog-blend", spec: &SPECS[64], required: false, transition: true,
+        name: "horizon-fog-blend", spec: &SPECS[70], required: false, transition: true,
         min: Some(0_f64), max: Some(1_f64),
     },
     crate::style::root::Field {
-        name: "sky-horizon-blend", spec: &SPECS[64], required: false, transition: true,
+        name: "sky-horizon-blend", spec: &SPECS[70], required: false, transition: true,
         min: Some(0_f64), max: Some(1_f64),
     },
     crate::style::root::Field {
-        name: "atmosphere-blend", spec: &SPECS[64], required: false, transition: true,
+        name: "atmosphere-blend", spec: &SPECS[70], required: false, transition: true,
         min: Some(0_f64), max: Some(1_f64),
     },
 ];
@@ -1938,11 +2080,11 @@ impl<'a> crate::style::PropertyName<'a, Terrain> for Terrain {
 #[rustfmt::skip]
 pub(crate) static TERRAIN: &[crate::style::root::Field] = &[
     crate::style::root::Field {
-        name: "source", spec: &SPECS[65], required: true, transition: false,
+        name: "source", spec: &SPECS[71], required: true, transition: false,
         min: None, max: None,
     },
     crate::style::root::Field {
-        name: "exaggeration", spec: &SPECS[66], required: false, transition: false,
+        name: "exaggeration", spec: &SPECS[72], required: false, transition: false,
         min: Some(0_f64), max: None,
     },
 ];
@@ -1986,13 +2128,13 @@ impl<'a> crate::style::PropertyName<'a, Projection> for Projection {
 #[rustfmt::skip]
 pub(crate) static PROJECTION: &[crate::style::root::Field] = &[
     crate::style::root::Field {
-        name: "type", spec: &SPECS[67], required: false, transition: false,
+        name: "type", spec: &SPECS[73], required: false, transition: false,
         min: None, max: None,
     },
 ];
 
 #[rustfmt::skip]
-pub(crate) static SPECS: [Spec<'static>; 68] = [
+pub(crate) static SPECS: [Spec<'static>; 74] = [
     Spec {
         ty: "enum", item: "", length: None, default: DefaultValue::Builtin(0),
         values: Values::Static(&["visible","none"]),
@@ -2174,12 +2316,22 @@ pub(crate) static SPECS: [Spec<'static>; 68] = [
         data_driven: false, zoom: true, interpolated: false,
     },
     Spec {
+        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(5),
+        values: Values::Static(&["point","line","polygon"]),
+        data_driven: false, zoom: false, interpolated: false,
+    },
+    Spec {
         ty: "number", item: "", length: None, default: DefaultValue::Builtin(12),
         values: Values::Static(&[]),
         data_driven: false, zoom: false, interpolated: false,
     },
     Spec {
-        ty: "color", item: "", length: None, default: DefaultValue::Builtin(24),
+        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(24),
+        values: Values::Static(&["flat","skillion","gabled","hipped","half_hipped","pyramidal","mansard","gambrel","saltbox","round","dome"]),
+        data_driven: true, zoom: true, interpolated: false,
+    },
+    Spec {
+        ty: "color", item: "", length: None, default: DefaultValue::Builtin(25),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
@@ -2194,12 +2346,12 @@ pub(crate) static SPECS: [Spec<'static>; 68] = [
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(25),
+        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(26),
         values: Values::Static(&["normal","multiply","color","luminosity","plus-lighter","screen","overlay","difference","exclusion","soft-light","hard-light","darken","lighten","color-dodge","color-burn","hue","saturation"]),
         data_driven: false, zoom: false, interpolated: false,
     },
     Spec {
-        ty: "color", item: "", length: None, default: DefaultValue::Builtin(24),
+        ty: "color", item: "", length: None, default: DefaultValue::Builtin(25),
         values: Values::Static(&[]),
         data_driven: true, zoom: true, interpolated: true,
     },
@@ -2214,7 +2366,7 @@ pub(crate) static SPECS: [Spec<'static>; 68] = [
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(26),
+        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(27),
         values: Values::Static(&["map","viewport"]),
         data_driven: false, zoom: true, interpolated: false,
     },
@@ -2234,32 +2386,32 @@ pub(crate) static SPECS: [Spec<'static>; 68] = [
         data_driven: false, zoom: false, interpolated: true,
     },
     Spec {
-        ty: "number", item: "", length: None, default: DefaultValue::Builtin(27),
+        ty: "number", item: "", length: None, default: DefaultValue::Builtin(28),
         values: Values::Static(&[]),
         data_driven: true, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(28),
+        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(29),
         values: Values::Static(&["map","viewport"]),
         data_driven: false, zoom: true, interpolated: false,
     },
     Spec {
-        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(29),
+        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(30),
         values: Values::Static(&["linear","nearest"]),
         data_driven: false, zoom: true, interpolated: false,
     },
     Spec {
-        ty: "number", item: "", length: None, default: DefaultValue::Builtin(30),
+        ty: "number", item: "", length: None, default: DefaultValue::Builtin(31),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "color", item: "", length: None, default: DefaultValue::Builtin(31),
+        ty: "color", item: "", length: None, default: DefaultValue::Builtin(32),
         values: Values::Static(&[]),
         data_driven: true, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "numberArray", item: "", length: None, default: DefaultValue::Builtin(32),
+        ty: "numberArray", item: "", length: None, default: DefaultValue::Builtin(33),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
@@ -2269,52 +2421,72 @@ pub(crate) static SPECS: [Spec<'static>; 68] = [
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "number", item: "", length: None, default: DefaultValue::Builtin(33),
+        ty: "number", item: "", length: None, default: DefaultValue::Builtin(34),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "colorArray", item: "", length: None, default: DefaultValue::Builtin(24),
+        ty: "colorArray", item: "", length: None, default: DefaultValue::Builtin(25),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "colorArray", item: "", length: None, default: DefaultValue::Builtin(34),
+        ty: "colorArray", item: "", length: None, default: DefaultValue::Builtin(35),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(35),
+        ty: "enum", item: "", length: None, default: DefaultValue::Builtin(36),
         values: Values::Static(&["standard","basic","combined","igor","multidirectional"]),
         data_driven: false, zoom: true, interpolated: false,
     },
     Spec {
-        ty: "number", item: "", length: None, default: DefaultValue::Builtin(36),
+        ty: "number", item: "", length: None, default: DefaultValue::Builtin(37),
         values: Values::Static(&[]),
         data_driven: true, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "color", item: "", length: None, default: DefaultValue::Builtin(37),
+        ty: "color", item: "", length: None, default: DefaultValue::Builtin(38),
         values: Values::Static(&[]),
         data_driven: false, zoom: false, interpolated: true,
     },
     Spec {
-        ty: "array", item: "number", length: Some(3), default: DefaultValue::Builtin(38),
+        ty: "number", item: "", length: None, default: DefaultValue::Json(None),
+        values: Values::Static(&[]),
+        data_driven: true, zoom: true, interpolated: true,
+    },
+    Spec {
+        ty: "number", item: "", length: None, default: DefaultValue::Builtin(39),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "color", item: "", length: None, default: DefaultValue::Builtin(39),
+        ty: "array", item: "number", length: Some(3), default: DefaultValue::Builtin(40),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "color", item: "", length: None, default: DefaultValue::Builtin(40),
+        ty: "color", item: "", length: None, default: DefaultValue::Builtin(41),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
     Spec {
-        ty: "number", item: "", length: None, default: DefaultValue::Builtin(41),
+        ty: "color", item: "", length: None, default: DefaultValue::Json(None),
+        values: Values::Static(&[]),
+        data_driven: false, zoom: true, interpolated: true,
+    },
+    Spec {
+        ty: "number", item: "", length: None, default: DefaultValue::Json(None),
+        values: Values::Static(&[]),
+        data_driven: false, zoom: true, interpolated: true,
+    },
+    Spec {
+        ty: "color", item: "", length: None, default: DefaultValue::Builtin(42),
+        values: Values::Static(&[]),
+        data_driven: false, zoom: true, interpolated: true,
+    },
+    Spec {
+        ty: "number", item: "", length: None, default: DefaultValue::Builtin(43),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
@@ -2329,14 +2501,14 @@ pub(crate) static SPECS: [Spec<'static>; 68] = [
         data_driven: false, zoom: false, interpolated: false,
     },
     Spec {
-        ty: "projectionDefinition", item: "", length: None, default: DefaultValue::Builtin(42),
+        ty: "projectionDefinition", item: "", length: None, default: DefaultValue::Builtin(44),
         values: Values::Static(&[]),
         data_driven: false, zoom: true, interpolated: true,
     },
 ];
 
 #[rustfmt::skip]
-pub(crate) static DEFAULTS: crate::sync::LazyLock<[serde_json::Value; 43]> = crate::sync::LazyLock::new(|| [
+pub(crate) static DEFAULTS: crate::sync::LazyLock<[serde_json::Value; 45]> = crate::sync::LazyLock::new(|| [
     serde_json::json!("visible"),
     serde_json::json!("butt"),
     serde_json::json!("miter"),
@@ -2361,6 +2533,7 @@ pub(crate) static DEFAULTS: crate::sync::LazyLock<[serde_json::Value; 43]> = cra
     serde_json::json!(45),
     serde_json::json!(true),
     serde_json::json!("ground"),
+    serde_json::json!("flat"),
     serde_json::json!("#000000"),
     serde_json::json!("normal"),
     serde_json::json!("map"),
@@ -2375,6 +2548,7 @@ pub(crate) static DEFAULTS: crate::sync::LazyLock<[serde_json::Value; 43]> = cra
     serde_json::json!("standard"),
     serde_json::json!(30),
     serde_json::json!(["interpolate",["linear"],["heatmap-density"],0,"rgba(0, 0, 255, 0)",0.1,"royalblue",0.3,"cyan",0.5,"lime",0.7,"yellow",1,"red"]),
+    serde_json::json!(3),
     serde_json::json!([1.15,210,30]),
     serde_json::json!("#ffffff"),
     serde_json::json!("#88C6FC"),

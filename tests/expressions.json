@@ -3798,6 +3798,33 @@
     ]
   }
 },
+"distance-from-camera/property-unsupported": {
+  "expression": [
+    "interpolate",
+    [
+      "linear"
+    ],
+    [
+      "distance-from-camera"
+    ],
+    1,
+    1,
+    4,
+    0
+  ],
+  "inputs": [],
+  "expected": {
+    "compiled": {
+      "result": "error",
+      "errors": [
+        {
+          "key": "",
+          "error": "\"pitch\", \"bearing\" and \"distance-from-camera\" expressions are only supported in symbol layer filters."
+        }
+      ]
+    }
+  }
+},
 "distance/basic": {
   "expression": [
     "distance",
@@ -10783,6 +10810,154 @@
     },
     "outputs": [
       true,
+      false,
+      true
+    ]
+  }
+},
+"filter/distance-from-camera-range": {
+  "propertySpec": {
+    "type": "filter"
+  },
+  "expression": [
+    "all",
+    [
+      ">",
+      [
+        "distance-from-camera"
+      ],
+      0.2
+    ],
+    [
+      "<",
+      [
+        "distance-from-camera"
+      ],
+      [
+        "get",
+        "max-distance"
+      ]
+    ]
+  ],
+  "inputs": [
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 0.1
+      },
+      {
+        "properties": {
+          "max-distance": 4
+        }
+      }
+    ],
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 1
+      },
+      {
+        "properties": {
+          "max-distance": 4
+        }
+      }
+    ],
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 5
+      },
+      {
+        "properties": {
+          "max-distance": 4
+        }
+      }
+    ],
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 5
+      },
+      {
+        "properties": {
+          "max-distance": 6
+        }
+      }
+    ]
+  ],
+  "expected": {
+    "compiled": {
+      "result": "success",
+      "isFeatureConstant": false,
+      "isZoomConstant": true,
+      "type": "boolean"
+    },
+    "outputs": [
+      false,
+      true,
+      false,
+      true
+    ]
+  }
+},
+"filter/distance-from-camera": {
+  "propertySpec": {
+    "type": "filter"
+  },
+  "expression": [
+    "<",
+    [
+      "distance-from-camera"
+    ],
+    3
+  ],
+  "inputs": [
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 0.5
+      },
+      {}
+    ],
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 2.5
+      },
+      {}
+    ],
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 3
+      },
+      {}
+    ],
+    [
+      {
+        "zoom": 10,
+        "distanceFromCamera": 7
+      },
+      {}
+    ],
+    [
+      {
+        "zoom": 10
+      },
+      {}
+    ]
+  ],
+  "expected": {
+    "compiled": {
+      "result": "success",
+      "isFeatureConstant": true,
+      "isZoomConstant": true,
+      "type": "boolean"
+    },
+    "outputs": [
+      true,
+      true,
+      false,
       false,
       true
     ]
@@ -30809,6 +30984,57 @@
     ]
   }
 },
+"number-format/max-fraction-digits-zero": {
+  "expression": [
+    "number-format",
+    [
+      "get",
+      "value"
+    ],
+    {
+      "max-fraction-digits": 0
+    }
+  ],
+  "inputs": [
+    [
+      {},
+      {
+        "properties": {
+          "value": 1.23456
+        }
+      }
+    ],
+    [
+      {},
+      {
+        "properties": {
+          "value": 1.5
+        }
+      }
+    ],
+    [
+      {},
+      {
+        "properties": {
+          "value": 42
+        }
+      }
+    ]
+  ],
+  "expected": {
+    "compiled": {
+      "result": "success",
+      "isFeatureConstant": false,
+      "isZoomConstant": true,
+      "type": "string"
+    },
+    "outputs": [
+      "1",
+      "2",
+      "42"
+    ]
+  }
+},
 "number-format/null-options": {
   "expression": [
     "number-format",
@@ -31389,7 +31615,7 @@
       "errors": [
         {
           "key": "",
-          "error": "\"pitch\" and \"bearing\" expressions are only supported in symbol layer filters."
+          "error": "\"pitch\", \"bearing\" and \"distance-from-camera\" expressions are only supported in symbol layer filters."
         }
       ]
     }

@@ -65,7 +65,11 @@ fn every_root_property_in_the_bundled_examples_can_be_evaluated() {
         for (name, &key) in fields.keys().zip(keys) {
             assert_eq!(key.name(), name);
             assert_eq!(K::from_name(name), Some(key));
-            assert!(std::ptr::eq(section.get(key).unwrap(), section.get(name).unwrap()));
+            if matches!(name.as_str(), "ambient-color" | "ambient-intensity") {
+                assert!(section.get(key).is_none() && section.get(name).is_none());
+            } else {
+                assert!(std::ptr::eq(section.get(key).unwrap(), section.get(name).unwrap()));
+            }
             let result = section.evaluate(key, 11.).unwrap();
             assert!(!result.is_null(), "{name}");
             assert_eq!(result.to_json(), section.evaluate(name.as_str(), 11.).unwrap().to_json());
@@ -221,4 +225,24 @@ fn legacy_zoom_stops_follow_the_same_ordering_at_root_and_layer_level() {
             assert_eq!(Style::parse(style.clone()).is_ok(), valid, "{style}");
         }
     }
+}
+
+#[test]
+fn ambient_defaults_follow_the_light_at_each_zoom() {
+    let style = Style::parse_lenient(json!({"light":{
+        "color":["step", ["zoom"], "red", 5, "blue"],
+        "intensity":["step", ["zoom"], 0.25, 5, 0.75]
+    }}));
+    let light = style.light().unwrap();
+    for (zoom, expected) in [(4., 0.75), (5., 0.25)] {
+        assert_eq!(light.evaluate(Light::AmbientIntensity, zoom).unwrap().as_f64(), Some(expected));
+        assert_eq!(
+            light.evaluate(Light::AmbientColor, zoom).unwrap().to_json(),
+            light.evaluate(Light::Color, zoom).unwrap().to_json()
+        );
+    }
+    let style = Style::parse_lenient(json!({"light":{"ambient-intensity":0, "ambient-color":"red"}}));
+    let light = style.light().unwrap();
+    assert_eq!(light.evaluate("ambient-intensity", 0.).unwrap().as_f64(), Some(0.));
+    assert_ne!(light.evaluate("ambient-color", 0.).unwrap().to_json(), light.evaluate("color", 0.).unwrap().to_json());
 }

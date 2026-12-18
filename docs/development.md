@@ -70,7 +70,7 @@ Open `target/llvm-cov/html/index.html` in a browser.
 
 ## Tests and generated data
 
-Run `cargo test --locked` for unit tests, documentation examples and 641 expression fixtures. Use `cargo test --locked --features internal-verify-vm` to cross-check successful compiled expression results against the tree evaluator.
+Run `cargo test --locked` for unit tests, documentation examples and 645 expression fixtures. Use `cargo test --locked --features internal-verify-vm` to cross-check successful compiled expression results against the tree evaluator.
 
 Run `cargo package --locked` followed by `node scripts/test-package.ts` to test the unpacked crate from a separate Cargo project. The consumer enables `serde_json/arbitrary_precision` so the tests can exercise JSON numbers outside the range of `f64`.
 
@@ -108,7 +108,7 @@ Set `FUZZ_TARGET=style` to fuzz the paths that evaluate many features or rewrite
 FUZZ_TARGET=style node scripts/fuzz.ts -max_total_time=600
 ```
 
-The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/979879f16c894270eb26bf913ab5711914dc28a1) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust. To refresh the checked-in data with Node.js, set `SPEC` to a local checkout of the upstream repository and run the following commands from the repository root.
+The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust. To refresh the checked-in data with Node.js, set `SPEC` to a local checkout of the upstream repository and run the following commands from the repository root.
 
 ```sh
 node scripts/collect-tests.ts "$SPEC/test/integration/expression/tests" > tests/expressions.json
@@ -124,7 +124,7 @@ CI regenerates both tables and compares them with the checked-in files. The key 
 ### Style validation fixtures
 
 The document tests compare field diagnostics with the local JavaScript validator
-from `@maplibre/maplibre-gl-style-spec` 27.0.0. The script checks the reference
+from `@maplibre/maplibre-gl-style-spec` 27.6.0. The script checks the reference
 bytes before generating cases. Use the package directory that contains both
 `src/reference/v8.json` and the built entry point. Source names use bracket
 notation in Rust and dot notation in the upstream cases.

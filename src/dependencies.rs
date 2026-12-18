@@ -51,6 +51,11 @@ impl Dependencies {
     /// Camera bearing in degrees.
     pub const BEARING: Self = Self(1 << 14);
 
+    /// Camera-relative symbol depth, normalized to one at the map center.
+    pub const DISTANCE_FROM_CAMERA: Self = Self(1 << 15);
+
+    pub(crate) const CAMERA_FILTER_INPUTS: Self = Self(Self::PITCH.0 | Self::BEARING.0 | Self::DISTANCE_FROM_CAMERA.0);
+
     /// Whether evaluation requires no external inputs.
     pub const fn is_empty(self) -> bool {
         self.0 == 0
