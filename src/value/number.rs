@@ -61,10 +61,14 @@ pub(super) fn write_js_number(out: &mut impl core::fmt::Write, number: f64) -> c
     }
 }
 
+// ECMAScript includes the byte order mark and excludes NEXT LINE.
+pub(crate) fn js_whitespace(ch: char) -> bool {
+    ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
+}
+
 /// Parse numeric style input. Empty strings give zero, invalid strings give NaN.
 pub(crate) fn js_string_to_number(input: &str) -> f64 {
-    // ECMAScript includes the byte order mark and excludes NEXT LINE.
-    let text = input.trim_matches(|ch: char| ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace()));
+    let text = input.trim_matches(js_whitespace);
     match text {
         "" => return 0.0,
         "Infinity" | "+Infinity" => return f64::INFINITY,

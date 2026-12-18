@@ -606,10 +606,7 @@ impl Expr {
                 let eval_precision = |e: &Option<Box<Expr>>| -> Result<Option<f64>, RuntimeError> {
                     e.as_ref().map(|e| e.eval_number(ctx)).transpose()
                 };
-                // Evaluate the requested locale for its errors even though formatting uses US separators.
-                if let Some(locale) = locale {
-                    locale.eval_text(ctx)?;
-                }
+                let locale = locale.as_deref().map(|e| e.eval_text(ctx)).transpose()?;
                 let currency = currency.as_deref().map(|e| e.eval_text(ctx)).transpose()?;
                 let unit = unit.as_deref().map(|e| e.eval_text(ctx)).transpose()?;
                 let options = intl::NumberFormatOptions {
@@ -618,7 +615,7 @@ impl Expr {
                     min_fraction_digits: eval_precision(min)?,
                     max_fraction_digits: eval_precision(max)?,
                 };
-                options.validate_precision().map_err(|message| runtime_error(message, options_path))?;
+                options.validate(locale.as_deref()).map_err(|message| runtime_error(message, options_path))?;
                 Ok(Value::from(intl::format_number(number.eval_number(ctx)?, &options)))
             }
             Node::Image(e) => Ok(ctx.resolve_image(e.eval_text(ctx)?.into_owned())),

@@ -512,3 +512,68 @@ fn interpolation_preserves_anchor_order_and_blends_each_component() {
         assert_eq!(expr.try_evaluate(&ctx).unwrap().to_json(), json!({"values":expected}), "{ty}");
     }
 }
+
+#[test]
+fn empty_point_within_requires_nonempty_polygon_bounds() {
+    let mut feature = Feature::default().with_geometry(vec![]);
+    feature.geometry_type = Some(GeometryType::Point);
+    let mut ctx = EvalContext::new(&feature);
+    ctx.canonical = Some(WORLD);
+    for (coords, expected) in [(json!([]), false), (json!([[[[-1, -1], [1, -1], [1, 1], [-1, -1]]]]), true)] {
+        let expr = compile_expression(
+            &json!(["within", {"type":"MultiPolygon","coordinates":coords}]),
+            &json!({"type":"boolean"}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(expr.try_evaluate(&ctx).unwrap().is_truthy(), expected);
+    }
+}
+
+#[test]
+fn text_field_preserves_strings_and_structured_sections() {
+    use ml_style_vm::style::Style;
+    let doc = Style::parse_lenient(json!({"layers":[
+        {"type":"symbol"},
+        {"type":"symbol","layout":{"text-field":"plain"}},
+        {"type":"symbol","layout":{"text-field":{"stops":[[0,"small"],[8,"large"]]}}},
+        {"type":"symbol","layout":{"text-field":["format","label",{"font-scale":2}]}}
+    ]}));
+    let ctx = EvalContext::at_zoom(2.);
+    for (i, text) in ["", "plain", "small"].into_iter().enumerate() {
+        let value = doc.layers()[i].layout("text-field").evaluate(&ctx);
+        assert!(matches!(value, Value::String(_)), "{i}: {value:?}");
+        assert_eq!(value.as_str(), Some(text));
+    }
+    let value = doc.layers()[3].layout("text-field").evaluate(&ctx);
+    assert!(matches!(value, Value::Formatted(_)));
+    assert_eq!(value.to_json()["sections"][0]["scale"], 2.);
+}
+
+#[test]
+fn number_format_checks_literal_and_dynamic_options() {
+    let spec = json!({"type":"string"});
+    for (key, valid, invalid) in [
+        ("locale", "ja-JP", "en_US"),
+        ("locale", "en-US-u-nu-latn", "en-u"),
+        ("locale", "zh-Hant-TW", "en-US-US"),
+        ("locale", "sl-rozaj", "sl-rozaj-ROZAJ"),
+        ("locale", "es-419", "en-u-ca-u-nu"),
+        ("locale", "de-x-a", "en--US"),
+        ("currency", "jpy", "12X"),
+        ("currency", "ZZZ", "EURO"),
+        ("unit", "meter-per-second", "meter-per-second-per-hour"),
+        ("unit", "fluid-ounce", "not-a-unit"),
+    ] {
+        let input = |value| json!(["number-format", 5, {(key):value}]);
+        let compile = |v| compile_expression(&input(v), &spec, None);
+        assert!(compile(json!(valid)).is_ok(), "{valid}");
+        let errors = compile(json!(invalid)).unwrap_err();
+        let expr = compile(json!(["get", "option"])).unwrap();
+        let Value::Object(props) = Value::from_json(&json!({"option":invalid})) else { unreachable!() };
+        let feature = Feature::new(ml_style_vm::Properties::Object(props));
+        let error = expr.try_evaluate(&EvalContext::new(&feature)).unwrap_err();
+        assert_eq!(error.path, "[2]");
+        assert_eq!(error.message, errors[0].message);
+    }
+}

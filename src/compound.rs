@@ -208,6 +208,11 @@ fn has_feature_property(ctx: &TreeContext, key: &str) -> bool {
     ctx.feature.is_some_and(|f| f.properties.contains_key(key))
 }
 
+// MapLibre reads these globals as `angle || 0`, including for negative zero.
+fn camera_angle(value: f64) -> Value {
+    Value::Number(if value == 0. || value.is_nan() { 0. } else { value })
+}
+
 fn feature_id(ctx: &TreeContext) -> Value {
     ctx.feature.and_then(|f| f.id.clone()).unwrap_or(Value::Null)
 }
@@ -413,8 +418,8 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
         "distance-from-camera" => one(Reads(D::DISTANCE_FROM_CAMERA), NUMBER, vec![], |ctx, _, _| {
             Ok(Value::Number(ctx.environment.globals.distance_from_camera))
         }),
-        "pitch" => one(Reads(D::PITCH), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.pitch))),
-        "bearing" => one(Reads(D::BEARING), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.bearing))),
+        "pitch" => one(Reads(D::PITCH), NUMBER, vec![], |ctx, _, _| Ok(camera_angle(ctx.environment.globals.pitch))),
+        "bearing" => one(Reads(D::BEARING), NUMBER, vec![], |ctx, _, _| Ok(camera_angle(ctx.environment.globals.bearing))),
         "zoom" => one(Reads(D::ZOOM), NUMBER, vec![], |ctx, _, _| Ok(Value::Number(ctx.environment.globals.zoom))),
         "heatmap-density" => one(Reads(D::HEATMAP_DENSITY), NUMBER, vec![], |ctx, _, _| {
             Ok(Value::Number(ctx.heatmap_density.filter(|v| *v != 0.0 && !v.is_nan()).unwrap_or(0.0)))

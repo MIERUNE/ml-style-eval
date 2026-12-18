@@ -8,6 +8,10 @@ Legacy layer filters read an absent property as JavaScript `undefined`.
 For example, `["==", "x", null]` requires a present null, while
 `["==", ["get", "x"], null]` also matches an absent property.
 The same distinction applies to legacy membership tests and their negations.
+The special key `$id` uses the expression context’s ID accessor. A feature
+without an ID returns null, so `["==", "$id", null]` matches that feature.
+JavaScript can also represent an explicit `id: undefined`, which Rust's
+`Option<Value>` does not distinguish from an absent ID.
 
 For label templates, `resolve_tokens` replaces an absent property with
 an empty string and an explicit null with the text `null`.
@@ -19,6 +23,14 @@ Fetch `TiledSource::url` when present, even if the style also supplies
 `tiles`. Pass the response to `tile_json` to apply inline overrides.
 An image source can start empty. Its `ImageSource::url` is now an
 `Option<String>`. Skip fetching when it is `None`.
+
+## Label values
+
+For a compiled layer, a plain `text-field`, its default and string-valued
+legacy stops evaluate to `Value::String`. A `format` expression produces
+`Value::Formatted` and preserves the section options. A bare null in the
+first position of `format` is a parse error. Later nulls and expressions
+that return null can still produce empty sections.
 
 ## GeoJSON source filters
 

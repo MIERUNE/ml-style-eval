@@ -215,3 +215,15 @@ fn scans_preserve_raw_errors_and_property_defaults() {
     assert_eq!(scan.evaluate(&ctx).as_f64(), Some(7.));
     assert_eq!(fixed.evaluate(&ctx).as_f64(), Some(7.));
 }
+
+#[test]
+fn format_rejects_only_a_leading_bare_null() {
+    let spec = json!({"type":"formatted"});
+    let errors = compile_expression(&json!(["format", null]), &spec, None).unwrap_err();
+    assert!(errors[0].message.contains("First argument must be an image or text section"));
+    for input in [json!(["format", "a", null]), json!(["format", ["literal", null]])] {
+        let expr = compile_expression(&input, &spec, None).unwrap();
+        let result = expr.try_evaluate(&EvalContext::default()).unwrap().to_json();
+        assert_eq!(result["sections"].as_array().unwrap().last().unwrap()["text"], "");
+    }
+}

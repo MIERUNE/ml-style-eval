@@ -15,8 +15,124 @@ pub struct NumberFormatOptions<'a> {
 // the same limit to keep zero padding bounded.
 const MAX_FRACTION_DIGITS: usize = 100;
 
+// Check the language identifier and extension boundaries without shipping
+// locale data. Unknown but structurally valid languages may fall back to US.
+fn valid_locale(tag: &str) -> bool {
+    let mut parts = tag.split('-').peekable();
+    let alpha = |s: &str| s.bytes().all(|b| b.is_ascii_alphabetic());
+    let lang = parts.next().unwrap();
+    if !matches!(lang.len(), 2 | 3 | 5..=8) || !alpha(lang) {
+        return false;
+    }
+    parts.next_if(|p| p.len() == 4 && alpha(p));
+    parts.next_if(|p| (p.len() == 2 && alpha(p)) || (p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit())));
+    let mut extensions = 0u64;
+    let mut variants = crate::hash::HashSet::default();
+    let mut needs_value = false;
+    let mut private = false;
+    for part in parts {
+        if !(1..=8).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+        if part.len() == 1 && !private {
+            // ASCII digits and uppercase letters span 43 positions.
+            let key = part.as_bytes()[0].to_ascii_uppercase();
+            let bit = 1u64 << (key - b'0');
+            if needs_value || extensions & bit != 0 {
+                return false;
+            }
+            extensions |= bit;
+            private = key == b'X';
+            needs_value = true;
+        } else if extensions == 0 {
+            if !(part.len() >= 5 || (part.len() == 4 && part.as_bytes()[0].is_ascii_digit()))
+                || !variants.insert(part.to_ascii_lowercase())
+            {
+                return false;
+            }
+        } else {
+            needs_value = false;
+        }
+    }
+    !needs_value
+}
+
+// Simple unit identifiers from Intl.supportedValuesOf("unit") in Node 26.
+// A compound identifier combines exactly two simple units.
+fn valid_unit(unit: &str) -> bool {
+    let simple = |name: &str| {
+        matches!(
+            name,
+            "acre"
+                | "bit"
+                | "byte"
+                | "celsius"
+                | "centimeter"
+                | "day"
+                | "degree"
+                | "fahrenheit"
+                | "fluid-ounce"
+                | "foot"
+                | "gallon"
+                | "gigabit"
+                | "gigabyte"
+                | "gram"
+                | "hectare"
+                | "hour"
+                | "inch"
+                | "kilobit"
+                | "kilobyte"
+                | "kilogram"
+                | "kilometer"
+                | "liter"
+                | "megabit"
+                | "megabyte"
+                | "meter"
+                | "microsecond"
+                | "mile"
+                | "mile-scandinavian"
+                | "milliliter"
+                | "millimeter"
+                | "millisecond"
+                | "minute"
+                | "month"
+                | "nanosecond"
+                | "ounce"
+                | "percent"
+                | "petabyte"
+                | "pound"
+                | "second"
+                | "stone"
+                | "terabit"
+                | "terabyte"
+                | "week"
+                | "yard"
+                | "year"
+        )
+    };
+    match unit.split_once("-per-") {
+        Some((a, b)) => simple(a) && simple(b),
+        None => simple(unit),
+    }
+}
+
 impl NumberFormatOptions<'_> {
-    pub(crate) fn validate_precision(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, locale: Option<&str>) -> Result<(), String> {
+        if let Some(tag) = locale
+            && !valid_locale(tag)
+        {
+            return Err(format!("Invalid language tag: {tag}"));
+        }
+        if let Some(code) = self.currency
+            && (code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            return Err(format!("Invalid currency code : {code}"));
+        }
+        if let Some(unit) = self.unit
+            && !valid_unit(unit)
+        {
+            return Err(format!("Invalid unit argument for Intl.NumberFormat() '{unit}'"));
+        }
         let (min, max) = (self.min_fraction_digits, self.max_fraction_digits);
         for (name, digits) in [("min-fraction-digits", min), ("max-fraction-digits", max)] {
             if let Some(value) = digits

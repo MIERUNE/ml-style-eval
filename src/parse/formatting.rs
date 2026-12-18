@@ -73,7 +73,7 @@ impl ParseCtx<'_> {
         Some(Expr {
             ty: Type::String,
             node: Node::NumberFormat {
-                options_path: if min.is_some() || max.is_some() {
+                options_path: if !o.is_empty() {
                     self.child(2, None).argument_path().into_boxed_str()
                 } else {
                     Box::default()
@@ -100,7 +100,7 @@ impl ParseCtx<'_> {
     pub(super) fn parse_format(&self, args: &[J]) -> Option<Expr> {
         match args.get(1) {
             None => return self.fail("Expected at least one argument.", &[]),
-            Some(J::Object(_)) => return self.fail("First argument must be an image or text section.", &[]),
+            Some(J::Object(_) | J::Null) => return self.fail("First argument must be an image or text section.", &[]),
             _ => {}
         }
         let mut parts = args[1..].iter().peekable();
