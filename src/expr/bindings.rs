@@ -77,7 +77,8 @@ pub(super) fn resolve(bound: &Arc<Expr>, ctx: &TreeContext, name: &str, key: &st
     let index = {
         let active = ctx.active.borrow();
         let Some(index) = active.slots.iter().rposition(|slot| slot.expression == Arc::as_ptr(bound)) else {
-            // Constant folding can evaluate a variable outside its enclosing let.
+            // A binding read by a single var has no slot. Constant folding
+            // can also evaluate a variable outside its enclosing let.
             drop(active);
             return bound.eval(ctx);
         };

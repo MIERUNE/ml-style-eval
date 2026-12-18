@@ -155,6 +155,7 @@ pub struct Expr {
 #[derive(Debug, Clone)]
 pub struct Binding {
     pub expression: Arc<Expr>,
+    /// Whether several vars read the binding, so that its value is cached.
     pub referenced: bool,
 }
 
