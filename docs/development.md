@@ -144,7 +144,7 @@ FUZZ_TARGET=style node scripts/fuzz.ts -max_total_time=600
 
 The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust.
 
-The **Refresh Style Spec** workflow checks the npm latest release on Mondays
+The **Refresh Style Spec** workflow checks the npm latest release daily at 04:23 UTC
 and on manual runs from main. It uses the release's gitHead for the upstream
 checkout and opens one draft PR per revision. Review the generated tables,
 new expression cases and validation changes before merging. The workflow runs
