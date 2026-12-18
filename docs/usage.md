@@ -20,7 +20,7 @@ matches can skip filtering and evaluate paint only for the matching features.
 For that path, use `layer.prepare_properties(keys)` or `property.scan()`. When comparing these paths,
 include the cost of selecting features only if the renderer needs to do it.
 
-`Globals` holds zoom, pitch, bearing and global state. An `Environment` adds
+`Globals` holds zoom, pitch, bearing, relative symbol depth and global state. An `Environment` adds
 image resources and an optional filter zoom. Use `EvalContext::from(&env)` for
 individual evaluations and single-expression scans. Filter, property and layer
 plans bind the environment once with `plan.scan(&env)`. Pass the feature to
@@ -107,7 +107,9 @@ assert!(!inputs.intersects(D::GEOMETRY | D::FEATURE_ID));
 
 `Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The script support flag records a request for host capabilities, which the current evaluator assumes are available.
 
-Symbol layer filters can read `["pitch"]` and `["bearing"]` from `ctx.globals().pitch` and `ctx.globals().bearing` in degrees. Both default to zero. Standalone filters accept both operators. `StyleCompiler` reports an error for other layer types or for paint and layout properties. When caching filter results, include the camera angles indicated by `Dependencies::PITCH` and `Dependencies::BEARING`.
+Symbol filters can read `pitch` and `bearing` in degrees (both default to zero). For `distance-from-camera`, pass the symbol’s depth along the view direction relative to the map center with `Globals::with_distance_from_camera`. The ratio defaults to one, which applies everywhere on an unpitched map.
+
+Standalone filters accept all three operators. `StyleCompiler` rejects them in other layer filters and in paint or layout properties. Include each input reported by `Dependencies::PITCH`, `Dependencies::BEARING` or `Dependencies::DISTANCE_FROM_CAMERA` in any filter cache key. Relative depth can vary between symbols in the same view.
 
 ### Supply tile coordinates
 

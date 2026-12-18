@@ -146,8 +146,8 @@ pub fn compile_expression(input: &J, spec: &J, global_state: Option<&GlobalState
 /// Use [`compile_filter`] for a layer's `filter` field. The same JSON can have
 /// different meanings under the two syntaxes.
 ///
-/// A filter may read `zoom` anywhere. Standalone filters can also read `pitch`
-/// and `bearing`. [`style::StyleCompiler`] restricts those to symbol filters.
+/// A filter may read `zoom` anywhere. Standalone filters can also read `pitch`,
+/// `bearing` and `distance-from-camera`. [`style::StyleCompiler`] restricts those to symbol filters.
 ///
 /// ```
 /// use ml_style_vm::{EvalContext, Feature, compile_filter, compile_filter_expression};
@@ -265,7 +265,8 @@ fn check_default(spec: &Spec, json: &J, raw: &J, value: &Value) -> Result<(), Ve
     Ok(())
 }
 
-pub(crate) const ANGLE_ERROR: &str = r#""pitch" and "bearing" expressions are only supported in symbol layer filters."#;
+pub(crate) const CAMERA_FILTER_ERROR: &str =
+    r#""pitch", "bearing" and "distance-from-camera" expressions are only supported in symbol layer filters."#;
 
 // Check the borrowed JSON before the recursive parser builds a tree. Count
 // containers inside literals too, since converting their values also recurses.
@@ -328,8 +329,8 @@ fn compile_with_default(
     if global_state.is_some() {
         dependencies = dependencies.without_global_state();
     }
-    if property && dependencies.intersects(Dependencies::PITCH | Dependencies::BEARING) {
-        return error(ANGLE_ERROR);
+    if property && dependencies.intersects(Dependencies::CAMERA_FILTER_INPUTS) {
+        return error(CAMERA_FILTER_ERROR);
     }
     let feature_constant = dependencies.feature_constant();
     let zoom_constant = !dependencies.contains(Dependencies::ZOOM);

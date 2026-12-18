@@ -63,8 +63,13 @@ impl ParseCtx<'_> {
         if currency.is_some() && unit.is_some() {
             return self.fail("NumberFormat options `currency` and `unit` are mutually exclusive", &[]);
         }
-        let min = opt("min-fraction-digits", Type::Number)?;
-        let max = opt("max-fraction-digits", Type::Number)?;
+        // A precision of zero is meaningful. Only missing or null options are absent.
+        let precision = |name: &str| match o.get(name) {
+            None | Some(J::Null) => Some(None),
+            Some(value) => self.parse_at(value, 1, Some(Type::Number)).map(|e| Some(Box::new(e))),
+        };
+        let min = precision("min-fraction-digits")?;
+        let max = precision("max-fraction-digits")?;
         Some(Expr {
             ty: Type::String,
             node: Node::NumberFormat {

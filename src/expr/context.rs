@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// Camera inputs and dynamic global state. Start from [`Globals::at_zoom`] and chain the `with_` methods.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 #[must_use]
 pub struct Globals {
@@ -16,12 +16,27 @@ pub struct Globals {
     pub pitch: f64,
     /// Camera bearing in degrees for symbol filters. Defaults to zero.
     pub bearing: f64,
+    /// Symbol depth relative to the map center. Defaults to one.
+    pub distance_from_camera: f64,
     /// Overrides for expressions compiled with dynamic global state.
     pub global_state: Option<crate::GlobalState>,
     pub(crate) state_defaults: Option<Arc<Object>>,
 }
 
+impl Default for Globals {
+    fn default() -> Self {
+        Self { zoom: 0., pitch: 0., bearing: 0., distance_from_camera: 1., global_state: None, state_defaults: None }
+    }
+}
+
 impl Globals {
+    /// Set the symbol depth along the camera view, divided by the depth at the map center.
+    /// An unpitched map has a ratio of one everywhere.
+    pub fn with_distance_from_camera(mut self, distance: f64) -> Self {
+        self.distance_from_camera = distance;
+        self
+    }
+
     pub(crate) fn lookup_state<'a>(&'a self, key: &str, defaults: Option<&'a Object>) -> &'a Value {
         self.global_state
             .as_ref()

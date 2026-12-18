@@ -267,3 +267,15 @@ fn overlapping_lists_dispatch_once_and_keep_residual_checks() {
         }
     }
 }
+
+#[test]
+fn camera_distance_changes_between_filter_evaluations() {
+    let filters = [Arc::new(filter(json!(["<", ["distance-from-camera"], 1])))];
+    let plan = FilterPlan::new(&filters);
+    let f = feature(json!({}));
+    let mut ctx = EvalContext::default().with_feature(&f);
+    for distance in [0., 1., 2., 0.] {
+        ctx.set_globals(ctx.globals().clone().with_distance_from_camera(distance));
+        verify(&plan, &filters, &mut ctx);
+    }
+}

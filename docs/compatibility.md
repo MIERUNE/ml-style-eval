@@ -1,6 +1,6 @@
 # MapLibre compatibility
 
-The [Style Specification v8](../reference/v8.json) defines property types and expression semantics. For cases it leaves open, we use the [Style Spec implementation and fixtures](https://github.com/maplibre/maplibre-style-spec/tree/979879f16c894270eb26bf913ab5711914dc28a1). We check rendering conventions against MapLibre GL JS 6.15.0. Native SDK behavior can differ and is outside the 0.1 compatibility target.
+The [Style Specification v8](../reference/v8.json) defines property types and expression semantics. For cases it leaves open, we use the [Style Spec implementation and fixtures](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424). We check rendering conventions against MapLibre GL JS 6.15.0. Native SDK behavior can differ and is outside the 0.1 compatibility target.
 
 ## GeoJSON source filters
 

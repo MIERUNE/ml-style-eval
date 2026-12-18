@@ -148,12 +148,12 @@ fn fixed_filter_keys_still_require_literal_feature_reads() {
 }
 
 #[test]
-fn angle_checks_follow_the_layer_even_for_shared_filters() {
+fn camera_checks_follow_the_layer_even_for_shared_filters() {
     for order in [["line", "symbol"], ["symbol", "line"]] {
         let layers = order.map(|ty| {
             json!({
                 "id": ty, "type": ty, "source":"roads",
-                "filter": ["all", [">", ["pitch"], 30], ["<", ["bearing"], 0]]
+                "filter": ["all", [">", ["pitch"], 30], ["<", ["bearing"], 0], [">", ["distance-from-camera"], 0]]
             })
         });
         let (layers, errors) = CompiledLayers::compile(&json!({"version":8,"layers":layers}));
@@ -161,7 +161,7 @@ fn angle_checks_follow_the_layer_even_for_shared_filters() {
         let line = order.iter().position(|ty| *ty == "line").unwrap();
         assert_eq!(errors[0].path, format!("layers[{line}].filter"));
         let filter = layers.iter().find(|l| l.id() == "symbol").unwrap().filter().unwrap();
-        assert_eq!(filter.dependencies(), D::PITCH | D::BEARING);
+        assert_eq!(filter.dependencies(), D::PITCH | D::BEARING | D::DISTANCE_FROM_CAMERA);
         let mut ctx = EvalContext::default();
         assert!(!filter.evaluate(&ctx).is_truthy());
         for (pitch, bearing, expected) in [(45., -10., true), (45., 10., false), (15., -10., false)] {
@@ -173,17 +173,22 @@ fn angle_checks_follow_the_layer_even_for_shared_filters() {
 }
 
 #[test]
-fn angles_are_live_filter_inputs_and_invalid_in_properties() {
-    for (op, dep) in [("pitch", D::PITCH), ("bearing", D::BEARING)] {
+fn camera_inputs_are_live_filter_inputs_and_invalid_in_properties() {
+    for (op, dep, default, expected) in [
+        ("pitch", D::PITCH, 0., 31.5),
+        ("bearing", D::BEARING, 0., -12.25),
+        ("distance-from-camera", D::DISTANCE_FROM_CAMERA, 1., 0.),
+    ] {
         let filter = compile_filter(&json!(["all", ["has", "label"], ["==", [op], 0]]), None).unwrap();
         assert_eq!(filter.dependencies(), D::FEATURE_PROPERTIES | dep);
         assert_eq!(filter.property_keys(), ml_style_vm::analysis::PropertyKeys::Known(["label".into()].into()));
-        let angle = compile_expression(&json!([op]), &J::Null, None).unwrap();
+        let input = compile_expression(&json!([op]), &J::Null, None).unwrap();
         let mut ctx = EvalContext::default();
-        assert_eq!(angle.evaluate(&ctx).as_f64(), Some(0.0));
+        assert_eq!(input.evaluate(&ctx).as_f64(), Some(default));
         ctx.set_globals(ctx.globals().clone().with_pitch(31.5));
         ctx.set_globals(ctx.globals().clone().with_bearing(-12.25));
-        assert_eq!(angle.evaluate(&ctx).as_f64(), Some(if op == "pitch" { 31.5 } else { -12.25 }));
+        ctx.set_globals(ctx.globals().clone().with_distance_from_camera(0.));
+        assert_eq!(input.evaluate(&ctx).as_f64(), Some(expected));
 
         let style = json!({"layers":[{"id":"label","type":"symbol",
             "layout":{"text-size":["+", 1, [op]]}, "paint":{"text-opacity":[op]}}]});

@@ -145,8 +145,15 @@ fn with_input<T>(input: &Value, evaluate: impl FnOnce(ex::EvalContext) -> T) -> 
 
     let mut ctx = ex::EvalContext::default().with_feature(&feature);
     ctx.set_zoom(globals["zoom"].as_f64().unwrap_or(f64::NAN));
-    ctx.set_globals(ctx.globals().clone().with_pitch(globals["pitch"].as_f64().unwrap_or_default()));
-    ctx.set_globals(ctx.globals().clone().with_bearing(globals["bearing"].as_f64().unwrap_or_default()));
+    let mut camera = ctx
+        .globals()
+        .clone()
+        .with_pitch(globals["pitch"].as_f64().unwrap_or_default())
+        .with_bearing(globals["bearing"].as_f64().unwrap_or_default());
+    if let Some(distance) = globals["distanceFromCamera"].as_f64() {
+        camera = camera.with_distance_from_camera(distance);
+    }
+    ctx.set_globals(camera);
     ctx.heatmap_density = globals["heatmapDensity"].as_f64();
     ctx.elevation = globals["elevation"].as_f64();
     ctx.line_progress = globals["lineProgress"].as_f64();

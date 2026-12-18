@@ -231,8 +231,7 @@ impl<const N: usize> core::hash::Hash for LayoutKey<'_, N> {
 }
 
 pub(super) fn accepts_filter(ty: &LayerType, filter: &crate::Expression) -> bool {
-    *ty == LayerType::Symbol
-        || !filter.dependencies().intersects(crate::Dependencies::PITCH | crate::Dependencies::BEARING)
+    *ty == LayerType::Symbol || !filter.dependencies().intersects(crate::Dependencies::CAMERA_FILTER_INPUTS)
 }
 
 /// Resolve a layer's defaults and declarations using the chosen property reference.
@@ -260,7 +259,7 @@ fn compile_layer_as<'a>(
             .get(Declaration::Filter, f, || Ok(state.apply(compile_filter_with_state(f, None)?)))
             .and_then(|e| {
                 if !accepts_filter(&ty, &e) {
-                    return Err(vec![ParseError { path: String::new(), message: crate::ANGLE_ERROR.into() }]);
+                    return Err(vec![ParseError { path: String::new(), message: crate::CAMERA_FILTER_ERROR.into() }]);
                 }
                 Ok(e)
             })

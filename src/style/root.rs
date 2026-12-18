@@ -77,7 +77,9 @@ pub(super) fn sections(style: &J, state: &Arc<Object>, report: Report<'_>) -> Se
 }
 
 impl<K: RootKey> RootProperties<K> {
-    /// Look up a property by key or JSON name, including defaults.
+    /// Look up a property by key or JSON name, including static defaults.
+    /// Omitted ambient light properties have no stored value. Use [Self::evaluate]
+    /// to resolve their defaults at the requested zoom.
     pub fn get<'a>(&self, name: impl PropertyName<'a, K>) -> Option<&PropValue> {
         let key = match name.resolve() {
             Ok(key) => key,
@@ -88,7 +90,20 @@ impl<K: RootKey> RootProperties<K> {
 
     /// Evaluate at a fractional zoom. An unknown or missing required property returns None.
     pub fn evaluate<'a>(&self, name: impl PropertyName<'a, K>, zoom: f64) -> Option<Value> {
-        Some(self.get(name)?.evaluate(&crate::EvalContext::at_zoom(zoom)))
+        let key = match name.resolve() {
+            Ok(key) => key,
+            Err(name) => K::from_name(name)?,
+        };
+        let ctx = crate::EvalContext::at_zoom(zoom);
+        if let Some(property) = self.get(key) {
+            return Some(property.evaluate(&ctx));
+        }
+        // Both ambient defaults depend on the evaluated light at this zoom.
+        match (K::NAME, key.name()) {
+            ("light", "ambient-color") => Some(self.get("color")?.evaluate(&ctx)),
+            ("light", "ambient-intensity") => Some(Value::Number(1. - self.get("intensity")?.evaluate(&ctx).as_f64()?)),
+            _ => None,
+        }
     }
 
     fn compile(style: &J, state: &Arc<Object>, report: Report<'_>) -> Option<Self> {
