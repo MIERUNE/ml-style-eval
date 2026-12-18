@@ -84,6 +84,8 @@ Both testing features and the APIs they expose are outside the crate’s SemVer 
 
 Native tests use `proptest` to compare the tree evaluator, intermediate representation and VM on generated numeric and boolean expressions with both object and tag-backed properties. A separate check requires the compiled evaluators to return the expected arithmetic result for each feature in a shared tag table and verifies that the VM produced bytecode. Parser tests check for panics on generated JSON and verify the exact error path after duplicating a stop in a valid nested curve.
 
+Generated color curves check both prepared and lazy palettes against the tree evaluator while revisiting selector arms and zooms. Nested legacy and expression filters check that property and zoom constraints never prune a successful tree evaluation, for both object and tag-backed inputs. The revision tests also exercise the public `Style::to_archive` and `Style::from_archive` round trip with the `archive` feature.
+
 Run a larger sample with `PROPTEST_CASES=4096 cargo test --locked --lib compiler::checks::properties`. On failure, proptest shrinks the input and saves a seed under `proptest-regressions/` for replay.
 
 The matcher properties compare ordered layer hits and their union against individual evaluations while switching tag dictionaries, property representations and filter zooms. The revision properties replay edits through a single compiler and compare the results with fresh compilation, JSON optimization and, with `archive`, serialization and restoration. Run both with `cargo test --locked --all-features --test matcher_properties --test revision_properties`.

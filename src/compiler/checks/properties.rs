@@ -169,3 +169,109 @@ proptest! {
         let _ = compile_expression(&input, &json!({"type":"number"}), None);
     }
 }
+
+// All stops share the selector, but the middle stop can omit the last arm.
+fn color_stop(colors: [u32; 3], short: bool) -> Json {
+    let [a, b, other] = colors.map(|c| format!("#{c:08x}"));
+    if short {
+        json!(["match", ["get", "class"], "a", a, other])
+    } else {
+        json!(["match", ["get", "class"], "a", a, "b", b, other])
+    }
+}
+
+proptest! {
+    #[test]
+    fn matched_color_caches_follow_arm_and_zoom(
+        colors in any::<[[u32; 3]; 3]>(),
+        short in any::<bool>(),
+        z in 1u8..32,
+    ) {
+        use super::super::{Palette, ScanColors, dispatch_local};
+        let input = json!(["interpolate", ["linear"], ["zoom"],
+            0, color_stop(colors[0], false), 8, color_stop(colors[1], short), 16, color_stop(colors[2], false)]);
+        let [tree, _, vm] = expressions(&input, "color");
+        let mut scan = vm.scan();
+        let mut cache = ScanColors::default();
+        let rows = [feature(json!({"class":"a"})), object_feature(json!({"class":"b"})), Feature::default()];
+        let z = f64::from(z) / 2.;
+        for zoom in [z, 8., 16., 0., z] {
+            for i in [0, 1, 2, 1, 0] {
+                let ctx = EvalContext::at_zoom(zoom).with_feature(&rows[i]);
+                let expected = tree.expr.evaluate(&ctx);
+                let actual = scan.try_evaluate(&ctx);
+                prop_assert!(same_result(&actual, &expected), "scan at zoom {}, row {}", zoom, i);
+                // Composite scans may prepare a complete palette. Exercise lazy lookup too.
+                let lazy = dispatch_local(&vm, &ctx, None, Palette::Scan(&mut cache)).unwrap();
+                prop_assert!(same_result(&Ok(lazy), &expected), "lazy at zoom {}, row {}", zoom, i);
+            }
+        }
+    }
+}
+
+fn predicate(legacy: bool) -> impl Strategy<Value = Json> {
+    let key = prop::sample::select(vec!["x", "y"]);
+    let op = prop::sample::select(vec!["<", "<=", ">", ">=", "==", "!="]);
+    (key, op, -1i8..=1, 0..6u8)
+        .prop_map(move |(key, op, n, kind)| {
+            if legacy {
+                return match kind {
+                    0 => json!(["in", key, null, 0, "1"]),
+                    1 => json!(["!has", key]),
+                    2 => json!(["==", key, null]),
+                    _ => json!([op, key, n]),
+                };
+            }
+            match kind {
+                0 => json!(["in", ["get", key], ["literal", [null, 0, "1"]]]),
+                1 => json!(["has", key]),
+                2 => json!([op, ["zoom"], 8]),
+                3 => json!(["step", ["zoom"], ["has", key], 8, ["==", ["get", key], n]]),
+                4 => json!(["==", ["get", "x"], ["get", "y"]]),
+                _ => json!([op, ["get", key], n]),
+            }
+        })
+        .prop_recursive(4, 24, 2, move |inner| {
+            prop_oneof![
+                inner.clone().prop_map(move |a| json!([if legacy { "none" } else { "!" }, a])),
+                (any::<bool>(), inner.clone(), inner).prop_map(|(all, a, b)| json!([
+                    if all { "all" } else { "any" },
+                    a,
+                    b
+                ])),
+            ]
+        })
+}
+
+proptest! {
+    #[test]
+    fn pruning_keeps_every_tree_match(
+        input in prop_oneof![predicate(true), predicate(false)],
+        start in 0u8..=8,
+        end in 9u8..=24,
+    ) {
+        let filter = crate::compile_filter(&input, None).unwrap();
+        let range = f64::from(start)..f64::from(end);
+        let constraints = filter.filter_constraints(range.clone());
+        for props in [
+            json!({}), json!({"x":null}), json!({"y":null,"x":false}), json!({"x":-1,"y":1}),
+            json!({"x":0,"y":-0.0}), json!({"x":"1","y":0}), json!({"x":1}),
+        ] {
+            let object = object_feature(props.clone());
+            let tags = feature(props.clone());
+            for z in [range.start, 8f64.next_down(), 8., 8f64.next_up(), range.end.next_down()] {
+                if !range.contains(&z) {
+                    continue;
+                }
+                let ctx = EvalContext::at_zoom(z).with_feature(&object);
+                // Constraints can overestimate the set of matches, but never drop a real hit.
+                if matches!(filter.eval_tree(&ctx), Ok(Value::Bool(true))) {
+                    for f in [&object, &tags] {
+                        prop_assert!(constraints.may_match(z, &f.properties),
+                            "pruned {} at {} with {:?}", props, z, constraints);
+                    }
+                }
+            }
+        }
+    }
+}
