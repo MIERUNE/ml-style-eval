@@ -114,11 +114,20 @@ fn source_filter(input: &Json, state: Option<&Arc<Object>>) -> Result<Expression
         }]);
     }
     create(input, &json!({"type": "boolean"}), None, false)
-        .map(|mut expr| {
-            if expr.dependencies().contains(Dependencies::GLOBAL_STATE) {
+        .and_then(|mut expr| {
+            let deps = expr.dependencies();
+            if deps.intersects(Dependencies::CAMERA_FILTER_INPUTS | Dependencies::FEATURE_STATE) {
+                let message = if deps.contains(Dependencies::FEATURE_STATE) {
+                    "GeoJSON filters cannot use feature-state."
+                } else {
+                    crate::CAMERA_FILTER_ERROR
+                };
+                return Err(vec![ParseError { path: String::new(), message: message.into() }]);
+            }
+            if deps.contains(Dependencies::GLOBAL_STATE) {
                 expr.dynamic_defaults = state.cloned();
             }
-            expr
+            Ok(expr)
         })
         .map_err(|mut errors| {
             if crate::check_expression_depth(input).is_ok()
@@ -198,6 +207,10 @@ fn cluster_property(
                     errors.push(e);
                 }
             })?;
+        if expression.dependencies().intersects(Dependencies::CAMERA_FILTER_INPUTS) {
+            errors.push(ParseError { path: format!("[{index}]"), message: crate::CAMERA_FILTER_ERROR.into() });
+            return Err(());
+        }
         if expression.dependencies().intersects(Dependencies::ZOOM | Dependencies::FEATURE_STATE) {
             errors.push(ParseError {
                 path: format!("[{index}]"),

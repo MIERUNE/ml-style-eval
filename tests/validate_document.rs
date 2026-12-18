@@ -503,3 +503,54 @@ fn empty_image_source_still_requires_coordinates() {
     style["sources"]["s"] = json!({"type":"image"});
     assert!(Style::parse(style).is_err());
 }
+
+#[test]
+fn feature_state_is_a_paint_input_only_in_style_layers() {
+    let mut style = json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},
+        "layers":[{"id":"l","type":"line","source":"s",
+        "filter":["==",["feature-state","selected"],true],
+        "layout":{"line-sort-key":["number",["feature-state","sort"],1]},
+        "paint":{"line-width":["number",["feature-state","width"],1]}}]});
+    let errors = validate(&style);
+    expect(&errors, Error, Compilation, "layers[0].filter");
+    expect(&errors, Error, Compilation, r#"layers[0].layout["line-sort-key"]"#);
+    style["layers"][0].as_object_mut().unwrap().remove("filter");
+    style["layers"][0].as_object_mut().unwrap().remove("layout");
+    Style::parse(style).unwrap();
+}
+
+#[test]
+fn constant_declarations_require_literals() {
+    for (ty, section, key, literal) in [
+        ("fill", "paint", "fill-layer-blend", json!("normal")),
+        ("line", "paint", "line-layer-blend", json!("normal")),
+        ("raster", "paint", "raster-layer-blend", json!("normal")),
+        ("heatmap", "layout", "heatmap-geometry-mode", json!("point")),
+        ("fill-extrusion", "layout", "fill-extrusion-rounded-corner-distance", json!(0)),
+    ] {
+        let source =
+            if ty == "raster" { json!({"type":"raster","tiles":["x"]}) } else { json!({"type":"geojson","data":"x"}) };
+        let mut style = json!({"version":8,"sources":{"s":source},"layers":[{"id":"l","type":ty,"source":"s",section:{key:literal}}]});
+        Style::parse(style.clone()).unwrap();
+        for value in [json!(["literal", literal]), json!({"stops":[[0,literal]]})] {
+            style["layers"][0][section][key] = value;
+            expect(&validate(&style), Error, Compilation, &format!("layers[0].{section}[{key:?}]"));
+        }
+    }
+}
+
+#[test]
+fn source_expressions_cannot_read_camera_inputs() {
+    for op in ["pitch", "bearing", "distance-from-camera"] {
+        let style = json!({"version":8,"layers":[],"sources":{"s":{"type":"geojson","data":"points.json",
+            "filter":[">",[op],0],"cluster":true,"clusterProperties":{"n":[[op],[op]]}}}});
+        let errors = validate(&style);
+        for path in [
+            r#"sources["s"].filter"#,
+            r#"sources["s"].clusterProperties["n"][0]"#,
+            r#"sources["s"].clusterProperties["n"][1]"#,
+        ] {
+            expect(&errors, Error, Compilation, path);
+        }
+    }
+}
