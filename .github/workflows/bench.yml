@@ -37,6 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
+      passed: ${{ steps.compare.outputs.passed }}
       report: ${{ steps.compare.outputs.report }}
       changed: ${{ steps.compare.outputs.changed }}
     steps:
@@ -60,7 +61,7 @@ jobs:
         run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal --target wasm32-unknown-unknown
       - name: Test benchmark reporting
         working-directory: head
-        run: node --test scripts/bench.test.ts
+        run: node --test scripts/bench.test.ts scripts/auto-merge.test.mjs
       - name: Compare native benchmarks and WASM binary size
         id: compare
         working-directory: head
@@ -68,6 +69,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/bench.ts ../base
+
+  # The merge workflow requires a successful job. A skipped job leaves the
+  # comparison available for manual review without failing normal PR checks.
+  performance:
+    needs: [measure, wasm]
+    if: needs.measure.outputs.passed == 'true'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: echo "Native timings and compressed WASM sizes passed."
 
   # Only this job can write to the PR. It never checks out or runs the PR's code.
   comment:

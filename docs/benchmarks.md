@@ -36,7 +36,7 @@ GitHub Actions compares the PR's base and head commits on the same Linux runner.
 
 Each suite runs in 20 pairs of fresh processes, alternating which revision runs first. To keep the run short, each process takes one timed round after warm-up for expressions and colors, three rounds for spatial expressions and eleven for style compilation. Times are per operation. The change is the median of the 20 paired percentage changes, so it can differ from the percentage change between the two displayed medians.
 
-The report includes speedups and slowdowns with a median time change of at least 5% and an adjusted p-value of at most 0.05. It uses a two-sided exact sign test, excluding ties, with Holm correction across all native timing metrics. Regressions are informational.
+The report includes speedups and slowdowns with a median time change of at least 5% and an adjusted p-value of at most 0.05. It uses a two-sided exact sign test, excluding ties, with Holm correction across all native timing metrics. Regressions prevent automatic merging but leave the results available for manual review.
 
 The Actions summary and a single updated PR comment show the same results. When nothing qualifies, the workflow updates any previous comment and skips creating a new one. Fork and Dependabot PRs get the summary only.
 
@@ -46,6 +46,34 @@ To reproduce locally with Node.js 26, run these commands in the head checkout wi
 node --test scripts/bench.test.ts
 node scripts/bench.ts ../ml-style-vm-base
 ```
+
+### Automatic merging
+
+After CI and Benchmarks both succeed on the same head and base, the default
+branch workflow checks the PR again and merges only the tested head. Keep
+a PR in draft or apply the `no-auto-merge` label to hold it. Update a branch
+that has fallen behind main. Re-run CI or Benchmarks after clearing a hold.
+
+Eligible PRs target main from this repository. Human authors need write,
+maintain or admin access. Dependabot can update Cargo manifests and lockfiles.
+The GitHub Actions bot can update only the Style Spec files on a generated
+`automation/style-spec-<revision>` branch. Workflow, build script, automation,
+fuzz and benchmark changes require manual review, including Dependabot updates
+to Actions. Forks, unresolved change requests, failing or pending checks,
+and blocked merges also require attention.
+
+The performance job must succeed. Any reported native slowdown or a gzip
+increase of at least 1 KiB in either WASM mode holds the PR. A speedup cannot
+cancel a regression elsewhere. WASM evaluation must run successfully in both
+modes. Its runtime is logged without a base comparison. Missing comparisons
+and legacy harness runs do not qualify.
+
+GitHub may require a maintainer to approve workflow runs on bot-created PRs.
+The merge job uses the repository's built-in token, so a merge does not
+trigger the usual push workflows. See [GitHub workflow triggers](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+
+Run the policy and benchmark tests with
+`node --test scripts/auto-merge.test.mjs scripts/bench.test.ts`.
 
 ### Style compilation
 

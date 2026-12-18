@@ -210,16 +210,24 @@ export function report(results: Results, base = 'Base', head = 'Head', wasm?: Wa
             changed ||= format === 'gzip -4' && Math.abs(delta) >= 1024;
         }
     }
-    return { markdown: lines.join('\n') + '\n', changed };
+    // A missing comparison must never count as evidence for automatic merging.
+    const passed = suites.every(suite => Array.from(results.keys()).some(key => key.startsWith(`default/${suite}/`))) &&
+        !rows.some(row => row.delta > 0) &&
+        wasmModes.every(mode => {
+            const sizes = wasm?.filter(row => row.mode === mode && row.format === 'gzip -4');
+            return sizes?.length === 1 && sizes[0].base > 0 && sizes[0].head > 0 &&
+                sizes[0].head - sizes[0].base < 1024;
+        });
+    return { passed, markdown: lines.join('\n') + '\n', changed };
 }
 
 if (import.meta.main) {
     if (process.argv.length !== 3) throw new Error('Usage: node scripts/bench.ts <base-checkout>');
     const {results, wasm, legacy} = measure(resolve(process.argv[2]));
-    const {markdown: summary, changed} = report(results, process.env.BASE_SHA?.slice(0, 10), process.env.HEAD_SHA?.slice(0, 10), wasm);
+    const {markdown: summary, changed, passed} = report(results, process.env.BASE_SHA?.slice(0, 10), process.env.HEAD_SHA?.slice(0, 10), wasm);
     const markdown = legacy ? summary + '\nThe base uses its pre-migration benchmark harness. WASM size changes include the switch from dedicated renderer APIs to scans.\n' : summary;
     console.log(markdown);
     const {GITHUB_STEP_SUMMARY, GITHUB_OUTPUT} = process.env;
     if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, markdown);
-    if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `report=${JSON.stringify(markdown)}\nchanged=${changed}\n`);
+    if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `report=${JSON.stringify(markdown)}\nchanged=${changed}\npassed=${passed && !legacy}\n`);
 }
