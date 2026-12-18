@@ -1,5 +1,8 @@
 # ml-style-vm
 
+[![CI](https://github.com/MIERUNE/ml-style-vm/actions/workflows/ci.yml/badge.svg)](https://github.com/MIERUNE/ml-style-vm/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/MIERUNE/ml-style-vm/graph/badge.svg)](https://codecov.io/gh/MIERUNE/ml-style-vm)
+
 A bytecode virtual machine for [MapLibre Style Spec](https://maplibre.org/maplibre-style-spec/) expressions, written in Rust.
 
 Supports filters, layer properties, style validation, static analysis, and optimization.
