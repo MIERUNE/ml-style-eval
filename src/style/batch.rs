@@ -1,6 +1,7 @@
 //! Batch evaluation for caller-selected properties. The plan shares compiled
 //! programs. A scan owns the bindings and result storage for one worker.
 mod grouped;
+pub(crate) mod matcher;
 mod tiles;
 
 use super::{Key, Layer, Layout, Paint};
@@ -720,7 +721,7 @@ impl LayerPlan {
             environment: env.clone(),
             tile: None,
             plan: self,
-            tiles: tiles::TileCache::new(256 * 1024),
+            tiles: tiles::TileCache::new(DEFAULT_TILE_BUDGET),
             filter_zoom,
             filters: self.filters.worker(filter_zoom),
             matches: vec![false; self.filters.filter_count()],
@@ -729,6 +730,8 @@ impl LayerPlan {
         }
     }
 }
+
+const DEFAULT_TILE_BUDGET: usize = 256 * 1024;
 
 /// One worker's filter and output buffers.
 pub struct LayerScan<'a> {

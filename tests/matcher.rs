@@ -1,0 +1,202 @@
+use ml_style_vm::{Environment, EvalContext, Feature, GeometryType, Properties, Value, plan::Matcher, style::Style};
+use serde_json::json;
+
+#[test]
+fn owned_matches_follow_scalar_rules() {
+    let filters = [
+        json!(["==", ["get", "k"], 0]),
+        json!(["==", ["get", "k"], 0]),
+        json!(["==", ["get", "k"], "0"]),
+        json!(["==", ["get", "k"], false]),
+        json!(["==", ["get", "k"], null]),
+        json!(["all", ["has", "k"], ["==", ["get", "x"], "a"]]),
+    ];
+    let layers: Vec<_> = filters
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| json!({"id":format!("l{i}"),"type":"circle","source":"s","filter":f}))
+        .collect();
+    let doc =
+        Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},"layers":layers}))
+            .unwrap();
+    let m = Matcher::new(doc.layers()).unwrap();
+    let mut expected = vec![vec![]; doc.layers().len()];
+    let matches = {
+        let rows: Vec<_> = [
+            json!({"k":0,"x":"a"}),
+            json!({"k":-0.0}),
+            json!({"k":"0"}),
+            json!({"k":false}),
+            json!({"k":null,"x":"a"}),
+            json!({}),
+        ]
+        .iter()
+        .map(|v| match Value::from_json(v) {
+            Value::Object(o) => Properties::Object(o),
+            _ => panic!(),
+        })
+        .collect();
+        for (i, p) in rows.iter().enumerate() {
+            let f = Feature::new(p.clone()).with_geometry_type(GeometryType::Point);
+            for (s, l) in doc.layers().iter().enumerate() {
+                if l.filter().unwrap().evaluate(&EvalContext::at_zoom(14.).with_feature(&f)).is_truthy() {
+                    expected[s].push(i)
+                }
+            }
+        }
+        m.scan(&Environment::at_zoom(14.)).evaluate_many(&rows, |p| (p, GeometryType::Point))
+    };
+    drop(m);
+    for (s, v) in expected.iter().enumerate() {
+        assert_eq!(matches.features(s), v, "{s}");
+    }
+    assert_eq!(matches.union(), vec![0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn repeated_and_unique_classes() {
+    let layers:Vec<_>=(0..40).map(|n|json!({"id":format!("l{n}"),"type":"circle","source":"s","filter":["all",["==",["get","k"],n],["has","v"]]})).collect();
+    let doc =
+        Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},"layers":layers}))
+            .unwrap();
+    let m = Matcher::new(doc.layers()).unwrap();
+    for modulus in [4, 40, 65, 200] {
+        let rows: Vec<_> = (0..200)
+            .map(|i| {
+                let obj = if i % 5 == 0 { json!({"k":i%modulus}) } else { json!({"k":i%modulus,"v":null}) };
+                match Value::from_json(&obj) {
+                    Value::Object(o) => Properties::Object(o),
+                    _ => panic!(),
+                }
+            })
+            .collect();
+        let matches = m.scan(&Environment::at_zoom(14.)).evaluate_many(&rows, |p| (p, GeometryType::Point));
+        for n in 0..40 {
+            assert_eq!(matches.features(n), (0..200).filter(|i| i % modulus == n && i % 5 != 0).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn unfiltered_layers_empty_input_and_unsupported_filters() {
+    use ml_style_vm::style::CompiledLayers;
+    let layers = CompiledLayers::compile(&json!({"layers":[
+        {"id":"some","type":"circle","filter":["has","x"]},
+        {"id":"all","type":"circle"},
+        {"id":"ids","type":"circle","filter":["==",["id"],3]}
+    ]}))
+    .0;
+    let err = Matcher::new(&layers).err().unwrap();
+    assert_eq!(err.layer, 2);
+    assert!(err.dependencies.contains(ml_style_vm::analysis::Dependencies::FEATURE_ID));
+    let plan = Matcher::new(&layers[..2]).unwrap();
+    let mut scan = plan.scan(&Environment::at_zoom(0.));
+    let rows = [Feature::default(), Feature::default()];
+    for n in [0, 2, 1] {
+        let result = scan.evaluate_many(&rows[..n], |f| (&f.properties, GeometryType::Point));
+        assert!(result.features(0).is_empty());
+        assert_eq!(result.features(1), (0..n).collect::<Vec<_>>());
+        assert_eq!(result.union(), result.features(1));
+    }
+    let empty = Matcher::new([])
+        .unwrap()
+        .scan(&Environment::default())
+        .evaluate_many(&rows, |f| (&f.properties, GeometryType::Point));
+    assert!(empty.union().is_empty());
+}
+
+#[test]
+fn classification_preserves_signed_zero_type_and_presence() {
+    let filters =
+        [json!(["has", "k"]), json!(["==", ["geometry-type"], "Point"]), json!(["<", ["/", 1, ["get", "k"]], 0])];
+    let layers: Vec<_> = filters
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| json!({"id":format!("l{i}"),"type":"circle","source":"s","filter":f}))
+        .collect();
+    let doc =
+        Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},"layers":layers}))
+            .unwrap();
+    let plan = Matcher::new(doc.layers()).unwrap();
+    let mut rows = Vec::new();
+    for v in [json!({"k":0.}), json!({"k":-0.0}), json!({}), json!({"k":null}), json!({"k":0.})] {
+        let Value::Object(o) = Value::from_json(&v) else { unreachable!() };
+        for ty in [GeometryType::Point, GeometryType::Polygon] {
+            rows.push((Properties::Object(o.clone()), ty));
+        }
+    }
+    let result = plan.scan(&Environment::at_zoom(3.)).evaluate_many(&rows, |(p, k)| (p, *k));
+    assert_eq!(result.features(0), [0, 1, 2, 3, 6, 7, 8, 9]);
+    assert_eq!(result.features(1), [0, 2, 4, 6, 8]);
+    assert_eq!(result.features(2), [2, 3]);
+}
+
+#[test]
+fn concurrent_scans_keep_dictionaries_and_filter_zooms_separate() {
+    use ml_style_vm::TagTable;
+    use std::sync::{Arc, Barrier};
+    let layers:Vec<_>=(0..12).map(|i|json!({"id":format!("l{i}"),"type":"circle","source":"s","filter":["all",["has","k"],["<",["get","k"],i],["step",["zoom"],false,10,true,12,false]]})).collect();
+    let doc =
+        Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},"layers":layers}))
+            .unwrap();
+    let plan = Matcher::new(doc.layers()).unwrap();
+    let barrier = Barrier::new(4);
+    std::thread::scope(|scope| {
+        for w in 0..4 {
+            let (plan, barrier) = (&plan, &barrier);
+            scope.spawn(move || {
+                let data: Vec<_> = (0..2)
+                    .map(|j| {
+                        let table = Arc::new(TagTable::new(
+                            vec!["k".into()],
+                            (0..4).map(|k| Value::Number((j * 6 + k) as f64)).collect(),
+                            (0..64).flat_map(|i| [0, i % 4]).collect(),
+                        ));
+                        (0..64).map(|i| Properties::tags(table.clone(), i * 2..i * 2 + 2)).collect::<Vec<_>>()
+                    })
+                    .collect();
+                barrier.wait();
+                for i in 0..100 {
+                    let j = (i + w) % 2;
+                    let z = [9., 10., 11., 12., 14.][(i + w) % 5];
+                    let env = Environment::at_zoom(14.5).with_filter_zoom(z);
+                    let m = plan.scan(&env).evaluate_many(&data[j], |p| (p, GeometryType::Point));
+                    for l in 0..12 {
+                        let expected = (0..64).filter(|i| (10.0..12.0).contains(&z) && i % 4 + j * 6 < l);
+                        assert!(m.features(l).iter().copied().eq(expected));
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn mixed_storage_and_non_scalar_values_fall_back_without_losing_order() {
+    use ml_style_vm::{TagTable, style::CompiledLayers};
+    let layers = CompiledLayers::compile(&json!({"layers":[
+        {"id":"has","type":"circle","filter":["has","k"]},
+        {"id":"eq","type":"circle","filter":["==","k","a"]},
+        {"id":"both","type":"circle","filter":["all",["==",["get","k"],"a"],["has","v"]]}
+    ]}))
+    .0;
+    let plan = Matcher::new(&layers).unwrap();
+    let table = std::sync::Arc::new(TagTable::new(vec!["k".into()], vec![Value::from("a")], vec![0, 0]));
+    let object = |v| {
+        let Value::Object(o) = Value::from_json(&v) else { unreachable!() };
+        Properties::Object(o)
+    };
+    let rows =
+        [object(json!({"k":"a","v":true})), Properties::tags(table, 0..2), object(json!({"k":[1]})), object(json!({}))];
+    let mut scan = plan.scan(&Environment::default());
+    for input in [&rows[..], &rows[2..]] {
+        let matches = scan.evaluate_many(input, |p| (p, GeometryType::Point));
+        for (i, l) in layers.iter().enumerate() {
+            let expected = input.iter().enumerate().filter_map(|(n, p)| {
+                let f = Feature::new(p.clone()).with_geometry_type(GeometryType::Point);
+                l.filter().unwrap().evaluate(&EvalContext::at_zoom(0.).with_feature(&f)).is_truthy().then_some(n)
+            });
+            assert!(matches.features(i).iter().copied().eq(expected));
+        }
+    }
+}

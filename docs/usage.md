@@ -346,16 +346,41 @@ scan.evaluate_many(&features, |feature, layer, row| {
 }).unwrap();
 assert_eq!(hits, [(0, 0, Some(6.)), (1, 0, Some(6.))]);
 
-// Collect feature indices for each layer without evaluating paint.
+// Visit matches without evaluating paint.
 let filters = LayerPlan::filters_only(&layers);
 let mut by_layer = vec![Vec::new(); filters.layer_count()];
 filters.scan(&env).evaluate_many(&features, |feature, layer, _| {
     by_layer[layer].push(feature);
 }).unwrap();
 assert_eq!(by_layer[0], [0, 1]);
+
+// Retain feature indices for each layer after the scan ends.
+use ml_style_vm::{GeometryType, plan::Matcher};
+let matcher = Matcher::new(&layers).unwrap();
+let matches = matcher.scan(&env).evaluate_many(&features, |f| {
+    (&f.properties, GeometryType::LineString)
+});
+assert_eq!(matches.features(0), [0, 1]);
+assert!(matches.features(1).is_empty());
+assert_eq!(matches.union(), [0, 1]);
 ```
 
 The base layer passes the filter at tile zoom 12. Its width is 6 at display zoom 12.5. Without `with_filter_zoom(12.)`, the filter would run at 12.5 and exclude the layer.
+
+Use `Matcher` when the caller needs to revisit each layer's matches in feature
+order. The input slice can contain your own records. Return their properties
+and geometry type from the accessor, which may run more than once per record.
+The result owns its index lists and uses the layer order passed to `Matcher::new`.
+An unfiltered layer matches every feature. Select sources and visible layers first.
+
+Filters can read properties, geometry type and zoom. Construction reports the
+first unsupported layer and its dependencies. For IDs, coordinates or other
+inputs, use `LayerPlan::filters_only` with full features and the appropriate
+evaluation context. Use `LayerScan::evaluate_with_state` for feature state.
+
+A matcher can retain one 256 KiB tile cache between scans. Concurrent scans
+can evaluate independently when that cache is busy. Reuse requires matching
+display and filter zooms. Results do not borrow the cache or the input.
 
 The [MapLibre Style Spec](https://maplibre.org/maplibre-style-spec/layers/#filter) evaluates layer filters at integer zooms. For GL JS vector tiles, pass the tile's `overscaledZ` to `with_filter_zoom`. The display zoom alone cannot determine this value. Setting the geometry tile with `scan.set_tile` does not change the filter zoom.
 
