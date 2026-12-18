@@ -375,6 +375,19 @@ and geometry type from the accessor, which may run more than once per record.
 The result owns its index lists and uses the layer order passed to `Matcher::new`.
 An unfiltered layer matches every feature. Select sources and visible layers first.
 
+When working with a full compiled layer list, call `CompiledLayers::filter_groups()`
+once before transferring the layers to a renderer. This returns one optional group
+handle per layer. For each tile, evaluate one handle per distinct `group.index()`
+with `group.evaluate_many(&env, &features, parts)`, supplying only the features
+of that source and source layer. Read each member with `hits.features(group.slot())`.
+Slots remain stable across zooms and hidden members have empty results.
+Use the normal unfiltered or full-feature path for layers without a handle.
+
+Display zoom selects visible layers. Set `env.with_filter_zoom(tile_zoom)` for
+predicates that use tile zoom. The group reuses its last selection within the
+same zoom interval when visibility is input independent. Dynamic visibility
+is checked again on every call.
+
 Filters can read properties, geometry type and zoom. Construction reports the
 first unsupported layer and its dependencies. For IDs, coordinates or other
 inputs, use `LayerPlan::filters_only` with full features and the appropriate
