@@ -246,6 +246,15 @@ scan.evaluate_many(&features, &mut rows);
 assert_eq!(rows, [false, true, true, false]);
 ```
 
+If you maintain your own feature index or cache, use the analysis method that matches the decision you need to make.
+
+- **Can I skip this feature?** `filter_equality()` identifies a required comparison. Treat a missing property as null and use `Value::strict_eq`. Signed zeros compare equal and NaN never matches. If the comparison succeeds, check the full filter unless `exact` is true.
+- **Can I reuse a previous result?** `filter_inputs()` lists the properties and any geometry type needed for the same filter at fixed globals and filter zoom. Preserve the original inputs. For example, `has` can distinguish a missing property from null, and dividing by positive and negative zero can produce opposite infinities.
+
+If either method returns `None`, evaluate the filter normally for that decision.
+
+For a hash index, convert each required literal with `PropertyRef::from(equality.value).equality_key()`. Fall back to evaluation for literals without a key. Look up features with `properties.get(equality.key).unwrap_or(PropertyRef::Null).equality_key()`. Only compare keys when both are present. Keep the original property values for result caches.
+
 For MVT input, `Expression::scan()`, `PropValue::scan()`, and `FilterPlan::scan(&env)` keep dictionary mappings local to the caller. Create one scan per worker and reuse it across features. A change of dictionary rebuilds the mapping. For a single evaluation, call `evaluate` directly. `FilterPlan::evaluate_many` already uses local mappings.
 
 The plan selects active zoom steps before generating batch code. It also uses necessary conditions to skip impossible filters and, when enough filters require distinct values of a property, tests only the matching group and the common filters. `scan.dispatch_key()` reports that property. For per-feature state, use `scan.evaluate_with_state(feature, state, &mut results)`. The bulk operation evaluates features without feature state. `evaluate` returns the number of decisions made without individual evaluation.
@@ -336,6 +345,14 @@ scan.evaluate_many(&features, |feature, layer, row| {
     hits.push((feature, layer, row[0].as_f64()));
 }).unwrap();
 assert_eq!(hits, [(0, 0, Some(6.)), (1, 0, Some(6.))]);
+
+// Collect feature indices for each layer without evaluating paint.
+let filters = LayerPlan::filters_only(&layers);
+let mut by_layer = vec![Vec::new(); filters.layer_count()];
+filters.scan(&env).evaluate_many(&features, |feature, layer, _| {
+    by_layer[layer].push(feature);
+}).unwrap();
+assert_eq!(by_layer[0], [0, 1]);
 ```
 
 The base layer passes the filter at tile zoom 12. Its width is 6 at display zoom 12.5. Without `with_filter_zoom(12.)`, the filter would run at 12.5 and exclude the layer.
@@ -361,10 +378,10 @@ For spatial expressions, use `scan.set_tile(tile)` when the feature does
 not carry its own tile ID. Pass `None` to clear the fallback. The scan
 checks these inputs before emitting any rows.
 
-For batches of line features, `LayerScan::evaluate_many` can reuse matching layers and paint values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
+For filter-only plans and selected line paint properties, `LayerScan::evaluate_many` can reuse matching layers and any requested values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
 
 Use `plan.scan(&env).with_cache_budget(512 * 1024)` for a larger budget or `.with_cache_budget(0)` to disable cross-tile reuse. Reuse within a single batch remains enabled.
-An image lookup callback preserves the single-feature evaluation order.
+When a filter or selected property depends on image availability, a scan with an image lookup callback preserves single-feature evaluation order. Other plans can still batch features when the callback is present.
 
 The plan accepts one set of keys common to every selected layer. Build separate groups
 for different property selections. Property values are evaluated before any

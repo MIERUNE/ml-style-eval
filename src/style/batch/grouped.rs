@@ -1,4 +1,4 @@
-//! Reuse matching line layers and paint rows in feature order. Look up local
+//! Reuse matching layer indices and optional line paint rows in feature order. Look up local
 //! dictionary IDs first, then consult the scan's cache by attribute value.
 use super::*;
 use core::ops::Range;
@@ -22,7 +22,7 @@ impl GroupKeys {
         // overhead on small plans.
         if layers < 8
             || filters.is_empty()
-            || !(1..=6).contains(&keys.len())
+            || keys.len() > 6
             || !keys.iter().all(|key| {
                 matches!(
                     key,
@@ -80,6 +80,8 @@ impl LayerScan<'_> {
         let mut layers = Vec::new();
         let mut values = Vec::new();
         let width = self.plan.keys.len();
+        // Filter-only plans still store one layer index per matching row.
+        let max_rows = MAX_VALUES / width.max(1);
         let mut tile_key = Vec::new();
         self.tiles.prepare(ctx.environment.globals.zoom, self.filter_zoom);
         let mut sample = if features.len() >= 16 * SAMPLE { 2 * SAMPLE } else { SAMPLE };
@@ -120,10 +122,10 @@ impl LayerScan<'_> {
             let start = layers.len();
             let reusable = self.tiles.key(&mut tile_key, key[MAX_KEYS], &key[..names.0.len()], table);
             if reusable && let Some(hit) = self.tiles.get(&tile_key) {
-                for (&layer, row) in hit.layers.iter().zip(hit.values.chunks_exact(width)) {
-                    visit(i, layer, row);
+                for (j, &layer) in hit.layers.iter().enumerate() {
+                    visit(i, layer, &hit.values[j * width..(j + 1) * width]);
                 }
-                if values.len() + hit.values.len() + width > MAX_VALUES {
+                if layers.len() + hit.layers.len() >= max_rows {
                     return i + 1;
                 }
                 layers.extend_from_slice(&hit.layers);
@@ -132,12 +134,12 @@ impl LayerScan<'_> {
                 ctx.set_feature(feature);
                 self.evaluate_context(ctx, |layer, row| {
                     visit(i, layer, row);
-                    if values.len() + width <= MAX_VALUES {
+                    if layers.len() < max_rows {
                         layers.push(layer);
                         values.extend_from_slice(row);
                     }
                 });
-                if values.len() + width > MAX_VALUES {
+                if layers.len() >= max_rows {
                     return i + 1;
                 }
                 if reusable {
@@ -255,6 +257,39 @@ mod tests {
                 })
                 .unwrap();
                 assert_eq!(count, if expected.is_some() { SAMPLE * 8 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn filter_only_rows_replay_across_tables_and_resume_at_capacity() {
+        let layers: Vec<_> = (0..65)
+            .map(|i| {
+                json!({
+                    "id": alloc::format!("line-{i}"),"type":"line","source":"s",
+                    "filter":["has","w"]
+                })
+            })
+            .collect();
+        let doc = Style::parse_lenient(json!({"layers":layers}));
+        let plan = LayerPlan::filters_only(doc.layers());
+        assert_eq!(plan.layer_count(), 65);
+        for budget in [0, 256 * 1024] {
+            let mut scan = plan.scan(&Environment::at_zoom(12.)).with_cache_budget(budget);
+            for _ in 0..2 {
+                let fs = features(64, 1.);
+                let mut count = 0;
+                let prefix = scan.grouped_prefix(&mut EvalContext::at_zoom(12.), &fs, &mut |_, _, _| count += 1);
+                assert_eq!(prefix, MAX_VALUES.div_ceil(65));
+                assert_eq!(count, prefix * 65);
+                let mut rows = 0;
+                scan.evaluate_many(&fs, |i, layer, values| {
+                    assert!(values.is_empty());
+                    assert_eq!((i, layer), (rows / 65, rows % 65));
+                    rows += 1;
+                })
+                .unwrap();
+                assert_eq!(rows, fs.len() * 65);
             }
         }
     }

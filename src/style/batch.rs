@@ -607,6 +607,17 @@ pub struct LayerPlan {
 }
 
 impl LayerPlan {
+    /// Select matching layers without evaluating any properties.
+    /// Each match is visited in plan order with an empty value slice.
+    pub fn filters_only<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Self {
+        Self::new(layers, core::iter::empty::<Property>()).expect("no property keys to validate")
+    }
+
+    /// Number of input layers, including unfiltered layers and layers sharing a filter.
+    pub fn layer_count(&self) -> usize {
+        self.bindings.len()
+    }
+
     /// Select existing layers from a [`super::Style`], including incremental
     /// revisions. This shares their original programs without recompiling paint.
     ///
@@ -803,7 +814,7 @@ impl LayerScan<'_> {
 
     /// Visit matching layers in feature order, then plan order. The callback receives
     /// the feature index, layer index and values in requested property order.
-    /// For line paint, features may reuse matching layers and values when all
+    /// For filter-only plans and line paint, features may reuse matching layers and values when all
     /// relevant inputs agree. See [Self::with_cache_budget] for cross-tile reuse.
     ///
     /// # Errors
@@ -836,8 +847,8 @@ impl LayerScan<'_> {
     ) {
         let filter_zoom = self.filter_zoom;
         let width = self.plan.filters.filter_count();
-        // A lookup can observe the order of filter, property and visitor calls.
-        if width == 0 || local.environment.image_lookup.is_some() {
+        // Preserve call order with the visitor when a filter or selected property can query images.
+        if width == 0 || (local.environment.image_lookup.is_some() && self.plan.inputs.contains(D::AVAILABLE_IMAGES)) {
             for (i, feature) in features.iter().enumerate() {
                 local.set_feature(feature);
                 self.evaluate_context(&local, |layer, row| visit(i, layer, row));
@@ -895,6 +906,10 @@ impl LayerPlan {
         mut visit: impl FnMut(usize, &[Value]),
     ) {
         let width = self.keys.len();
+        if width == 0 {
+            self.selection.visit(matches, accepted, |row| visit(row, &[]));
+            return;
+        }
         let mut bound = None;
         self.selection.visit(matches, accepted, |row| {
             if filter_zoom.is_finite() && ctx.environment.globals.zoom.is_finite() {
@@ -909,6 +924,50 @@ impl LayerPlan {
             }
             visit(row, &properties.output);
         });
+    }
+}
+
+#[test]
+fn image_lookup_only_serializes_image_dependent_plans() {
+    use serde_json::json;
+    let features = ["cafe", "park"].map(|name| {
+        let props = crate::Object::from_iter([("icon".into(), Value::String(name.into()))]);
+        Feature::new(Properties::Object(Arc::new(props)))
+    });
+    for (icon, reads_images) in [
+        (json!("cafe"), false),
+        (json!("{icon}-11"), false),
+        (json!(["get", "icon"]), false),
+        (json!(["match", ["get", "icon"], "cafe", "cup", "tree"]), false),
+        (json!({"stops":[[0,"small"],[10,"large"]]}), false),
+        (json!(["image", ["get", "icon"]]), true),
+    ] {
+        let style = super::Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},
+            "layers":[{"id":"icons","type":"symbol","source":"s","filter":["has","icon"],
+                "layout":{"icon-image":icon}}]}))
+        .unwrap();
+        let plan = LayerPlan::new(style.layers(), [Layout::IconImage]).unwrap();
+        assert_eq!(plan.inputs.contains(D::AVAILABLE_IMAGES), reads_images, "{icon}");
+        let calls = core::cell::Cell::new(0);
+        let lookup = |name: &str| {
+            calls.set(calls.get() + 1);
+            name == "cafe"
+        };
+        let env = Environment::at_zoom(5.).with_image_lookup(&lookup);
+        let mut single = plan.scan(&env);
+        let mut expected = Vec::new();
+        for (i, feature) in features.iter().enumerate() {
+            single.evaluate(feature, |layer, row| expected.push((i, layer, row[0].to_json(), calls.get()))).unwrap();
+        }
+        assert_eq!(expected.len(), features.len());
+        calls.set(0);
+        let mut bulk = plan.scan(&env);
+        let mut actual = Vec::new();
+        bulk.evaluate_many(&features, |i, layer, row| actual.push((i, layer, row[0].to_json(), calls.get()))).unwrap();
+        assert_eq!(actual, expected, "{icon}");
+        assert_eq!(calls.get(), if reads_images { features.len() } else { 0 }, "{icon}");
+        // One filter and two object features use two match slots only on the batch path.
+        assert_eq!(bulk.matches.len(), if reads_images { 1 } else { features.len() }, "{icon}");
     }
 }
 

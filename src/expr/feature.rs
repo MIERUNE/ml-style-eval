@@ -204,7 +204,38 @@ impl<'a> From<&'a Value> for PropertyRef<'a> {
     }
 }
 
+/// Owned hash key for strict equality of scalar properties.
+/// Build keys with [`PropertyRef::equality_key`]. Equal keys can represent
+/// different inputs to arithmetic, so keep the original values for memoization.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EqualityKey(ScalarKey);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ScalarKey {
+    Null,
+    Boolean(bool),
+    Number(u64),
+    String(Arc<str>),
+}
+
 impl<'a> PropertyRef<'a> {
+    /// Build a key for [`Value::strict_eq`] comparisons of null, booleans,
+    /// numbers and strings. Signed zeros share a key. NaN and non-scalar
+    /// values return `None`. Fall back to ordinary evaluation for unsupported
+    /// literals. Two absent keys do not imply equality.
+    ///
+    /// For a filter's `get` comparison, map a missing property to [`Self::Null`]
+    /// before calling this method. Preserve presence separately for `has`.
+    pub fn equality_key(self) -> Option<EqualityKey> {
+        Some(EqualityKey(match self {
+            Self::Null => ScalarKey::Null,
+            Self::Bool(b) => ScalarKey::Boolean(b),
+            Self::Number(n) if !n.is_nan() => ScalarKey::Number(crate::hash::number_key(n)),
+            Self::String(s) => ScalarKey::String(s.to_shared()),
+            _ => return None,
+        }))
+    }
+
     /// Own the value, retaining shared strings and arrays.
     pub fn to_value(self) -> Value {
         match self {

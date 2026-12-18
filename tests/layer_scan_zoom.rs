@@ -6,6 +6,29 @@ use ml_style_vm::{
 use serde_json::json;
 
 #[test]
+fn filters_only_keeps_unfiltered_layers_and_duplicate_filter_slots() {
+    let layers = CompiledLayers::compile(&json!({"layers":[
+        {"id":"first","type":"line","filter":["<",["zoom"],12]},
+        {"id":"always","type":"fill"},
+        {"id":"last","ref":"first"}
+    ]}))
+    .0;
+    let plan = LayerPlan::filters_only(&layers);
+    assert_eq!(plan.layer_count(), 3);
+    let features = [ml_style_vm::Feature::default(), ml_style_vm::Feature::default()];
+    for (zoom, expected) in [(11., vec![0, 1, 2]), (12., vec![1])] {
+        let mut hits = vec![Vec::new(); features.len()];
+        plan.scan(&ml_style_vm::Environment::at_zoom(15.).with_filter_zoom(zoom))
+            .evaluate_many(&features, |feature, layer, values| {
+                assert!(values.is_empty());
+                hits[feature].push(layer);
+            })
+            .unwrap();
+        assert_eq!(hits, vec![expected; features.len()]);
+    }
+}
+
+#[test]
 fn tile_filter_and_display_paint_use_independent_zooms() {
     let style = json!({"version":8,"layers":[
         {"id":"roads","type":"line","source":"roads",
@@ -26,7 +49,7 @@ fn tile_filter_and_display_paint_use_independent_zooms() {
         let mut scan = plan.scan(&ctx.environment().clone().with_filter_zoom(tile));
         scan.evaluate(&feature, |_, values| results.push(values[0].as_f64().unwrap())).unwrap();
         assert_eq!(results, expected.as_slice());
-        // A lookup callback forces the ordered, one-feature-at-a-time fallback.
+        // An unused image lookup must not affect either zoom.
         for bulk_ctx in [&ctx, &EvalContext::at_zoom(display).with_image_lookup(&|_| false)] {
             let mut bulk = vec![];
             plan.scan(&bulk_ctx.environment().clone().with_filter_zoom(tile))

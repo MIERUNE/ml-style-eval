@@ -22,6 +22,69 @@ fn verify(plan: &FilterPlan, filters: &[Arc<Expression>], ctx: &mut EvalContext)
 }
 
 #[test]
+fn scalar_keys_follow_strict_equality_across_storage_types() {
+    use ml_style_vm::PropertyRef;
+    use std::collections::HashSet;
+
+    let values = [
+        Value::Null,
+        Value::Bool(false),
+        Value::Bool(true),
+        Value::Number(0.0),
+        Value::Number(-0.0),
+        Value::Number(1.0),
+        Value::Number(f64::INFINITY),
+        Value::Number(f64::NEG_INFINITY),
+        Value::String("0".into()),
+    ];
+    for a in &values {
+        let keys = HashSet::from([PropertyRef::from(a).equality_key().unwrap()]);
+        for b in &values {
+            assert_eq!(keys.contains(&PropertyRef::from(b).equality_key().unwrap()), a.strict_eq(b));
+        }
+        assert_eq!(
+            keys.contains(&PropertyRef::from("0").equality_key().unwrap()),
+            a.strict_eq(&Value::String("0".into()))
+        );
+    }
+    assert!(PropertyRef::Number(f64::NAN).equality_key().is_none());
+    for unsupported in [json!([]), json!({})] {
+        assert!(PropertyRef::from(&Value::from_json(&unsupported)).equality_key().is_none());
+    }
+}
+
+#[test]
+fn equality_can_reject_candidates_without_proving_a_match() {
+    let predicate = filter(json!(["all", ["==", ["get", "x"], 0], ["has", "y"]]));
+    let required = predicate.filter_equality().unwrap();
+    assert_eq!(required.key, "x");
+    assert!(!required.exact);
+    assert!(required.value.strict_eq(&Value::Number(-0.0)));
+    assert!(!required.value.strict_eq(&Value::String("0".into())));
+    let f = feature(json!({"x": -0.0}));
+    assert!(!predicate.evaluate(&EvalContext::default().with_feature(&f)).is_truthy());
+}
+
+#[test]
+fn filter_result_reuse_preserves_presence_and_signed_zero() {
+    let matches =
+        |expr: &Expression, props| expr.evaluate(&EvalContext::default().with_feature(&feature(props))).is_truthy();
+    let null = filter(json!(["==", ["get", "x"], null]));
+    let has = filter(json!(["has", "x"]));
+    assert!(null.filter_equality().unwrap().exact);
+    assert!(matches(&null, json!({})));
+    assert!(matches(&null, json!({"x": null})));
+    assert_eq!(has.filter_inputs().unwrap().properties, [Arc::from("x")]);
+    assert!(!matches(&has, json!({})));
+    assert!(matches(&has, json!({"x": null})));
+
+    let negative = filter(json!(["<", ["/", 1, ["number", ["get", "x"]]], 0]));
+    assert_eq!(negative.filter_inputs().unwrap().properties, [Arc::from("x")]);
+    assert!(!matches(&negative, json!({"x": 0.0})));
+    assert!(matches(&negative, json!({"x": -0.0})));
+}
+
+#[test]
 fn selected_steps_compile_even_with_unsupported_inactive_arms() {
     let a = filter(json!(["step", ["zoom"], [">", ["pitch"], 20], 12, ["has", "code"], 16, false]));
     let b =
