@@ -86,23 +86,50 @@ pub fn format_number(number: f64, options: &NumberFormatOptions) -> String {
 
 // Append the prefix and return the currency's default fraction digit count.
 fn append_currency(out: &mut String, code: &str) -> usize {
-    if code.eq_ignore_ascii_case("USD") {
-        out.push('$');
-    } else if code.eq_ignore_ascii_case("EUR") {
-        out.push('€');
-    } else if code.eq_ignore_ascii_case("JPY") {
-        out.push('¥');
-        return 0;
-    } else if code.eq_ignore_ascii_case("GBP") {
-        out.push('£');
-    } else {
-        out.extend(code.chars().map(|ch| ch.to_ascii_uppercase()));
-        out.push('\u{a0}');
-        if code.eq_ignore_ascii_case("KRW") {
-            return 0;
+    // en-US currency symbols and fraction digits from Intl.NumberFormat
+    // (ICU 78.3, CLDR 48). Only exceptions to the ISO code and two digits
+    // need entries. Normalize on the stack, including dynamic currency codes.
+    // Non-three-byte inputs take the same fallback as unknown codes.
+    let mut bytes: [u8; 3] = code.as_bytes().try_into().unwrap_or_default();
+    bytes.make_ascii_uppercase();
+    let symbol = match &bytes {
+        b"USD" => "$",
+        b"EUR" => "€",
+        b"JPY" => "¥",
+        b"GBP" => "£",
+        b"AUD" => "A$",
+        b"BRL" => "R$",
+        b"CAD" => "CA$",
+        b"CNY" => "CN¥",
+        b"HKD" => "HK$",
+        b"ILS" => "₪",
+        b"INR" => "₹",
+        b"KRW" => "₩",
+        b"MXN" => "MX$",
+        b"NZD" => "NZ$",
+        b"PHP" => "₱",
+        b"TWD" => "NT$",
+        b"VND" => "₫",
+        b"XAF" => "FCFA\u{a0}",
+        b"XCD" => "EC$",
+        b"XCG" => "Cg.\u{a0}",
+        b"XOF" => "F\u{202f}CFA\u{a0}",
+        b"XPF" => "CFPF\u{a0}",
+        b"XXX" => "¤",
+        _ => {
+            out.extend(code.chars().map(|ch| ch.to_ascii_uppercase()));
+            "\u{a0}"
         }
+    };
+    out.push_str(symbol);
+    match &bytes {
+        b"AFN" | b"ALL" | b"BIF" | b"CLP" | b"COP" | b"DJF" | b"GNF" | b"HUF" | b"IDR" | b"IQD" | b"IRR" | b"ISK"
+        | b"JPY" | b"KMF" | b"KPW" | b"KRW" | b"LAK" | b"LBP" | b"MGA" | b"MMK" | b"PKR" | b"PYG" | b"RWF" | b"SLL"
+        | b"SOS" | b"SYP" | b"UGX" | b"VND" | b"VUV" | b"XAF" | b"XOF" | b"XPF" | b"YER" => 0,
+        b"BHD" | b"JOD" | b"KWD" | b"LYD" | b"OMR" | b"TND" => 3,
+        b"CLF" | b"UYW" => 4,
+        _ => 2,
     }
-    2
 }
 
 fn append_unit(out: &mut String, unit: &str) {
@@ -214,6 +241,29 @@ mod tests {
     }
 
     #[test]
+    fn currency_symbols_and_minor_units() {
+        for (currency, expected) in [
+            ("krw", "-₩1,235"),
+            ("CNY", "-CN¥1,234.57"),
+            ("XOF", "-F\u{202f}CFA\u{a0}1,235"),
+            ("kWd", "-KWD\u{a0}1,234.568"),
+            ("CLF", "-CLF\u{a0}1,234.5678"),
+            ("zzz", "-ZZZ\u{a0}1,234.57"),
+        ] {
+            let mut options = NumberFormatOptions {
+                currency: Some(currency),
+                unit: None,
+                min_fraction_digits: None,
+                max_fraction_digits: None,
+            };
+            assert_eq!(format_number(-1234.5678, &options), expected);
+            options.max_fraction_digits = Some(1.);
+            options.min_fraction_digits = Some(1.);
+            assert!(format_number(-1234.5678, &options).ends_with("1,234.6"));
+        }
+    }
+
+    #[test]
     fn decimal_carry_and_affix_precedence() {
         let mut options = NumberFormatOptions {
             currency: Some("usd"),
@@ -223,7 +273,7 @@ mod tests {
         };
         assert_eq!(format_number(-999.995, &options), "-$1,000.00");
         options.currency = Some("krw");
-        assert_eq!(format_number(9.5, &options), "KRW\u{a0}10");
+        assert_eq!(format_number(9.5, &options), "₩10");
         options.currency = None;
         assert_eq!(format_number(12.5, &options), "12.5 mi");
         options.unit = Some("percent");

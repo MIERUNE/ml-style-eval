@@ -54,6 +54,7 @@ const SOURCE: u64 = schema!(
     "../geometry/mod.rs",
     "../global_state.rs",
     "../intl/collator.rs",
+    "../intl/number.rs",
     "../lib.rs",
     "../math.rs",
     "../property.rs",
