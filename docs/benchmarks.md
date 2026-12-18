@@ -55,12 +55,31 @@ a PR in draft or apply the `no-auto-merge` label to hold it. Update a branch
 that has fallen behind main. Re-run CI or Benchmarks after clearing a hold.
 
 Eligible PRs target main from this repository. Human authors need write,
-maintain or admin access. Dependabot can update Cargo manifests and lockfiles.
-The GitHub Actions bot can update only the Style Spec files on a generated
-`automation/style-spec-<revision>` branch. Workflow, build script, automation,
+maintain or admin access. Each commit must be verified by GitHub, with
+a trusted author and committer (including GitHub web edits). Unsigned
+commits remain eligible for manual review. Workflow, build script, automation,
 fuzz and benchmark changes require manual review, including Dependabot updates
 to Actions. Forks, unresolved change requests, failing or pending checks,
 and blocked merges also require attention.
+
+Both bot paths require a single commit on the tested base and a successful
+`verify-bot` job. The job runs the base revision's verifier and reads candidate
+files as Git blobs. It neither installs npm dependencies nor runs PR code.
+
+- Dependabot may update existing crates.io packages on a Cargo branch.
+  Only signed, stable patch and minor increases with unchanged dependency
+  sources and graph qualify. Major upgrades, ambiguous lockfile identities,
+  new packages and manifest changes beyond exact version values need review.
+- The Style Spec bot may update only the generated file set on its release
+  branch. The revision must advance on upstream main. The verifier compares
+  the reference, expression fixtures and generated files byte for byte using
+  upstream data and the base revision's generators. Changes to JS oracle
+  expectations beyond the version field require review.
+
+The [main ruleset](https://github.com/MIERUNE/ml-style-vm/rules/29929200)
+requires PRs, resolved conversations and up-to-date GitHub Actions checks.
+Keep its required check names in sync with changes to the CI matrix and
+benchmark jobs. Performance regressions block automatic merging only.
 
 The performance job must succeed. Any reported native slowdown or a gzip
 increase of at least 1 KiB in either WASM mode holds the PR. A speedup cannot
@@ -73,7 +92,8 @@ The merge job uses the repository's built-in token, so a merge does not
 trigger the usual push workflows. See [GitHub workflow triggers](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
 
 Run the policy and benchmark tests with
-`node --test scripts/auto-merge.test.mjs scripts/bench.test.ts`.
+`node --test scripts/auto-merge.test.mjs scripts/bench.test.ts` and
+`python3 scripts/verify-bot.test.py` (Python 3.11 or later).
 
 ### Style compilation
 

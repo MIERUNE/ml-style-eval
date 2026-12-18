@@ -11,10 +11,13 @@ function allowed(path) {
         !/(^|\/)(?:build\.rs|release-plz\.toml|rust-toolchain(?:\.toml)?)$/.test(path);
 }
 
-async function trusted(github, repo, pr, files) {
+async function trusted(github, repo, pr, files, commits) {
     const user = pr.user;
     if (user.type === 'Bot') {
-        if (user.login === 'dependabot[bot]') return pr.head.ref.startsWith('dependabot/') &&
+        if (commits.length !== 1 || commits[0].parents.length !== 1 ||
+            commits[0].parents[0].sha !== pr.base.sha || commits[0].author?.id !== user.id) return false;
+        if (user.login === 'dependabot[bot]') return pr.head.ref.startsWith('dependabot/cargo/') &&
+            commits[0].commit.verification.verified &&
             files.every(f => /^(?:cli\/)?Cargo\.(toml|lock)$/.test(f.filename) && f.status === 'modified');
         return user.login === 'github-actions[bot]' &&
             /^automation\/style-spec-[0-9a-f]{40}$/.test(pr.head.ref) &&
@@ -22,8 +25,18 @@ async function trusted(github, repo, pr, files) {
             files.every(f => specFiles.has(f.filename) && f.status === 'modified');
     }
     if (user.type !== 'User') return false;
-    const {data} = await github.rest.repos.getCollaboratorPermissionLevel({...repo, username: user.login});
-    return ['write', 'maintain', 'admin'].includes(data.permission);
+    const writers = new Set([user.login]);
+    for (const c of commits) {
+        if (!c.commit.verification.verified || c.author?.type !== 'User' || !c.committer) return false;
+        writers.add(c.author.login);
+        // GitHub signs web edits as web-flow on behalf of the authenticated author.
+        if (c.committer.login !== 'web-flow') writers.add(c.committer.login);
+    }
+    for (const username of writers) {
+        const {data} = await github.rest.repos.getCollaboratorPermissionLevel({...repo, username});
+        if (!['write', 'maintain', 'admin'].includes(data.permission)) return false;
+    }
+    return true;
 }
 
 function sameRevision(pr, ref) {
@@ -53,7 +66,9 @@ export async function autoMerge(github, context) {
         !allowed(file.filename) || (file.previous_filename && !allowed(file.previous_filename)))) {
         return 'Manual review required for these paths.';
     }
-    if (!await trusted(github, repo, pr, files)) return 'Author requires manual review.';
+    const commits = await github.paginate(pulls.listCommits, {...params, per_page: 100});
+    if (!commits.length || commits.length !== pr.commits || commits.at(-1).sha !== sha) return 'Incomplete commit history.';
+    if (!await trusted(github, repo, pr, files, commits)) return 'Author requires manual review.';
 
     // Require both workflows for this PR and base. A green workflow can still
     // contain skipped jobs, including the explicit performance signal.
@@ -67,9 +82,10 @@ export async function autoMerge(github, context) {
         const jobs = await github.paginate(actions.listJobsForWorkflowRun, {...repo, run_id: run.id, per_page: 100});
         const required = workflow_id === 'bench.yml' ? ['measure', 'WASM evaluation', 'performance'] :
             ['msrv', 'no-std', 'check', 'coverage', 'codecov', 'semver'];
+        if (workflow_id === 'bench.yml' && pr.user.type === 'Bot') required.push('verify-bot');
         if ((workflow_id === 'ci.yml' && jobs.filter(j => j.name.startsWith('test (')).length < 8) ||
             !required.every(name => jobs.some(j => j.name === name && j.conclusion === 'success')) ||
-            jobs.some(j => j.name !== 'comment' && j.conclusion !== 'success')) return workflow_id + ' incomplete.';
+            jobs.some(j => !['comment', 'verify-bot'].includes(j.name) && j.conclusion !== 'success')) return workflow_id + ' incomplete.';
     }
 
     const {data: comparison} = await repos.compareCommitsWithBasehead({
