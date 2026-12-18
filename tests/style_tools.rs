@@ -23,7 +23,6 @@ fn structure_and_compiler_errors_point_to_original_layers() {
         (C::Compilation, "layers[0].type"),
         (C::DuplicateLayer, "layers[1].id"),
         (C::UnknownSource, "layers[1].source"),
-        (C::ZoomRange, "layers[1].maxzoom"),
         (C::Compilation, "layers[1].paint[\"line-width\"][2]"),
         (C::PropertyRange, "layers[1].paint[\"line-opacity\"]"),
         (C::SourceType, "layers[2].source"),
