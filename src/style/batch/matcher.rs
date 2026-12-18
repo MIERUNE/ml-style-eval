@@ -135,11 +135,24 @@ impl MatcherScan<'_> {
             indices[row].extend(0..features.len());
         }
         for (key, map) in &m.by_key {
-            for (i, f) in features.iter().enumerate() {
-                if let Some(v) = parts(f).0.get(key).unwrap_or(PropertyRef::Null).equality_key()
-                    && let Some(&slot) = map.get(&v)
-                {
-                    indices[slot].push(i);
+            let lookup = |f: &T| {
+                let value = parts(f).0.get(key).unwrap_or(PropertyRef::Null).equality_key()?;
+                map.get(&value).copied()
+            };
+            // Hash each repeated dictionary value once, retaining the direct
+            // layer dispatch and original feature order for exact filters.
+            if let Some((ids, first)) = classify_tags(features, &parts, key) {
+                let hits: Vec<_> = first.into_iter().map(|i| lookup(&features[i])).collect();
+                for (i, id) in ids.into_iter().enumerate() {
+                    if let Some(slot) = hits[id] {
+                        indices[slot].push(i);
+                    }
+                }
+            } else {
+                for (i, f) in features.iter().enumerate() {
+                    if let Some(slot) = lookup(f) {
+                        indices[slot].push(i);
+                    }
                 }
             }
         }
@@ -195,8 +208,57 @@ fn class_inputs(layers: &[&Layer]) -> Option<FilterInputs> {
     (properties.len() <= MAX_KEYS).then_some(FilterInputs { properties, geometry_type })
 }
 
-// Object-backed inputs have no shared tag dictionary. Intern scalars locally,
-// preserving missing vs null and signed zeros. Fall back for non-scalar values.
+// Assign class IDs before constructing owned Features for the residual plan.
+fn classify_tags<T>(
+    features: &[T],
+    parts: &impl Fn(&T) -> (&Properties, GeometryType),
+    key: &str,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    // Bound scratch space even if a small selection references a large dictionary.
+    const MAX_DICTIONARY: usize = 8192;
+    const PREFIX: usize = 32;
+    if features.len() < PREFIX {
+        return None;
+    }
+    let Properties::Tags(tags) = parts(&features[0]).0 else { return None };
+    let table = tags.table();
+    let missing = table.values.len();
+    if missing > MAX_DICTIONARY || table.keys.len() > MAX_DICTIONARY {
+        return None;
+    }
+
+    // A name can occupy multiple slots. Match Properties::get: the last valid
+    // pair wins, and a missing property has its own class distinct from null.
+    let slots: Vec<_> = table.keys().map(|name| name == key).collect();
+    let mut seen = vec![usize::MAX; missing + 1];
+    let mut first = Vec::new();
+    let mut ids = Vec::with_capacity(features.len());
+    for (i, f) in features.iter().enumerate() {
+        let Properties::Tags(tags) = parts(f).0 else { return None };
+        if !alloc::sync::Arc::ptr_eq(table, tags.table()) {
+            return None;
+        }
+        let value = tags
+            .pairs()
+            .rev()
+            .find_map(|(k, v)| {
+                let v = v as usize;
+                (v < missing && slots.get(k as usize) == Some(&true)).then_some(v)
+            })
+            .unwrap_or(missing);
+        if seen[value] == usize::MAX {
+            seen[value] = first.len();
+            first.push(i);
+        }
+        ids.push(seen[value]);
+        // Require at least a quarter of the sample to reuse an earlier input.
+        if ids.len() == PREFIX && first.len() > PREFIX * 3 / 4 {
+            return None;
+        }
+    }
+    Some((ids, first))
+}
+
 fn classify<T>(
     features: &[T],
     parts: &impl Fn(&T) -> (&Properties, GeometryType),
@@ -206,6 +268,16 @@ fn classify<T>(
     if features.len() < 2 {
         return None;
     }
+    if matches!(parts(&features[0]).0, Properties::Tags(_)) {
+        let [key] = info.properties.as_slice() else { return None };
+        if info.geometry_type {
+            return None;
+        }
+        return classify_tags(features, parts, key);
+    }
+
+    // Object-backed inputs have no shared dictionary. Preserve missing vs null
+    // and signed zeros while interning scalars locally.
     #[derive(Hash, PartialEq, Eq)]
     enum Scalar<'a> {
         Null,
