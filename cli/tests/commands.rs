@@ -12,7 +12,10 @@ fn run(args: &[&str], input: &Value, code: i32) -> Value {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    process.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    // Invalid arguments can make the CLI exit before reading the style from stdin.
+    if let Err(err) = process.stdin.take().unwrap().write_all(input.to_string().as_bytes()) {
+        assert!(code == 2 && err.kind() == std::io::ErrorKind::BrokenPipe, "{err}");
+    }
     let output = process.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(code), "{}", String::from_utf8_lossy(&output.stderr));
     if code == 2 {
