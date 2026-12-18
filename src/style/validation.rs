@@ -224,7 +224,7 @@ impl Report {
         }
     }
 
-    fn properties(&mut self, section: &str, props: &J, context: &DeclarationContext<'_>, lint: Option<&Layer>) {
+    fn properties(&mut self, section: &str, props: &J, context: &DeclarationContext<'_>, layer: &Layer) {
         let Some(map) = props.as_object() else {
             self.error(Structure, format!("{}.{}", context.path, section), "Expected a property object.");
             return;
@@ -244,6 +244,20 @@ impl Report {
             }
             let path = || format!("{}.{section}[{key:?}]", context.path);
             let expression = crate::is_expression(v);
+            if rules[key]["constant"] == true && (expression || v.is_object()) {
+                self.error(Compilation, path(), "This property only accepts a literal value.");
+                continue;
+            }
+            if section == "layout"
+                && expression
+                && layer
+                    .data
+                    .layout
+                    .get(key.as_str())
+                    .is_some_and(|p| p.dependencies().contains(crate::Dependencies::FEATURE_STATE))
+            {
+                self.error(Compilation, path(), "Layout properties cannot use feature-state.");
+            }
             if let Some(spec) = literals::spec(context.ty, section, key) {
                 if v.is_object() {
                     legacy::check(self, spec, &rules[key], v, &path());
@@ -260,7 +274,7 @@ impl Report {
                 if !rule.is_null() {
                     literals::check_range(self, rule, v, path);
                 }
-            } else if let Some(layer) = lint {
+            } else if self.lint {
                 let prop = match section {
                     "layout" => layer.data.layout.get(key.as_str()),
                     _ => layer.data.paint.get(key.as_str()),
@@ -450,8 +464,17 @@ pub(super) fn check_with_cache<'a>(
         let context = DeclarationContext { path, ty, source, layout: get("layout"), paint: &layer["paint"] };
         for section in ["layout", "paint"] {
             if let Some(props) = layer.get(section) {
-                out.properties(section, props, &context, lint.then_some(program));
+                out.properties(section, props, &context, program);
             }
+        }
+        if layer.get("filter").is_some()
+            && program
+                .data
+                .filter
+                .as_ref()
+                .is_some_and(|e| e.dependencies().contains(crate::Dependencies::FEATURE_STATE))
+        {
+            out.error(Compilation, format!("{path}.filter"), "Layer filters cannot use feature-state.");
         }
         if lint {
             check_filter(&mut out, program, path);

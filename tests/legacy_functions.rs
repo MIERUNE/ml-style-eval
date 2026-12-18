@@ -71,3 +71,11 @@ fn conversion_rejects_invalid_parameters_and_invalid_generated_expressions() {
     }
     assert!(convert_function(&json!({"stops":[[0,"bad"],[1,"oops"]]}), &number_spec()).is_err());
 }
+
+#[test]
+fn template_tokens_distinguish_missing_and_explicit_null() {
+    let f = feature(json!({"x":null}));
+    assert_eq!(resolve_tokens(&f.properties, "{x}"), "null");
+    assert_eq!(resolve_tokens(&f.properties, "{missing}"), "");
+    assert_eq!(resolve_tokens(&f.properties, "{x}/{missing}"), "null/");
+}
