@@ -67,7 +67,7 @@ fn take_url(fields: &mut Map<String, Json>) -> Option<String> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ImageSource {
-    /// Location of the image resource. An omitted URL starts the source empty.
+    /// Location of the image resource. A source without one starts empty until the host sets an image.
     pub url: Option<String>,
     /// Longitude and latitude, clockwise from the top left.
     pub coordinates: [[f64; 2]; 4],
@@ -179,14 +179,31 @@ mod tests {
     }
 
     #[test]
-    fn listed_tiles_override_tilejson_templates_only() {
+    fn listed_tiles_override_a_tilejson_that_is_still_fetched() {
         let listed = tiled(json!({"type": "vector", "url": "/x.json", "tiles": ["/t/{z}/{x}/{y}"], "minzoom": null}));
         assert_eq!(listed.url.as_deref(), Some("/x.json"));
-        let merged = listed.tile_json(Some(&json!({"tiles":["other"], "minzoom":5})));
-        assert_eq!(merged.tiles, ["/t/{z}/{x}/{y}"]);
-        assert_eq!(merged.min_zoom, 5.);
         assert_eq!(listed.tile_json(None).tiles, ["/t/{z}/{x}/{y}"]);
-        assert_eq!(tiled(json!({"type": "vector", "url": "/x.json"})).url.as_deref(), Some("/x.json"));
+        // Only the document knows these limits. The style's templates still win.
+        let document = json!({"tiles": ["/other/{z}/{x}/{y}"], "minzoom": 3, "maxzoom": 9, "bounds": [1, 2, 3, 4]});
+        let merged = listed.tile_json(Some(&document));
+        assert_eq!(merged.tiles, ["/t/{z}/{x}/{y}"]);
+        assert_eq!((merged.min_zoom, merged.max_zoom), (3., 9.));
+        assert_eq!(merged.bounds, Some([1., 2., 3., 4.]));
+        assert_eq!(tiled(json!({"type": "vector", "tiles": ["/t/{z}/{x}/{y}"]})).url, None);
+    }
+
+    #[test]
+    fn image_sources_may_start_without_a_url() {
+        let corners = json!([[0, 1], [1, 1], [1, 0], [0, 0]]);
+        let Source::Image(empty) = Source::from_json(json!({"type": "image", "coordinates": corners})) else {
+            panic!()
+        };
+        assert_eq!((empty.url, empty.coordinates[1]), (None, [1., 1.]));
+        let Source::Image(image) = Source::from_json(json!({"type": "image", "url": "a.png", "coordinates": corners}))
+        else {
+            panic!()
+        };
+        assert_eq!(image.url.as_deref(), Some("a.png"));
     }
 
     #[test]

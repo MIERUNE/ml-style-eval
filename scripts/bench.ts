@@ -1,6 +1,6 @@
 // Run with Node.js 26 from a checkout of the pull request head.
 import {execFileSync} from 'node:child_process';
-import {appendFileSync, copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync, statSync, symlinkSync} from 'node:fs';
+import {appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, statSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {wasmEnv, wasmModes, type WasmMode} from './wasm-build.ts';
@@ -13,6 +13,8 @@ const headRoot = resolve(import.meta.dirname, '..');
 function prepare(root: string, dir: string) {
     mkdirSync(dir);
     for (const file of ['Cargo.toml', 'Cargo.lock']) copyFileSync(join(root, file), join(dir, file));
+    // Newer revisions include the CLI as a workspace member.
+    if (existsSync(join(root, 'cli', 'Cargo.toml'))) symlinkSync(join(root, 'cli'), join(dir, 'cli'), 'dir');
     // The head benchmarks import ml_style_vm even when the base package predates the rename.
     // Before the scan API migration, the equivalent workloads used EvalCtx and Document.
     const legacy = root !== headRoot && /\bEvalCtx\b/.test(readFileSync(join(root, 'src/lib.rs'), 'utf8'));

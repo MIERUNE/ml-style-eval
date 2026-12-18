@@ -335,3 +335,31 @@ fn script_support_is_checked_on_each_matching_path() {
     plan.evaluate_many(&EvalContext::default(), &batch, &mut rows);
     assert_eq!(rows, std::array::from_fn(|i| i < 64));
 }
+
+#[test]
+fn interleaved_masks_keep_row_positions_and_image_order() {
+    let mut expressions: Vec<_> = (0..70)
+        .map(|i| {
+            let key = if i % 2 == 0 { "unused" } else { "kind" };
+            Arc::new(compile_filter(&json!(["!=", ["get", key], i]), None).unwrap())
+        })
+        .collect();
+    for (i, name) in [(2, "z"), (45, "a")] {
+        expressions
+            .insert(i, Arc::new(compile_filter(&json!(["==", ["to-string", ["image", name]], name]), None).unwrap()));
+    }
+    let plan = FilterPlan::new(&expressions);
+    let batch = features(vec![Value::Number(1.), Value::Number(33.), Value::Number(69.)], 80);
+    check(&plan, &expressions, &batch, 14.);
+    let calls = std::cell::RefCell::new(Vec::new());
+    let lookup = |name: &str| {
+        calls.borrow_mut().push(name.to_owned());
+        true
+    };
+    let ctx = EvalContext::new(&batch[0]).with_image_lookup(&lookup);
+    let mut row = vec![false; expressions.len()];
+    plan.evaluate(&ctx, &mut row);
+    assert_eq!(*calls.borrow(), ["z", "a"]);
+    assert!(row[2] && row[45]);
+    assert!(!row[1]);
+}

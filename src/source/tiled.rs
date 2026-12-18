@@ -122,7 +122,8 @@ const TILE_FIELDS: [&str; 7] = ["tiles", "minzoom", "maxzoom", "scheme", "bounds
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct TiledSource {
-    /// TileJSON URL to fetch before applying any inline overrides, including `tiles`.
+    /// TileJSON document to fetch, including when the style also lists `tiles`.
+    /// Pass the document to [`Self::tile_json`], where fields set in the style take precedence.
     pub url: Option<String>,
     /// Feature ID selection from the vector style source, independent of TileJSON.
     pub promote_id: Option<PromoteId>,

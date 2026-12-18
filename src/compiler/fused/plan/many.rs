@@ -214,12 +214,51 @@ impl FilterWorker {
         features: &[Feature],
         visit: &mut impl FnMut(usize, &[bool]),
     ) -> usize {
+        let mut current = EvalContext { feature: None, ..ctx.clone() };
+        self.visit_cached_rows::<false, _>(
+            features,
+            |f| &f.properties,
+            |plan, cache, feature, row| {
+                current.set_feature(feature);
+                plan.evaluate_local(&current, row, Some(cache));
+            },
+            visit,
+        )
+    }
+
+    // A tag-cache hit only needs properties. Construct a temporary feature on a miss.
+    pub(crate) fn visit_matching_inputs<T>(
+        &mut self,
+        ctx: &EvalContext,
+        features: &[T],
+        parts: &impl Fn(&T) -> (&Properties, GeometryType),
+        visit: &mut impl FnMut(usize, &[bool]),
+    ) -> usize {
+        self.visit_cached_rows::<true, _>(
+            features,
+            |f| parts(f).0,
+            |plan, cache, item, row| {
+                let (properties, kind) = parts(item);
+                let feature = Feature::new(properties.clone()).with_geometry_type(kind);
+                plan.evaluate_local(&EvalContext { feature: Some(&feature), ..ctx.clone() }, row, Some(cache));
+            },
+            visit,
+        )
+    }
+
+    fn visit_cached_rows<'a, const BORROWED: bool, T>(
+        &mut self,
+        features: &'a [T],
+        properties: impl Fn(&'a T) -> &'a Properties,
+        mut evaluate_row: impl FnMut(&super::Interval, &mut super::ScanCache, &'a T, &mut [bool]),
+        visit: &mut impl FnMut(usize, &[bool]),
+    ) -> usize {
         let plan = &*self.plan;
         let width = plan.filter_count();
         if features.len() < SAMPLE || width > SHORT_ROW {
             return 0;
         }
-        let Properties::Tags(first) = &features[0].properties else { return 0 };
+        let Properties::Tags(first) = properties(&features[0]) else { return 0 };
         let table = first.table();
         let missing = table.values.len();
         let Some(inputs) = plan.batch_inputs.get_or_init(|| Inputs::collect(plan)) else { return 0 };
@@ -244,17 +283,21 @@ impl FilterWorker {
             scratch.pairs.clear();
             scratch.pairs.resize(MAX_ROWS, (u32::MAX, [false; SHORT_ROW]));
         }
-        let mut current = EvalContext { feature: None, ..ctx.clone() };
+        let mut misses = 0;
         for (i, feature) in features.iter().enumerate() {
-            let Properties::Tags(range) = &feature.properties else { return i };
+            // On high-cardinality inputs prefer a single contiguous feature buffer.
+            if BORROWED && stop_sampling(i, misses, width) {
+                return i;
+            }
+            let Properties::Tags(range) = properties(feature) else { return i };
             if !Arc::ptr_eq(range.table(), table) {
                 return i;
             }
             let Some(tags) = table.pairs(range.start, range.end) else { return i };
             let mut evaluate = || {
-                current.set_feature(feature);
                 let mut row = [false; SHORT_ROW];
-                plan.evaluate_local(&current, &mut row[..width], Some(&mut self.cache));
+                misses += 1;
+                evaluate_row(plan, &mut self.cache, feature, &mut row[..width]);
                 row
             };
             let row = if direct {
