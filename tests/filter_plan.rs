@@ -279,3 +279,28 @@ fn camera_distance_changes_between_filter_evaluations() {
         verify(&plan, &filters, &mut ctx);
     }
 }
+
+#[test]
+fn legacy_null_checks_require_a_present_property() {
+    let batch = [feature(json!({})), feature(json!({"x": null})), feature(json!({"x": 1}))];
+    let cases = [
+        (json!(["==", "x", null]), [false, true, false]),
+        (json!(["!=", "x", null]), [true, false, true]),
+        (json!(["in", "x", null, 1]), [false, true, true]),
+        (json!(["!in", "x", null, 1]), [true, false, false]),
+        (json!(["<=", "x", null]), [false, true, false]),
+        (json!([">=", "x", null]), [false, true, false]),
+        (json!(["==", ["get", "x"], null]), [true, true, false]),
+    ];
+    let filters = cases.each_ref().map(|(input, _)| Arc::new(filter(input.clone())));
+    assert!(!filters[0].filter_equality().is_some_and(|e| e.exact));
+    let plan = FilterPlan::new(&filters);
+    let mut results = vec![false; batch.len() * filters.len()];
+    plan.evaluate_many(&EvalContext::default(), &batch, &mut results);
+    for (i, f) in batch.iter().enumerate() {
+        for (j, (input, expected)) in cases.iter().enumerate() {
+            assert_eq!(filters[j].evaluate(&EvalContext::new(f)).is_truthy(), expected[i], "{input} feature {i}");
+            assert_eq!(results[i * filters.len() + j], expected[i], "{input} feature {i}");
+        }
+    }
+}

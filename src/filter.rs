@@ -112,6 +112,13 @@ fn comparison(operator: &str, key: &Json, value: Option<&Json>) -> Json {
     match key.as_str() {
         Some("$type") => Json::Array(vec![format!("filter-type-{operator}").into(), value]),
         Some("$id") => Json::Array(vec![format!("filter-id-{operator}").into(), value]),
+        // Legacy property reads return undefined for an absent key. An expression
+        // get returns null instead. Keep the presence guard inside any negation,
+        // so the VM, filter analysis and matchers all observe the same rule.
+        _ if value.is_null() && matches!(operator, "==" | "<=" | ">=") => {
+            let equal = Json::Array(vec!["filter-==".into(), key.clone(), value]);
+            Json::Array(vec!["all".into(), presence(key), equal])
+        }
         _ => Json::Array(vec![format!("filter-{operator}").into(), key.clone(), value]),
     }
 }
@@ -143,7 +150,8 @@ fn membership(key: &Json, candidates: &[Json]) -> Json {
     if matches!(target, Some("$id" | "$type")) {
         Json::Array(vec![operator.into(), list])
     } else {
-        Json::Array(vec![operator.into(), key.clone(), list])
+        let test = Json::Array(vec![operator.into(), key.clone(), list]);
+        if candidates.iter().any(Json::is_null) { Json::Array(vec!["all".into(), presence(key), test]) } else { test }
     }
 }
 
