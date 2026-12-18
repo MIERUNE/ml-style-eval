@@ -1,0 +1,3 @@
+[workspace]
+# Publish only after a release PR has been merged into main.
+release_always = false
