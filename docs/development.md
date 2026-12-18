@@ -45,7 +45,7 @@ Record optimizer behavior that the upstream reference tables cannot express in [
 ### CSS color keywords
 
 The [named color fixture](../tests/compatibility/named-colors.json) records RGBA bytes
-from MapLibre Style Spec 27.6.0 for all 148 CSS color names and `transparent`.
+from the [pinned Style Spec](../reference/style-spec.json) for all 148 CSS color names and `transparent`.
 The generator reads the names from the installed package and calls its
 `parseCssColor` for each expected value. Normal test runs use the checked-in fixture.
 
@@ -140,15 +140,28 @@ Set `FUZZ_TARGET=style` to fuzz the paths that evaluate many features or rewrite
 FUZZ_TARGET=style node scripts/fuzz.ts -max_total_time=600
 ```
 
-The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust. To refresh the checked-in data with Node.js, set `SPEC` to a local checkout of the upstream repository and run the following commands from the repository root.
+### Updating the Style Spec
+
+The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust.
+
+The **Refresh Style Spec** workflow checks the npm latest release on Mondays
+and on manual runs from main. It uses the release's gitHead for the upstream
+checkout and opens one draft PR per revision. Review the generated tables,
+new expression cases and validation changes before merging. The workflow runs
+the Rust tests itself and reports failures in the draft. If generation fails,
+inspect the failed run for upstream changes requiring manual support.
+The repository must allow GitHub Actions to create pull requests.
+
+To reproduce in a clean checkout, set `SPEC` to the upstream checkout at the
+[recorded revision](../reference/style-spec.json) and install its matching npm
+release with Node 26. The filter syntax corpus has its own GL JS pin and stays
+on the separate update procedure above.
 
 ```sh
-node scripts/collect-tests.ts "$SPEC/test/integration/expression/tests" > tests/expressions.json
-cp "$SPEC/src/reference/v8.json" reference/v8.json
-node scripts/gen-property-keys.ts reference/v8.json > src/keys.rs
-node scripts/validation-rules.ts reference/v8.json > src/style/rules.json
-node scripts/gen-compatibility.ts > src/style/compatibility.rs
-cargo test --locked
+version=$(node -p "require('./reference/style-spec.json').version")
+npm install --prefix target/oracle --ignore-scripts --no-save --package-lock=false "@maplibre/maplibre-gl-style-spec@$version"
+bash scripts/refresh-style-spec.sh "$SPEC" target/oracle/node_modules/@maplibre/maplibre-gl-style-spec
+cargo test --locked --workspace --all-features
 ```
 
 CI regenerates both tables and compares them with the checked-in files. The key generator checks the full list of layer types in `layer.type.values`. Add new kinds to `layerTypes` and review their layout, paint and source requirements before regenerating. The tests also check the generated property slots and evaluate the bundled examples for light, sky, terrain and projection.
@@ -156,7 +169,7 @@ CI regenerates both tables and compares them with the checked-in files. The key 
 ### Style validation fixtures
 
 The document tests compare field diagnostics with the local JavaScript validator
-from `@maplibre/maplibre-gl-style-spec` 27.6.0. The script checks the reference
+from the [pinned Style Spec](../reference/style-spec.json). The script checks the reference
 bytes before generating cases. Use the package directory that contains both
 `src/reference/v8.json` and the built entry point. Source names use bracket
 notation in Rust and dot notation in the upstream cases.
