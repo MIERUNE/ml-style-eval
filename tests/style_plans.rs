@@ -408,3 +408,38 @@ fn plan_compatibility_tracks_order_filters_constants_and_selected_programs() {
         assert!(!plan.is_compatible_with(updated.layers()), "{path}");
     }
 }
+
+#[test]
+fn script_support_observes_each_layer_and_visits_in_feature_order() {
+    let layers: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id":id, "type":"line", "source":"s",
+                "filter":["is-supported-script","filter"],
+                "paint":{"line-width":["case",["is-supported-script","paint"],2,1]}
+            })
+        })
+        .collect();
+    let style =
+        Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"roads.json"}},"layers":layers}))
+            .unwrap();
+    let plan = LayerPlan::new(style.layers(), [Paint::LineWidth]).unwrap();
+    let log = std::cell::RefCell::new(Vec::new());
+    let check = |s: &str| {
+        log.borrow_mut().push(s.to_owned());
+        true
+    };
+    let env = ml_style_vm::Environment::at_zoom(12.).with_supported_script(&check);
+    let features = [Feature::default(), Feature::default()];
+    let mut single = plan.scan(&env);
+    for f in &features {
+        single.evaluate(f, |_, _| log.borrow_mut().push("visit".into())).unwrap();
+    }
+    let expected = log.take();
+    for kind in ["filter", "paint", "visit"] {
+        assert_eq!(expected.iter().filter(|s| s.as_str() == kind).count(), 4);
+    }
+    plan.scan(&env).evaluate_many(&features, |_, _, _| log.borrow_mut().push("visit".into())).unwrap();
+    assert_eq!(log.take(), expected);
+}

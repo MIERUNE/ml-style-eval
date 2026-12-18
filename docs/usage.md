@@ -122,7 +122,7 @@ assert!(inputs.contains(D::FEATURE_PROPERTIES | D::GLOBAL_STATE));
 assert!(!inputs.intersects(D::GEOMETRY | D::FEATURE_ID));
 ```
 
-`Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The script support flag records a request for host capabilities, which the current evaluator assumes are available.
+`Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The `SUPPORTED_SCRIPT` flag marks expressions that can call the host’s script support check. Without a callback, `is-supported-script` returns true without evaluating its argument.
 
 Symbol filters can read `pitch` and `bearing` in degrees (both default to zero). For `distance-from-camera`, pass the symbol’s depth along the view direction relative to the map center with `Globals::with_distance_from_camera`. The ratio defaults to one, which applies everywhere on an unpitched map.
 
@@ -420,7 +420,7 @@ The layer plan selects a filter program when you create the scan. Scans in the s
 
 On native targets with `std`, workers can wait briefly for a cache lookup. Compilation happens outside the lock, so concurrent first scans can still build the same program. WebAssembly and `no_std` builds use nonblocking lookups.
 
-A scan owns a snapshot of its environment, including global state and image resources. Create a new scan when the display zoom or state changes. Image lookups still run in evaluation order on every check.
+A scan owns a snapshot of its environment, including global state and image resources. Create a new scan when the display zoom or state changes. Image lookups and script support checks still run in evaluation order on every check.
 
 Every layer must support every requested key. Construction returns a
 `LayerPlanError` identifying the layer and key for unavailable properties
@@ -691,6 +691,7 @@ The export pass folds numeric and boolean paint expressions that compile to fini
 - String comparison approximates search collation, with specific rules for German umlauts and Swedish letter order. Results can differ from the full locale data used by `Intl.Collator`.
 - For a property that may be absent, use `layer.paint_properties().get(name)`. Calling `layer.paint(name)` with an unknown key panics.
 - Internal hash tables use a fixed seed for reproducibility. They do not resist inputs crafted to cause hash collisions.
+- With an empty delimiter, `split` returns one string per Unicode scalar value. For example, `["split", "😀", ""]` yields `["😀"]`. JavaScript splits the same input into two UTF-16 surrogate halves, which Rust strings cannot represent separately.
 - Number formatting uses US grouping and decimal separators for all locales.
 
 ### Expression nesting
