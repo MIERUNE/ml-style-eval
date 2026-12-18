@@ -345,6 +345,14 @@ scan.evaluate_many(&features, |feature, layer, row| {
     hits.push((feature, layer, row[0].as_f64()));
 }).unwrap();
 assert_eq!(hits, [(0, 0, Some(6.)), (1, 0, Some(6.))]);
+
+// Collect feature indices for each layer without evaluating paint.
+let filters = LayerPlan::filters_only(&layers);
+let mut by_layer = vec![Vec::new(); filters.layer_count()];
+filters.scan(&env).evaluate_many(&features, |feature, layer, _| {
+    by_layer[layer].push(feature);
+}).unwrap();
+assert_eq!(by_layer[0], [0, 1]);
 ```
 
 The base layer passes the filter at tile zoom 12. Its width is 6 at display zoom 12.5. Without `with_filter_zoom(12.)`, the filter would run at 12.5 and exclude the layer.
@@ -370,10 +378,10 @@ For spatial expressions, use `scan.set_tile(tile)` when the feature does
 not carry its own tile ID. Pass `None` to clear the fallback. The scan
 checks these inputs before emitting any rows.
 
-For batches of line features, `LayerScan::evaluate_many` can reuse matching layers and paint values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
+For filter-only plans and selected line paint properties, `LayerScan::evaluate_many` can reuse matching layers and any requested values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
 
 Use `plan.scan(&env).with_cache_budget(512 * 1024)` for a larger budget or `.with_cache_budget(0)` to disable cross-tile reuse. Reuse within a single batch remains enabled.
-An image lookup callback preserves the single-feature evaluation order.
+When a filter or selected property depends on image availability, a scan with an image lookup callback preserves single-feature evaluation order. Other plans can still batch features when the callback is present.
 
 The plan accepts one set of keys common to every selected layer. Build separate groups
 for different property selections. Property values are evaluated before any

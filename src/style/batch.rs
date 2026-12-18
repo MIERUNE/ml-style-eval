@@ -607,6 +607,17 @@ pub struct LayerPlan {
 }
 
 impl LayerPlan {
+    /// Select matching layers without evaluating any properties.
+    /// Each match is visited in plan order with an empty value slice.
+    pub fn filters_only<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Self {
+        Self::new(layers, core::iter::empty::<Property>()).expect("no property keys to validate")
+    }
+
+    /// Number of input layers, including unfiltered layers and layers sharing a filter.
+    pub fn layer_count(&self) -> usize {
+        self.bindings.len()
+    }
+
     /// Select existing layers from a [`super::Style`], including incremental
     /// revisions. This shares their original programs without recompiling paint.
     ///
@@ -803,7 +814,7 @@ impl LayerScan<'_> {
 
     /// Visit matching layers in feature order, then plan order. The callback receives
     /// the feature index, layer index and values in requested property order.
-    /// For line paint, features may reuse matching layers and values when all
+    /// For filter-only plans and line paint, features may reuse matching layers and values when all
     /// relevant inputs agree. See [Self::with_cache_budget] for cross-tile reuse.
     ///
     /// # Errors
@@ -895,6 +906,10 @@ impl LayerPlan {
         mut visit: impl FnMut(usize, &[Value]),
     ) {
         let width = self.keys.len();
+        if width == 0 {
+            self.selection.visit(matches, accepted, |row| visit(row, &[]));
+            return;
+        }
         let mut bound = None;
         self.selection.visit(matches, accepted, |row| {
             if filter_zoom.is_finite() && ctx.environment.globals.zoom.is_finite() {
