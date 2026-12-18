@@ -586,7 +586,7 @@ For zoom-dependent color interpolation, the VM can select a branch once when the
 
 The VM can also select literal arrays and fixed image names. An explicit `image` checks `Environment::image_lookup` on each evaluation, falling back to `Environment::available_images` when no callback is set. Use `let lookup = |name: &str| sprites.contains_key(name);` and `ctx.with_image_lookup(&lookup)` before calling `property.evaluate(&ctx)` to query a sprite dictionary directly. An implicit conversion from a string leaves the image marked unavailable. Image fallbacks using `coalesce` retain the tree evaluator's handling of unavailable names.
 
-Style expressions read global state at evaluation time. For each key, the context takes precedence over the declared default. An explicit null overrides the default. To emulate GL JS `setGlobalStateProperty(name, null)`, remove the key from the override map before constructing the next snapshot. A key missing from both sources yields null.
+Style expressions read global state at evaluation time. For each key, the context takes precedence over the declared default. A key set to null in the context reads the declared default, as after GL JS `setGlobalStateProperty(name, null)`. A key without a value in either source yields null.
 
 For a `LayerPlan`, create a fresh scan when overrides change. Individual expression and property scans read the current context on each call.
 

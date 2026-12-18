@@ -243,7 +243,8 @@ fn merged_state(
     overrides: &serde_json::Map<String, J>,
 ) -> serde_json::Map<String, J> {
     let mut merged = defaults.clone();
-    merged.extend(overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
+    // A null override resets the key to its default.
+    merged.extend(overrides.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())));
     merged
 }
 
