@@ -1,0 +1,121 @@
+name: Refresh Style Spec
+
+'on':
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: refresh-style-spec
+
+jobs:
+  generate:
+    if: github.repository == 'MIERUNE/ml-style-vm' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      revision: ${{ steps.release.outputs.revision }}
+      version: ${{ steps.release.outputs.version }}
+      tests: ${{ steps.tests.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - id: release
+        run: |
+          npm view @maplibre/maplibre-gl-style-spec@latest version gitHead --json > "$RUNNER_TEMP/release.json"
+          node - "$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT" <<'JS'
+          const data = require(process.argv[2]);
+          const {version, gitHead} = Array.isArray(data) ? data[0] : data;
+          const pin = require('./reference/style-spec.json');
+          if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[0-9a-f]{40}$/.test(gitHead)) throw Error('Invalid release');
+          if (pin.version !== version || pin.revision !== gitHead) {
+              console.log('version=' + version);
+              console.log('revision=' + gitHead);
+          }
+          JS
+      - if: steps.release.outputs.revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: maplibre/maplibre-style-spec
+          ref: ${{ steps.release.outputs.revision }}
+          path: target/upstream
+          persist-credentials: false
+      - if: steps.release.outputs.revision
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          npm install --prefix target/oracle --ignore-scripts --no-save --package-lock=false "@maplibre/maplibre-gl-style-spec@$VERSION"
+          bash scripts/refresh-style-spec.sh target/upstream target/oracle/node_modules/@maplibre/maplibre-gl-style-spec
+          git diff --binary > "$RUNNER_TEMP/spec.patch"
+      - if: steps.release.outputs.revision
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: style-spec
+          path: ${{ runner.temp }}/spec.patch
+          if-no-files-found: error
+      - id: tests
+        if: steps.release.outputs.revision
+        continue-on-error: true
+        run: |
+          rustup toolchain install 1.100 --profile minimal
+          cargo +1.100 test --locked --workspace --all-features
+
+  propose:
+    needs: generate
+    if: needs.generate.outputs.revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.generate.outputs.version }}
+      REVISION: ${{ needs.generate.outputs.revision }}
+      TESTS: ${{ needs.generate.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: style-spec
+          path: ${{ runner.temp }}
+      # Never execute the upstream package or generated files with write access.
+      - run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+          branch="automation/style-spec-$REVISION"
+          existing=$(gh pr list --state all --head "$branch" --json number --jq '.[].number')
+          if [[ -n "$existing" ]]; then
+            exit 0
+          fi
+          git apply --index --include=reference/style-spec.json --include=reference/v8.json \
+            --include=tests/expressions.json --include=tests/compatibility/validation.json \
+            --include=tests/compatibility/named-colors.json --include=src/keys.rs \
+            --include=src/style/rules.json --include=src/style/compatibility.rs \
+            --include=docs/development.md --include=docs/compatibility.md "$RUNNER_TEMP/spec.patch"
+          if git diff --cached --quiet -- reference/style-spec.json; then exit 1; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          title="Update MapLibre Style Spec to $VERSION"
+          git switch -c "$branch"
+          git commit -m "$title"
+          remote=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [[ -z "$remote" ]]; then
+            git push origin "$branch"
+          else
+            # Retry a failed PR creation only if the branch still has exactly this tree.
+            git fetch origin "$branch"
+            git diff --exit-code --quiet HEAD FETCH_HEAD
+          fi
+          gh pr create --draft --base main --head "$branch" --title "$title" \
+            --body "Upstream https://github.com/maplibre/maplibre-style-spec/tree/$REVISION
+
+          Rust workspace tests ($TESTS) — $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          Review generated tables and compatibility fixtures before merging."
+        env:
+          GH_TOKEN: ${{ github.token }}
