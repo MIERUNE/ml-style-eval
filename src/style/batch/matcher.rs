@@ -181,7 +181,12 @@ impl MatcherScan<'_> {
                     }
                 }
             } else {
-                let input: Vec<_> = features.iter().map(make).collect();
+                let start = if scan.plan.group_keys.is_none() {
+                    visit_tag_prefix(scan, features, &parts, &m.slots, &mut indices)
+                } else {
+                    0
+                };
+                let input: Vec<_> = features[start..].iter().map(make).collect();
                 // Only zoom and feature inputs can vary. TileCache::prepare invalidates
                 // both zooms. Never hold a lock during evaluation or user callbacks.
                 let reuse = scan.plan.group_keys.is_some()
@@ -190,7 +195,10 @@ impl MatcherScan<'_> {
                 if reuse && let Some(cache) = try_lock(&m.warm).and_then(|mut slot| slot.take()) {
                     scan.tiles = cache;
                 }
-                scan.evaluate_many(&input, |i, s, _| indices[m.slots[s]].push(i)).expect("validated matcher inputs");
+                if !input.is_empty() {
+                    scan.evaluate_many(&input, |i, s, _| indices[m.slots[s]].push(start + i))
+                        .expect("validated matcher inputs");
+                }
                 if reuse
                     && let Some(mut slot) = try_lock(&m.warm)
                     && slot.is_none()
@@ -201,6 +209,26 @@ impl MatcherScan<'_> {
         }
         Matches { indices, rows: m.rows.clone(), len: features.len() }
     }
+}
+
+// Keep short-filter dispatch out of the grouped scan's hot path.
+#[inline(never)]
+fn visit_tag_prefix<T>(
+    scan: &mut LayerScan<'_>,
+    features: &[T],
+    parts: &impl Fn(&T) -> (&Properties, GeometryType),
+    slots: &[usize],
+    indices: &mut [Vec<usize>],
+) -> usize {
+    // A cache row with no hits is skipped, so all layers must have a filter.
+    if !matches!(&scan.plan.selection, super::LayerSelection::Direct(rows) if rows.iter().all(Option::is_some)) {
+        return 0;
+    }
+    let mut ctx = crate::EvalContext::from(&scan.environment);
+    ctx.set_zoom(scan.filter_zoom);
+    scan.filters.visit_matching_inputs(&ctx, features, parts, &mut |i, row| {
+        scan.plan.selection.visit(row, &mut scan.accepted, |s| indices[slots[s]].push(i));
+    })
 }
 
 fn class_inputs(layers: &[&Layer]) -> Option<FilterInputs> {

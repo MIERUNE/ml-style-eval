@@ -51,6 +51,32 @@ fn tagged_classes_follow_scalar_lookup_and_stop_at_dictionary_changes() {
 }
 
 #[test]
+fn two_key_tag_hits_resume_at_dictionary_and_object_boundaries() {
+    use ml_style_vm::TagTable;
+    use std::sync::Arc;
+
+    let style = Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"x"}},
+        "layers":[{"id":"a","type":"circle","source":"s","filter":["all",["has","class"],["has","rank"]]}]
+    }))
+    .unwrap();
+    let matcher = Matcher::new(style.layers().iter()).unwrap();
+    let mut input = Vec::new();
+    for name in ["rank", "other"] {
+        let table =
+            Arc::new(TagTable::new(vec!["class".into(), name.into()], vec![Value::Number(1.)], vec![0, 0, 1, 0]));
+        input.extend((0..64).map(|i| Properties::tags(table.clone(), 0..if i % 2 == 0 { 4 } else { 2 })));
+    }
+    input.push(Properties::default());
+    input.push(input[0].clone());
+    let env = Environment::at_zoom(14.);
+    let mut scan = matcher.scan(&env);
+    for _ in 0..2 {
+        let hits = scan.evaluate_many(&input, |p| (p, GeometryType::Point));
+        assert_eq!(hits.features(0), (0..64).step_by(2).chain([129]).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn owned_matches_follow_scalar_rules() {
     let filters = [
         json!(["==", ["get", "k"], 0]),
