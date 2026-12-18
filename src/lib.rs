@@ -100,7 +100,7 @@ pub mod analysis {
 
     pub use crate::compiler::{ExecutionPath, ExpressionInfo};
     pub use crate::constraints::FilterConstraints;
-    pub use crate::dependencies::Dependencies;
+    pub use crate::dependencies::{Dependencies, Scope};
     pub use crate::property_keys::PropertyKeys;
 }
 

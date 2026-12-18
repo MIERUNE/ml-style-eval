@@ -56,6 +56,63 @@ impl Dependencies {
 
     pub(crate) const CAMERA_FILTER_INPUTS: Self = Self(Self::PITCH.0 | Self::BEARING.0 | Self::DISTANCE_FROM_CAMERA.0);
 
+    /// Inputs shared by every feature of a frame: the camera, global state and sprite set.
+    pub const ENVIRONMENT_INPUTS: Self = Self(
+        Self::ZOOM.0
+            | Self::GLOBAL_STATE.0
+            | Self::AVAILABLE_IMAGES.0
+            | Self::SUPPORTED_SCRIPT.0
+            | Self::PITCH.0
+            | Self::BEARING.0,
+    );
+    /// Inputs that belong to one feature, including its state and its tile.
+    pub const FEATURE_INPUTS: Self = Self(
+        Self::FEATURE_PROPERTIES.0
+            | Self::FEATURE_ID.0
+            | Self::FEATURE_STATE.0
+            | Self::GEOMETRY_TYPE.0
+            | Self::GEOMETRY.0,
+    );
+    /// Inputs that vary within a feature: a position along a line, a heatmap or
+    /// elevation sample, a cluster reduction step or the depth of one symbol.
+    pub const SAMPLE_INPUTS: Self = Self(
+        Self::LINE_PROGRESS.0
+            | Self::HEATMAP_DENSITY.0
+            | Self::ELEVATION.0
+            | Self::ACCUMULATED.0
+            | Self::DISTANCE_FROM_CAMERA.0,
+    );
+
+    /// The narrowest context that determines the result. A result can be kept
+    /// for as long as the inputs of its scope, and of every wider scope, stay the same.
+    ///
+    /// Intersect with [`Self::ENVIRONMENT_INPUTS`] or [`Self::FEATURE_INPUTS`] to
+    /// find which inputs of that scope to compare.
+    ///
+    /// ```
+    /// use ml_style_vm::{analysis::{Dependencies as D, Scope}, compile_expression};
+    /// use serde_json::json;
+    ///
+    /// let spec = json!({"type": "number"});
+    /// let width = json!(["interpolate", ["linear"], ["zoom"], 5, 1, 10, ["get", "width"]]);
+    /// let inputs = compile_expression(&width, &spec, None).unwrap().dependencies();
+    /// assert_eq!(inputs.scope(), Scope::Feature);
+    /// // Keep the value per feature and evaluate again when the zoom changes.
+    /// assert_eq!(inputs & D::ENVIRONMENT_INPUTS, D::ZOOM);
+    /// assert_eq!(inputs & D::FEATURE_INPUTS, D::FEATURE_PROPERTIES);
+    /// ```
+    pub const fn scope(self) -> Scope {
+        if self.intersects(Self::SAMPLE_INPUTS) {
+            Scope::Sample
+        } else if self.intersects(Self::FEATURE_INPUTS) {
+            Scope::Feature
+        } else if self.intersects(Self::ENVIRONMENT_INPUTS) {
+            Scope::Environment
+        } else {
+            Scope::Constant
+        }
+    }
+
     /// Whether evaluation requires no external inputs.
     pub const fn is_empty(self) -> bool {
         self.0 == 0
@@ -72,9 +129,7 @@ impl Dependencies {
     }
 
     pub(crate) fn feature_constant(self) -> bool {
-        !self.intersects(
-            Self::FEATURE_PROPERTIES | Self::FEATURE_ID | Self::FEATURE_STATE | Self::GEOMETRY_TYPE | Self::GEOMETRY,
-        )
+        !self.intersects(Self::FEATURE_INPUTS)
     }
 
     // The parser also uses this table before folding a node with constant operands.
@@ -122,6 +177,29 @@ impl core::ops::BitOr for Dependencies {
     }
 }
 
+impl core::ops::BitAnd for Dependencies {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self {
+        Self(self.0 & rhs.0)
+    }
+}
+
+/// How widely one evaluated result can be shared, from widest to narrowest.
+/// See [`Dependencies::scope`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    /// No external inputs. The result never changes.
+    Constant,
+    /// Only [`Dependencies::ENVIRONMENT_INPUTS`]. One result serves every feature of a frame.
+    Environment,
+    /// Reads [`Dependencies::FEATURE_INPUTS`]. One result serves a feature until
+    /// that feature or an environment input it reads changes.
+    Feature,
+    /// Reads [`Dependencies::SAMPLE_INPUTS`]. Evaluate for every sample.
+    Sample,
+}
+
 // Both endpoint caches require the curve input to be the only zoom read.
 // Count it during dependency analysis, which visits let bindings once and
 // does not follow references back through var.
@@ -149,3 +227,30 @@ impl InputAnalysis {
 
 #[cfg(feature = "archive")]
 wrapper!(Dependencies);
+
+#[cfg(test)]
+mod tests {
+    use super::{Dependencies as D, Scope};
+
+    #[test]
+    fn every_input_belongs_to_exactly_one_scope() {
+        let scopes = [D::ENVIRONMENT_INPUTS, D::FEATURE_INPUTS, D::SAMPLE_INPUTS];
+        for bit in 0..u16::BITS {
+            let input = D(1 << bit);
+            assert_eq!(scopes.iter().filter(|scope| scope.contains(input)).count(), 1, "bit {bit}");
+        }
+    }
+
+    #[test]
+    fn the_narrowest_input_decides_the_scope() {
+        assert_eq!(D::default().scope(), Scope::Constant);
+        assert_eq!((D::ZOOM | D::GLOBAL_STATE).scope(), Scope::Environment);
+        assert_eq!(D::AVAILABLE_IMAGES.scope(), Scope::Environment);
+        assert_eq!((D::ZOOM | D::FEATURE_STATE).scope(), Scope::Feature);
+        assert_eq!(D::GEOMETRY_TYPE.scope(), Scope::Feature);
+        assert_eq!((D::FEATURE_PROPERTIES | D::LINE_PROGRESS).scope(), Scope::Sample);
+        assert_eq!((D::PITCH | D::DISTANCE_FROM_CAMERA).scope(), Scope::Sample);
+        assert!(Scope::Constant < Scope::Environment && Scope::Feature < Scope::Sample);
+        assert_eq!((D::ZOOM | D::FEATURE_ID) & D::FEATURE_INPUTS, D::FEATURE_ID);
+    }
+}

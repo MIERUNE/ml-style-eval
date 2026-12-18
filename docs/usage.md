@@ -107,6 +107,8 @@ assert!(!inputs.intersects(D::GEOMETRY | D::FEATURE_ID));
 
 `Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The script support flag records a request for host capabilities, which the current evaluator assumes are available.
 
+`Dependencies::scope()` tells a host how long one result can be kept. `Scope::Environment` results serve every feature of a frame, `Scope::Feature` results serve one feature, and `Scope::Sample` results must be evaluated for every sample. Intersect the dependencies with `Dependencies::ENVIRONMENT_INPUTS` to find which camera, global state or sprite changes invalidate a kept result. For example, a `text-field` that reads only properties has no environment inputs, so its text can be stored with the tile and reused across zooms.
+
 Symbol filters can read `pitch` and `bearing` in degrees (both default to zero). For `distance-from-camera`, pass the symbol’s depth along the view direction relative to the map center with `Globals::with_distance_from_camera`. The ratio defaults to one, which applies everywhere on an unpitched map.
 
 Standalone filters accept all three operators. `StyleCompiler` rejects them in other layer filters and in paint or layout properties. Include each input reported by `Dependencies::PITCH`, `Dependencies::BEARING` or `Dependencies::DISTANCE_FROM_CAMERA` in any filter cache key. Relative depth can vary between symbols in the same view.
