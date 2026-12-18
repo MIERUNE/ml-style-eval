@@ -71,11 +71,9 @@ fn observations(doc: &Style, features: &[Feature]) -> Vec<(String, bool, bool, u
 
 #[cfg(feature = "archive")]
 fn restored(style: &Style) -> Style {
-    use ml_style_vm::archive::{Archive, ArchiveBuilder};
-    let mut builder = ArchiveBuilder::default();
-    builder.document(style).unwrap();
-    let bytes = builder.finish().to_bytes().unwrap();
-    Archive::from_bytes(&bytes).unwrap().restore().unwrap().document.unwrap()
+    use ml_style_vm::archive::Archive;
+    let bytes = style.to_archive().unwrap().to_bytes().unwrap();
+    Style::from_archive(Archive::from_bytes(&bytes).unwrap()).unwrap()
 }
 
 proptest! {
