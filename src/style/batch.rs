@@ -140,10 +140,10 @@ impl PropertyPlan {
                 continue;
             };
             let mut memo = Memo::None;
-            // Array and object identity can be observable. Image callbacks must
+            // Array and object identity can be observable. Host callbacks must
             // run for every evaluation, even when the program is shared.
             if matches!(expr.expr.ty, Type::Number | Type::Boolean | Type::String | Type::Color)
-                && !expr.dependencies().contains(D::AVAILABLE_IMAGES)
+                && !expr.dependencies().intersects(D::HOST_CALLBACKS)
             {
                 let next = programs.len();
                 let index = *shared.entry(Arc::as_ptr(expr)).or_insert(next);
@@ -640,8 +640,8 @@ impl LayerPlan {
                 inputs = inputs | filter.dependencies();
             }
             let slot = layer.data.filter.as_ref().map(|f| {
-                // Each layer must observe its own image lookup, even for a shared filter.
-                if f.dependencies().contains(D::AVAILABLE_IMAGES) {
+                // Each layer must observe its own host callbacks, even for a shared filter.
+                if f.dependencies().intersects(D::HOST_CALLBACKS) {
                     filters.push(f.clone());
                     return filters.len() - 1;
                 }
@@ -850,8 +850,12 @@ impl LayerScan<'_> {
     ) {
         let filter_zoom = self.filter_zoom;
         let width = self.plan.filters.filter_count();
-        // Preserve call order with the visitor when a filter or selected property can query images.
-        if width == 0 || (local.environment.image_lookup.is_some() && self.plan.inputs.contains(D::AVAILABLE_IMAGES)) {
+        // Preserve call order with the visitor when a filter or selected property can call the host.
+        let env = &local.environment;
+        if width == 0
+            || (env.image_lookup.is_some() && self.plan.inputs.contains(D::AVAILABLE_IMAGES))
+            || (env.supported_script.is_some() && self.plan.inputs.contains(D::SUPPORTED_SCRIPT))
+        {
             for (i, feature) in features.iter().enumerate() {
                 local.set_feature(feature);
                 self.evaluate_context(&local, |layer, row| visit(i, layer, row));
@@ -1111,4 +1115,36 @@ fn property_rows_follow_dictionary_changes_and_skip_feature_state() {
         assert_eq!(scan.evaluate_with_state(&f, &state)[1].as_f64(), Some(blur));
     }
     assert!(scan.cache.values.is_empty());
+}
+
+#[test]
+fn script_support_observes_the_visitor_and_the_scan_environment() {
+    use serde_json::json;
+    let style = super::Style::parse(json!({"version":8,"sources":{"s":{"type":"geojson","data":"points.json"}},
+        "layers":[{"id":"names","type":"symbol","source":"s","filter":["is-supported-script","東京"],
+            "layout":{"text-size":["case",["is-supported-script","العربية"],20,10]}}]}))
+    .unwrap();
+    let plan = LayerPlan::new(style.layers(), [Layout::TextSize]).unwrap();
+    let features = [Feature::default(), Feature::default(), Feature::default()];
+    let count = core::cell::Cell::new(0);
+    let check = |s: &str| match s {
+        "東京" => count.get() < 2,
+        "العربية" => count.get() == 1,
+        _ => panic!("unexpected text"),
+    };
+    let env = Environment::default().with_supported_script(&check);
+    let mut sizes = Vec::new();
+    plan.scan(&env)
+        .evaluate_many(&features, |i, _, row| {
+            assert_eq!(i, count.get());
+            sizes.push(row[0].as_f64().unwrap());
+            count.set(i + 1);
+        })
+        .unwrap();
+    assert_eq!(sizes, [10., 20.]);
+    let mut defaults = Vec::new();
+    plan.scan(&Environment::default())
+        .evaluate_many(&features, |_, _, row| defaults.push(row[0].as_f64().unwrap()))
+        .unwrap();
+    assert_eq!(defaults, [20.; 3]);
 }

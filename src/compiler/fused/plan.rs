@@ -309,9 +309,9 @@ impl Interval {
         let bounds: Vec<_> = filters
             .iter()
             .map(|f| {
-                // Image callbacks can change between calls. Keep these filters in
+                // Host callbacks can change between calls. Keep these filters in
                 // input order, even if a later condition proves they cannot match.
-                if f.dependencies().contains(Dependencies::AVAILABLE_IMAGES) {
+                if f.dependencies().intersects(Dependencies::HOST_CALLBACKS) {
                     FilterConstraints::unrestricted(&domain)
                 } else {
                     f.filter_constraints(domain.clone())
@@ -371,7 +371,7 @@ impl Group {
     fn compile(&mut self, filters: &[Arc<Expression>], zoom: f64, unique: impl Fn(usize) -> bool) {
         let eligible = |i: &usize| {
             unique(*i)
-                && !filters[*i].dependencies().contains(Dependencies::AVAILABLE_IMAGES)
+                && !filters[*i].dependencies().intersects(Dependencies::HOST_CALLBACKS)
                 && FilterBatch::can_specialize(&filters[*i])
         };
         self.indices.sort_by_key(|i| !eligible(i));

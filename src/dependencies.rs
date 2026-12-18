@@ -44,8 +44,9 @@ impl Dependencies {
     pub const ACCUMULATED: Self = Self(1 << 10);
     /// Image availability in the current sprite set.
     pub const AVAILABLE_IMAGES: Self = Self(1 << 11);
-    /// Host script support. The current evaluator assumes all scripts are supported.
+    /// Host script support. Defaults to supported when the host supplies no callback.
     pub const SUPPORTED_SCRIPT: Self = Self(1 << 12);
+    pub(crate) const HOST_CALLBACKS: Self = Self(Self::AVAILABLE_IMAGES.0 | Self::SUPPORTED_SCRIPT.0);
     /// Camera pitch in degrees.
     pub const PITCH: Self = Self(1 << 13);
     /// Camera bearing in degrees.

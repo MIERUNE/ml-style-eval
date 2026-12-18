@@ -21,13 +21,30 @@ For that path, use `layer.prepare_properties(keys)` or `property.scan()`. When c
 include the cost of selecting features only if the renderer needs to do it.
 
 `Globals` holds zoom, pitch, bearing, relative symbol depth and global state. An `Environment` adds
-image resources and an optional filter zoom. Use `EvalContext::from(&env)` for
+image resources, script support and an optional filter zoom. Use `EvalContext::from(&env)` for
 individual evaluations and single-expression scans. Filter, property and layer
 plans bind the environment once with `plan.scan(&env)`. Pass the feature to
 `scan.evaluate` or the feature and its state to `scan.evaluate_with_state`.
 Filter and layer scans honor `env.filter_zoom` for filters. Properties use the
 display zoom. Changing the original environment leaves existing scans intact.
-A borrowed image lookup can still return different answers on successive calls.
+Borrowed callbacks can still return different answers on successive calls.
+
+For `is-supported-script`, supply a function that checks whether your text
+engine can render the entire string legibly. The host can account for the
+shaping engine and any loaded plugins. The default accepts all strings.
+
+```rust
+use ml_style_vm::{Environment, EvalContext, compile_expression};
+use serde_json::json;
+
+let expr = compile_expression(&json!(["is-supported-script", "東京"]), &json!({"type":"boolean"}), None).unwrap();
+// Example host with ASCII-only text support.
+let env = Environment::default().with_supported_script(&str::is_ascii);
+assert_eq!(expr.evaluate(&EvalContext::from(&env)).to_json(), json!(false));
+```
+
+For direct evaluation, `EvalContext::with_supported_script` accepts the same
+callback. If the renderer caches labels, invalidate them when support changes.
 
 Set sample inputs (`line_progress`, `heatmap_density`, `elevation` and
 `accumulated`) on the individual context or property scan before each sample.
@@ -304,9 +321,9 @@ program results within a row and caches zoom-only results at the prepared zoom.
 For MVT features it can reuse single-attribute results and entire rows when
 the same combination of attributes recurs. Each scan keeps a bounded cache
 and clears it when the tag dictionary changes. Expressions that read
-feature state, geometry or image availability prevent whole-row reuse.
+feature state, geometry, image availability or script support prevent whole-row reuse.
 Create a new scan for a different
-zoom, global state or image lookup. Use `scan.evaluate_with_state(&feature, &state)`
+zoom, global state or host callbacks. Use `scan.evaluate_with_state(&feature, &state)`
 for per-feature state and `scan.set_tile(tile)` for unbound geometry. Set sample
 inputs such as `scan.line_progress` before evaluating a gradient.
 
@@ -314,7 +331,7 @@ inputs such as `scan.line_progress` before evaluating a gradient.
 
 Group layers by source and source-layer, then select visible layers for the
 display zoom. Pass the layers and requested keys to `LayerPlan::new`. The plan visits matches in input order.
-It shares repeated filters except those that need independent image lookups.
+It shares repeated filters except those that can invoke host callbacks.
 The callback receives the index in the input group and a temporary row of
 values. Skipped layers retain their positions. The plan can outlive the layers,
 so a renderer can keep its own array of drawing commands in the same order.
@@ -421,7 +438,7 @@ checks these inputs before emitting any rows.
 For filter-only plans and selected line paint properties, `LayerScan::evaluate_many` can reuse matching layers and any requested values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
 
 Use `plan.scan(&env).with_cache_budget(512 * 1024)` for a larger budget or `.with_cache_budget(0)` to disable cross-tile reuse. Reuse within a single batch remains enabled.
-When a filter or selected property depends on image availability, a scan with an image lookup callback preserves single-feature evaluation order. Other plans can still batch features when the callback is present.
+When a filter or selected property can call an installed image lookup or script support callback, the scan preserves single-feature evaluation order. Other plans can still batch features when the callback is present.
 
 The plan accepts one set of keys common to every selected layer. Build separate groups
 for different property selections. Property values are evaluated before any
