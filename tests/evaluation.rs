@@ -105,6 +105,12 @@ fn interpolation_errors_identify_the_stop_outputs_and_expression_path() {
         ["get", "lower"]
     ]);
     for (ty, lower, upper, detail) in [
+        (
+            "variableAnchorOffsetCollection",
+            json!(["top", [0, 0]]),
+            json!(["top", [1, 1], "left", [2, 2]]),
+            "lower stop has 1 and the upper stop has 2",
+        ),
         ("colorArray", json!(["red"]), json!(["red", "blue"]), "Found 1 at the lower stop and 2 at the upper stop"),
         (
             "variableAnchorOffsetCollection",
@@ -485,4 +491,24 @@ fn script_support_is_live_and_only_evaluates_text_with_a_host() {
         compile_expression(&json!(["is-supported-script", ["string", ["get", "missing"]]]), &spec, None).unwrap();
     assert!(missing.try_evaluate(&default).unwrap().is_truthy());
     assert!(missing.try_evaluate(&ctx).is_err());
+}
+
+#[test]
+fn interpolation_preserves_anchor_order_and_blends_each_component() {
+    let input = json!(["interpolate", ["linear"], ["zoom"], 0, ["get", "lower"], 8, ["get", "upper"]]);
+    for (ty, lower, upper, expected) in [
+        (
+            "variableAnchorOffsetCollection",
+            json!(["top", [0, 4], "left", [-4, 2]]),
+            json!(["top", [8, -4], "left", [0, 6]]),
+            json!(["top", [2.0, 2.0], "left", [-3.0, 3.0]]),
+        ),
+        ("padding", json!([0, 4, 8, 12]), json!([4, 12, 4, 4]), json!([1.0, 6.0, 7.0, 10.0])),
+    ] {
+        let expr = compile_expression(&input, &json!({"type":ty}), None).unwrap();
+        let Value::Object(properties) = Value::from_json(&json!({"lower":lower,"upper":upper})) else { unreachable!() };
+        let feature = Feature::new(ml_style_vm::Properties::Object(properties));
+        let ctx = EvalContext::at_zoom(2.).with_feature(&feature);
+        assert_eq!(expr.try_evaluate(&ctx).unwrap().to_json(), json!({"values":expected}), "{ty}");
+    }
 }

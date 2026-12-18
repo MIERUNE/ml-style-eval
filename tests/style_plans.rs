@@ -443,3 +443,35 @@ fn script_support_observes_each_layer_and_visits_in_feature_order() {
     plan.scan(&env).evaluate_many(&features, |_, _, _| log.borrow_mut().push("visit".into())).unwrap();
     assert_eq!(log.take(), expected);
 }
+
+#[test]
+fn replacing_selected_typed_values_invalidates_the_plan() {
+    use Property::{Layout as L, Paint as P};
+    for (ty, key, before, after) in [
+        ("line", P(Paint::LineColor), json!("red"), json!("blue")),
+        ("line", P(Paint::LineDasharray), json!([1, 2]), json!([2, 1])),
+        ("line", L(Layout::LineCap), json!("butt"), json!("round")),
+        ("line", P(Paint::LineWidth), json!({"stops":[[0,1],[10,2]]}), json!({"stops":[[0,1],[10,3]]})),
+        ("fill", P(Paint::FillPattern), json!("a"), json!("b")),
+        ("symbol", L(Layout::IconPadding), json!([1, 2, 3, 4]), json!([1, 2, 3, 5])),
+        ("symbol", L(Layout::TextField), json!("hello"), json!("world")),
+        ("symbol", L(Layout::TextVariableAnchorOffset), json!(["top", [0, 1]]), json!(["top", [0, 2]])),
+        ("hillshade", P(Paint::HillshadeShadowColor), json!(["red", "blue"]), json!(["red", "green"])),
+    ] {
+        let (section, name) = match key {
+            P(k) => ("paint", k.name()),
+            L(k) => ("layout", k.name()),
+            _ => unreachable!(),
+        };
+        let mut input = json!({"layers":[{"id":"a","type":ty,"source":"s"}]});
+        input["layers"][0][section][name] = before;
+        let (original, issues) = CompiledLayers::compile(&input);
+        assert!(issues.is_empty(), "{name} {issues:?}");
+        let plan = LayerPlan::new(&original, [key]).unwrap();
+        assert!(plan.is_compatible_with(&original), "{name}");
+        input["layers"][0][section][name] = after;
+        let (updated, issues) = CompiledLayers::compile(&input);
+        assert!(issues.is_empty(), "{name} {issues:?}");
+        assert!(!plan.is_compatible_with(&updated), "{name}");
+    }
+}
