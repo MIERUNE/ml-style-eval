@@ -42,6 +42,28 @@ same declaration would hide mistakes in the rules.
 
 Record optimizer behavior that the upstream reference tables cannot express in [`tests/compatibility/optimizer.json`](../tests/compatibility/optimizer.json). Give each case a stable name, the reason it matters, an input style, and the expected output. Include a source or reproducible observation in the reason when it depends on another implementation. `cargo test --test compatibility` checks the output, repeated optimization and layer sharing. The same fixture can cover later rewrites that rely on the recorded behavior. Use `expected_sharing` for cases that depend on a particular MapLibre layout grouping. List layer IDs in each group in document order, and list groups by their first layer.
 
+### CSS color keywords
+
+The [named color fixture](../tests/compatibility/named-colors.json) records RGBA bytes
+from MapLibre Style Spec 27.6.0 for all 148 CSS color names and `transparent`.
+The generator reads the names from the installed package and calls its
+`parseCssColor` for each expected value. Normal test runs use the checked-in fixture.
+
+```sh
+node scripts/named-colors.mjs "$style_spec_package" > tests/compatibility/named-colors.json
+cargo test --locked --test css_color
+```
+
+### Comparing line coverage
+
+Run `cargo llvm-cov --locked --all-features --lib --tests --lcov --output-path target/lcov.info`
+in each checkout. Count `DA` records with a nonzero hit count, grouped by source path
+and line number. Randomized tests may change a few lines between runs.
+
+```sh
+awk -F, '/^DA:/ { lines++; hit += ($2 > 0) } END { print hit, lines, 100 * hit / lines }' target/lcov.info
+```
+
 ### Filter syntax
 
 The filter syntax fixture records `isExpressionFilter` decisions from

@@ -325,3 +325,35 @@ fn dynamic_visibility_is_rechecked_at_the_same_zoom() {
         assert_eq!(hits.features(group.slot()).len(), n);
     }
 }
+
+#[test]
+fn classification_fallback_preserves_late_matches_and_input_order() {
+    use ml_style_vm::{TagTable, style::CompiledLayers};
+    use std::sync::Arc;
+
+    let (layers, issues) = CompiledLayers::compile(&json!({"layers":[
+        {"id":"exact","type":"circle","source":"s","filter":["==",["get","k"],0]},
+        {"id":"multiple","type":"circle","source":"s","filter":["in",["get","k"],["literal",[0,1]]]}
+    ]}));
+    assert!(issues.is_empty());
+    let matcher = Matcher::new(&layers).unwrap();
+    let mut scan = matcher.scan(&Environment::default());
+    // Cross both dictionary limits and the 75% unique cutoff in the first 32 rows.
+    for (keys, values, distinct) in [(1, 8192, 24), (1, 8193, 24), (8193, 32, 24), (1, 32, 25), (1, 32, 24)] {
+        let ids: Vec<u32> = (0..32).map(|i| i % distinct).chain([1, 0, 1, 0]).collect();
+        let mut names = vec!["unused".into(); keys];
+        names[keys - 1] = "k".into();
+        let table = Arc::new(TagTable::new(
+            names,
+            (0..values).map(|n| Value::Number(n as f64)).collect(),
+            ids.iter().flat_map(|&id| [keys as u32 - 1, id]).collect(),
+        ));
+        let data: Vec<_> = (0..ids.len() as u32).map(|i| Properties::tags(table.clone(), 2 * i..2 * i + 2)).collect();
+        let hits = scan.evaluate_many(&data, |p| (p, GeometryType::Point));
+        for slot in 0..2 {
+            let expected: Vec<_> =
+                ids.iter().enumerate().filter_map(|(i, &id)| (id <= slot as u32).then_some(i)).collect();
+            assert_eq!(hits.features(slot), expected, "{keys} keys, {values} values, {distinct} distinct");
+        }
+    }
+}

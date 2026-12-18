@@ -45,3 +45,19 @@ fn rejects_mixed_separators_bad_units_and_extra_fields() {
         assert!(parse_css_color(input).is_none(), "{input}");
     }
 }
+
+#[test]
+fn named_colors_match_maplibre_rgba_bytes() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("compatibility/named-colors.json")).unwrap();
+    let colors = fixture["colors"].as_object().unwrap();
+    assert_eq!(colors.len(), 149); // CSS Color 4 keywords plus transparent.
+    for (name, rgba) in colors {
+        let bytes: [u8; 4] = serde_json::from_value(rgba.clone()).unwrap();
+        let expected = bytes.map(|channel| f64::from(channel) / 255.);
+        let mixed = format!("  {}{}\t", name[..1].to_uppercase(), &name[1..]);
+        for input in [name, &mixed] {
+            assert_eq!(parse_css_color(input), Some(expected), "{input}");
+        }
+        assert_eq!(parse_css_color(&format!("{name}x")), None, "{name}");
+    }
+}
