@@ -86,6 +86,14 @@ Native tests use `proptest` to compare the tree evaluator, intermediate represen
 
 Run a larger sample with `PROPTEST_CASES=4096 cargo test --locked --lib compiler::checks::properties`. On failure, proptest shrinks the input and saves a seed under `proptest-regressions/` for replay.
 
+The matcher properties compare ordered layer hits and their union against individual evaluations while switching tag dictionaries, property representations and filter zooms. The revision properties replay edits through a single compiler and compare the results with fresh compilation, JSON optimization and, with `archive`, serialization and restoration. Run both with `cargo test --locked --all-features --test matcher_properties --test revision_properties`.
+
+For an additional comparison with MapLibre’s `featureFilter`, point `ML_STYLE_SPEC` at a built Style Spec package containing `dist/index.mjs` (tested with 27.6.0). This starts Node once per generated case. The default Rust tests do not require Node.
+
+```sh
+ML_STYLE_SPEC="$SPEC" PROPTEST_CASES=256 cargo test --locked --all-features --test matcher_properties
+```
+
 CI runs 10,000 expression and 2,000 style libFuzzer iterations on Ubuntu for pull requests and pushes to main. If libFuzzer saves a failing input, download the `fuzz-input` artifact and replay the extracted file with `node scripts/fuzz.ts /path/to/expression` or `FUZZ_TARGET=style node scripts/fuzz.ts /path/to/style` after setting `LIBFUZZER`.
 
 For coverage-guided fuzzing, use Node.js with TypeScript support and set `LIBFUZZER` to the LLVM compiler-rt fuzzer archive. The runner instruments the evaluator with Rust's LLVM coverage passes, enables `internal-verify-vm`, and seeds libFuzzer from the expression fixtures and a precision regression case. Example on macOS with Homebrew LLVM:
