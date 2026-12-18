@@ -695,6 +695,7 @@ The export pass folds numeric and boolean paint expressions that compile to fini
 - String comparison approximates search collation, with specific rules for German umlauts and Swedish letter order. Results can differ from the full locale data used by `Intl.Collator`.
 - For a property that may be absent, use `layer.paint_properties().get(name)`. Calling `layer.paint(name)` with an unknown key panics.
 - Internal hash tables use a fixed seed for reproducibility. They do not resist inputs crafted to cause hash collisions.
+- Math functions such as `sin` and `cos` use `libm` with or without `std`. Results can differ from JavaScript’s `Math` functions in the last bits.
 - With an empty delimiter, `split` returns one string per Unicode scalar value. For example, `["split", "😀", ""]` yields `["😀"]`. JavaScript splits the same input into two UTF-16 surrogate halves, which Rust strings cannot represent separately.
 - Number formatting uses US grouping and decimal separators for all locales.
 
@@ -728,4 +729,4 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 
 The application supplies a global allocator. The target must support pointer-width atomics for `Arc`. The optional `archive` feature also works without `std`. The internal test features require `std`.
 
-Without `std`, some floating-point operations use `libm` and may differ in the last bits. Lazy initialization uses spin locks. Avoid calling the evaluator from an interrupt that can preempt initialization.
+Lazy initialization uses spin locks. Avoid calling the evaluator from an interrupt that can preempt initialization.
