@@ -44,7 +44,8 @@ Check `report.skipped` for `MigrationSkipped` warnings. Composite functions, rep
 | Input | Effect when loading a style |
 |---|---|
 | A number, boolean or `null` for `promoteId` | The source has no ID override. Values inside a layer-to-property map must still be strings. |
-| Source `minzoom` above `maxzoom` | Both bounds are preserved. Layer zoom range checks still apply. |
+| Source `minzoom` above `maxzoom` | Both bounds are preserved. |
+| Layer `minzoom` at or above `maxzoom` | The layer is never visible. Each bound must still be in the range 0 to 24. |
 | A non-object entry inside `state` | Its default is `null`. Other entries keep their defaults. |
 
 The top-level `state` must be an object. Direct calls to `GlobalState::from_declarations` also require each entry to be an object.

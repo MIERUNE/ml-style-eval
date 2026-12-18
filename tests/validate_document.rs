@@ -119,7 +119,7 @@ fn validates_source_declarations_and_compatibility() {
     assert!(!d.iter().any(|d| d.path.starts_with("layers[2]")));
     expect(&d, Error, Structure, "layers[3].source-layer");
     expect(&d, Error, SourceType, "layers[4].source-layer");
-    expect(&d, Error, ZoomRange, "layers[5].maxzoom");
+    expect(&lint(&s), Warning, ZoomRange, "layers[5].maxzoom");
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn skipped_definitions_do_not_shift_validation_paths_or_sharing_indices() {
     expect(&issues, Error, Compilation, "layers[0].type");
     expect(&issues, Error, Compilation, "layers[2].type");
     expect(&issues, Error, UnknownSource, "layers[4].source");
-    expect(&issues, Error, ZoomRange, "layers[4].maxzoom");
+    expect(&lint(&style), Warning, ZoomRange, "layers[4].maxzoom");
     assert_eq!(doc.layers().len(), 3);
     assert_eq!(doc.layers()[1].layout_group_index(), 0);
     assert_eq!(doc.layers()[1].layout_zoom_group_index(), 0);
@@ -552,5 +552,25 @@ fn source_expressions_cannot_read_camera_inputs() {
         ] {
             expect(&errors, Error, Compilation, path);
         }
+    }
+}
+
+#[test]
+fn empty_tile_sources_and_empty_layer_ranges_are_valid() {
+    for ty in ["vector", "raster", "raster-dem"] {
+        let mut style = json!({"version":8,"sources":{"s":{"type":ty}},"layers":[]});
+        Style::parse(style.clone()).unwrap();
+        style["sources"]["s"]["tiles"] = json!([]);
+        Style::parse(style.clone()).unwrap();
+        for bad in [json!([123]), json!("url"), json!(null)] {
+            style["sources"]["s"]["tiles"] = bad;
+            expect(&validate(&style), Error, Structure, r#"sources["s"].tiles"#);
+        }
+    }
+    for max in [7, 8] {
+        let style =
+            json!({"version":8,"sources":{},"layers":[{"id":"empty","type":"background","minzoom":8,"maxzoom":max}]});
+        Style::parse(style.clone()).unwrap();
+        expect(&lint(&style), Warning, ZoomRange, "layers[0].maxzoom");
     }
 }
