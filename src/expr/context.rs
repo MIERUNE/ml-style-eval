@@ -41,6 +41,8 @@ impl Globals {
         self.global_state
             .as_ref()
             .and_then(|s| s.values().get(key))
+            // As in GL JS, setting a key to null resets it to the declared default.
+            .filter(|value| !matches!(value, Value::Null))
             .or_else(|| defaults.and_then(|s| s.get(key)))
             .unwrap_or(&Value::Null)
     }

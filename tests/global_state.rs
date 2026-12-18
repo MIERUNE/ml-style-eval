@@ -83,7 +83,7 @@ fn property_scan_tracks_state_snapshots_and_zoom_without_feature_tags() {
         (Some(json!({"size":9})), 5., 9., 2.),
         (Some(json!({"offset":4})), 4., 0., 4.),
         (Some(json!({"offset":4})), 5., 3., 4.),
-        (Some(json!({"size":null})), 5., 1., 2.),
+        (Some(json!({"size":null,"offset":null})), 5., 3., 2.),
         (None, 5., 3., 2.),
     ] {
         ctx.set_zoom(zoom);
@@ -101,7 +101,7 @@ fn property_scan_tracks_state_snapshots_and_zoom_without_feature_tags() {
 }
 
 #[test]
-fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
+fn null_overrides_read_the_declared_default_across_scans() {
     let style = json!({"state":{"scale":{"default":3},"kind":{"default":"road"}},
     "layers":[{"type":"line","id":"road",
       "filter":["==",["get","kind"],["global-state","kind"]],
@@ -127,7 +127,8 @@ fn changing_overrides_preserves_missing_and_explicit_null_across_scans() {
         (json!({}), 5., true),
         (json!({"scale":99}), 53., true),
         (json!({"kind":"rail"}), 5., false),
-        (json!({"scale":null,"kind":null}), 4., false),
+        (json!({"scale":null,"kind":null,"missing":null}), 5., true),
+        (json!({"scale":null,"kind":"rail"}), 5., false),
         (json!({}), 5., true),
     ] {
         let ctx = EvalContext::at_zoom(5.)
@@ -191,7 +192,7 @@ fn shared_tag_rows_keep_each_filters_defaults_across_state_changes() {
     for (overrides, expected) in [
         (json!({}), [[true, false], [false, true], [false, false]]),
         (json!({"kind":"rail"}), [[false, false], [true, true], [false, false]]),
-        (json!({"kind":null}), [[false, false], [false, false], [true, true]]),
+        (json!({"kind":null}), [[true, false], [false, true], [false, false]]),
         (json!({}), [[true, false], [false, true], [false, false]]),
     ] {
         let state = GlobalState::from_values(&overrides).unwrap();
