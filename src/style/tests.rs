@@ -18,11 +18,18 @@ fn spec() -> &'static J {
 }
 
 #[test]
-fn generated_search_order_maps_back_to_property_slots() {
+fn generated_name_lookup_maps_back_to_property_slots() {
     fn verify<K: Key>(keys: &[K]) {
         for &key in keys {
             assert_eq!(K::from_name(key.name()), Some(key));
             assert_eq!(K::from_name(&format!("{}-unknown", key.name())), None);
+            // The second byte is not sampled, so this hits the same hash slot.
+            let mut collision = key.name().to_string();
+            collision.replace_range(1..2, "?");
+            assert_eq!(K::from_name(&collision), None);
+        }
+        for name in ["", "x", "line-💡", "線の太さ", "LINE-WIDTH"] {
+            assert_eq!(K::from_name(name), None);
         }
     }
     verify(&Layout::ALL);

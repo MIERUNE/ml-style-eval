@@ -82,51 +82,49 @@ pub struct ParseCtx<'a> {
     pub expected: Option<Type>,
 }
 
-pub const SPECIAL_FORMS: &[&str] = &[
-    "==",
-    "!=",
-    ">",
-    "<",
-    ">=",
-    "<=",
-    "array",
-    "at",
-    "boolean",
-    "case",
-    "coalesce",
-    "collator",
-    "format",
-    "image",
-    "in",
-    "index-of",
-    "interpolate",
-    "interpolate-hcl",
-    "interpolate-lab",
-    "interpolate-oklab",
-    "interpolate-oklch",
-    "length",
-    "let",
-    "literal",
-    "match",
-    "number",
-    "number-format",
-    "object",
-    "semiliteral",
-    "slice",
-    "step",
-    "string",
-    "to-boolean",
-    "to-color",
-    "to-number",
-    "to-string",
-    "var",
-    "within",
-    "distance",
-    "global-state",
-];
-
 pub fn is_expression_name(name: &str) -> bool {
-    SPECIAL_FORMS.contains(&name) || compound::definition(name).is_some()
+    matches!(
+        name,
+        "==" | "!="
+            | ">"
+            | "<"
+            | ">="
+            | "<="
+            | "array"
+            | "at"
+            | "boolean"
+            | "case"
+            | "coalesce"
+            | "collator"
+            | "format"
+            | "image"
+            | "in"
+            | "index-of"
+            | "interpolate"
+            | "interpolate-hcl"
+            | "interpolate-lab"
+            | "interpolate-oklab"
+            | "interpolate-oklch"
+            | "length"
+            | "let"
+            | "literal"
+            | "match"
+            | "number"
+            | "number-format"
+            | "object"
+            | "semiliteral"
+            | "slice"
+            | "step"
+            | "string"
+            | "to-boolean"
+            | "to-color"
+            | "to-number"
+            | "to-string"
+            | "var"
+            | "within"
+            | "distance"
+            | "global-state"
+    ) || compound::definition(name).is_some()
 }
 
 fn js_typeof(v: &J) -> &'static str {

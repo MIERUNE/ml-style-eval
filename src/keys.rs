@@ -678,124 +678,29 @@ impl Key for Layout {
     }
 
     fn from_name(name: &str) -> Option<Layout> {
-        match name.len() {
-            8 => match name {
-                "line-cap" => Some(Layout::LineCap),
-                _ => None,
-            },
-            9 => match name {
-                "line-join" => Some(Layout::LineJoin),
-                "icon-size" => Some(Layout::IconSize),
-                "text-font" => Some(Layout::TextFont),
-                "text-size" => Some(Layout::TextSize),
-                _ => None,
-            },
-            10 => match name {
-                "visibility" => Some(Layout::Visibility),
-                "icon-image" => Some(Layout::IconImage),
-                "text-field" => Some(Layout::TextField),
-                _ => None,
-            },
-            11 => match name {
-                "icon-rotate" => Some(Layout::IconRotate),
-                "icon-offset" => Some(Layout::IconOffset),
-                "icon-anchor" => Some(Layout::IconAnchor),
-                "text-anchor" => Some(Layout::TextAnchor),
-                "text-rotate" => Some(Layout::TextRotate),
-                "text-offset" => Some(Layout::TextOffset),
-                _ => None,
-            },
-            12 => match name {
-                "icon-overlap" => Some(Layout::IconOverlap),
-                "icon-padding" => Some(Layout::IconPadding),
-                "text-justify" => Some(Layout::TextJustify),
-                "text-padding" => Some(Layout::TextPadding),
-                "text-overlap" => Some(Layout::TextOverlap),
-                _ => None,
-            },
-            13 => match name {
-                "fill-sort-key" => Some(Layout::FillSortKey),
-                "line-sort-key" => Some(Layout::LineSortKey),
-                "icon-optional" => Some(Layout::IconOptional),
-                "icon-text-fit" => Some(Layout::IconTextFit),
-                "text-optional" => Some(Layout::TextOptional),
-                _ => None,
-            },
-            14 => match name {
-                "symbol-spacing" => Some(Layout::SymbolSpacing),
-                "symbol-z-order" => Some(Layout::SymbolZOrder),
-                "text-max-width" => Some(Layout::TextMaxWidth),
-                "text-max-angle" => Some(Layout::TextMaxAngle),
-                "text-transform" => Some(Layout::TextTransform),
-                _ => None,
-            },
-            15 => match name {
-                "circle-sort-key" => Some(Layout::CircleSortKey),
-                "symbol-sort-key" => Some(Layout::SymbolSortKey),
-                _ => None,
-            },
-            16 => match name {
-                "line-miter-limit" => Some(Layout::LineMiterLimit),
-                "line-round-limit" => Some(Layout::LineRoundLimit),
-                "symbol-placement" => Some(Layout::SymbolPlacement),
-                "text-line-height" => Some(Layout::TextLineHeight),
-                _ => None,
-            },
-            17 => match name {
-                "icon-keep-upright" => Some(Layout::IconKeepUpright),
-                "text-writing-mode" => Some(Layout::TextWritingMode),
-                "text-keep-upright" => Some(Layout::TextKeepUpright),
-                _ => None,
-            },
-            18 => match name {
-                "symbol-avoid-edges" => Some(Layout::SymbolAvoidEdges),
-                "icon-allow-overlap" => Some(Layout::IconAllowOverlap),
-                "text-radial-offset" => Some(Layout::TextRadialOffset),
-                "text-allow-overlap" => Some(Layout::TextAllowOverlap),
-                _ => None,
-            },
-            19 => match name {
-                "text-letter-spacing" => Some(Layout::TextLetterSpacing),
-                _ => None,
-            },
-            20 => match name {
-                "icon-pitch-alignment" => Some(Layout::IconPitchAlignment),
-                "text-pitch-alignment" => Some(Layout::TextPitchAlignment),
-                "text-variable-anchor" => Some(Layout::TextVariableAnchor),
-                "symbol-height-offset" => Some(Layout::SymbolHeightOffset),
-                "symbol-height-anchor" => Some(Layout::SymbolHeightAnchor),
-                _ => None,
-            },
-            21 => match name {
-                "icon-ignore-placement" => Some(Layout::IconIgnorePlacement),
-                "icon-text-fit-padding" => Some(Layout::IconTextFitPadding),
-                "text-ignore-placement" => Some(Layout::TextIgnorePlacement),
-                "heatmap-geometry-mode" => Some(Layout::HeatmapGeometryMode),
-                _ => None,
-            },
-            23 => match name {
-                "icon-rotation-alignment" => Some(Layout::IconRotationAlignment),
-                "text-rotation-alignment" => Some(Layout::TextRotationAlignment),
-                _ => None,
-            },
-            25 => match name {
-                "fill-extrusion-roof-shape" => Some(Layout::FillExtrusionRoofShape),
-                _ => None,
-            },
-            27 => match name {
-                "text-variable-anchor-offset" => Some(Layout::TextVariableAnchorOffset),
-                _ => None,
-            },
-            29 => match name {
-                "fill-extrusion-roof-direction" => Some(Layout::FillExtrusionRoofDirection),
-                _ => None,
-            },
-            38 => match name {
-                "fill-extrusion-rounded-corner-distance" => Some(Layout::FillExtrusionRoundedCornerDistance),
-                _ => None,
-            },
-            _ => None,
+        #[rustfmt::skip]
+        const DISPLACEMENT: [u8; 32] = [
+            0, 2, 1, 0, 4, 13, 4, 0, 6, 2, 0, 0, 0, 9, 4, 21,
+            0, 33, 0, 13, 11, 0, 8, 48, 6, 2, 0, 38, 0, 49, 34, 0,
+        ];
+        #[rustfmt::skip]
+        const INDICES: [u8; 64] = [
+            50, 37, 24, 29, 55, 5, 52, 31, 40, 42, 10, 1, 48, 6, 51, 22,
+            7, 45, 39, 4, 56, 34, 0, 44, 21, 25, 26, 35, 36, 11, 19, 33,
+            14, 255, 27, 8, 18, 38, 255, 255, 13, 255, 255, 255, 17, 12, 46, 30,
+            43, 32, 20, 57, 54, 23, 2, 28, 16, 53, 41, 15, 3, 9, 49, 47,
+        ];
+        let b = name.as_bytes();
+        let n = b.len();
+        if !(8..=38).contains(&n) {
+            return None;
         }
+        let sample = u32::from_le_bytes([b[0], b[n / 2], b[n - 2], b[n - 1]]);
+        let hash = (sample ^ (n as u32).wrapping_mul(0x9e37_79b9)).wrapping_mul(0x9e37_79b1);
+        let slot = ((hash >> 16) as u8 & 63) ^ DISPLACEMENT[(hash >> 27) as usize];
+        // Unregistered names can land on an occupied slot.
+        let key = *Self::ALL.get(INDICES[slot as usize] as usize)?;
+        (key.name() == name).then_some(key)
     }
 }
 
@@ -1469,183 +1374,33 @@ impl Key for Paint {
     }
 
     fn from_name(name: &str) -> Option<Paint> {
-        match name.len() {
-            9 => match name {
-                "line-blur" => Some(Paint::LineBlur),
-                _ => None,
-            },
-            10 => match name {
-                "resampling" => Some(Paint::Resampling),
-                "fill-color" => Some(Paint::FillColor),
-                "line-color" => Some(Paint::LineColor),
-                "line-width" => Some(Paint::LineWidth),
-                "icon-color" => Some(Paint::IconColor),
-                "text-color" => Some(Paint::TextColor),
-                _ => None,
-            },
-            11 => match name {
-                "line-offset" => Some(Paint::LineOffset),
-                "circle-blur" => Some(Paint::CircleBlur),
-                _ => None,
-            },
-            12 => match name {
-                "fill-opacity" => Some(Paint::FillOpacity),
-                "fill-pattern" => Some(Paint::FillPattern),
-                "line-opacity" => Some(Paint::LineOpacity),
-                "line-pattern" => Some(Paint::LinePattern),
-                "circle-color" => Some(Paint::CircleColor),
-                "icon-opacity" => Some(Paint::IconOpacity),
-                "text-opacity" => Some(Paint::TextOpacity),
-                _ => None,
-            },
-            13 => match name {
-                "line-gradient" => Some(Paint::LineGradient),
-                "circle-radius" => Some(Paint::CircleRadius),
-                "heatmap-color" => Some(Paint::HeatmapColor),
-                _ => None,
-            },
-            14 => match name {
-                "fill-antialias" => Some(Paint::FillAntialias),
-                "fill-translate" => Some(Paint::FillTranslate),
-                "line-translate" => Some(Paint::LineTranslate),
-                "line-gap-width" => Some(Paint::LineGapWidth),
-                "line-dasharray" => Some(Paint::LineDasharray),
-                "circle-opacity" => Some(Paint::CircleOpacity),
-                "raster-opacity" => Some(Paint::RasterOpacity),
-                "icon-halo-blur" => Some(Paint::IconHaloBlur),
-                "icon-translate" => Some(Paint::IconTranslate),
-                "text-halo-blur" => Some(Paint::TextHaloBlur),
-                "text-translate" => Some(Paint::TextTranslate),
-                "heatmap-radius" => Some(Paint::HeatmapRadius),
-                "heatmap-weight" => Some(Paint::HeatmapWeight),
-                _ => None,
-            },
-            15 => match name {
-                "raster-contrast" => Some(Paint::RasterContrast),
-                "icon-halo-color" => Some(Paint::IconHaloColor),
-                "icon-halo-width" => Some(Paint::IconHaloWidth),
-                "text-halo-color" => Some(Paint::TextHaloColor),
-                "text-halo-width" => Some(Paint::TextHaloWidth),
-                "heatmap-opacity" => Some(Paint::HeatmapOpacity),
-                _ => None,
-            },
-            16 => match name {
-                "background-color" => Some(Paint::BackgroundColor),
-                "fill-layer-blend" => Some(Paint::FillLayerBlend),
-                "line-layer-blend" => Some(Paint::LineLayerBlend),
-                "circle-translate" => Some(Paint::CircleTranslate),
-                "hillshade-method" => Some(Paint::HillshadeMethod),
-                _ => None,
-            },
-            17 => match name {
-                "raster-hue-rotate" => Some(Paint::RasterHueRotate),
-                "raster-saturation" => Some(Paint::RasterSaturation),
-                "raster-resampling" => Some(Paint::RasterResampling),
-                "heatmap-intensity" => Some(Paint::HeatmapIntensity),
-                _ => None,
-            },
-            18 => match name {
-                "background-pattern" => Some(Paint::BackgroundPattern),
-                "background-opacity" => Some(Paint::BackgroundOpacity),
-                "fill-layer-opacity" => Some(Paint::FillLayerOpacity),
-                "fill-outline-color" => Some(Paint::FillOutlineColor),
-                "line-layer-opacity" => Some(Paint::LineLayerOpacity),
-                "circle-pitch-scale" => Some(Paint::CirclePitchScale),
-                "raster-layer-blend" => Some(Paint::RasterLayerBlend),
-                "color-relief-color" => Some(Paint::ColorReliefColor),
-                _ => None,
-            },
-            19 => match name {
-                "circle-stroke-width" => Some(Paint::CircleStrokeWidth),
-                "circle-stroke-color" => Some(Paint::CircleStrokeColor),
-                "fill-extrusion-base" => Some(Paint::FillExtrusionBase),
-                _ => None,
-            },
-            20 => match name {
-                "raster-fade-duration" => Some(Paint::RasterFadeDuration),
-                "color-relief-opacity" => Some(Paint::ColorReliefOpacity),
-                "fill-extrusion-color" => Some(Paint::FillExtrusionColor),
-                _ => None,
-            },
-            21 => match name {
-                "fill-translate-anchor" => Some(Paint::FillTranslateAnchor),
-                "line-translate-anchor" => Some(Paint::LineTranslateAnchor),
-                "circle-stroke-opacity" => Some(Paint::CircleStrokeOpacity),
-                "raster-brightness-min" => Some(Paint::RasterBrightnessMin),
-                "raster-brightness-max" => Some(Paint::RasterBrightnessMax),
-                "icon-translate-anchor" => Some(Paint::IconTranslateAnchor),
-                "text-translate-anchor" => Some(Paint::TextTranslateAnchor),
-                "fill-extrusion-height" => Some(Paint::FillExtrusionHeight),
-                _ => None,
-            },
-            22 => match name {
-                "circle-pitch-alignment" => Some(Paint::CirclePitchAlignment),
-                "hillshade-exaggeration" => Some(Paint::HillshadeExaggeration),
-                "hillshade-shadow-color" => Some(Paint::HillshadeShadowColor),
-                "hillshade-accent-color" => Some(Paint::HillshadeAccentColor),
-                "fill-extrusion-opacity" => Some(Paint::FillExtrusionOpacity),
-                "fill-extrusion-pattern" => Some(Paint::FillExtrusionPattern),
-                _ => None,
-            },
-            23 => match name {
-                "circle-translate-anchor" => Some(Paint::CircleTranslateAnchor),
-                _ => None,
-            },
-            24 => match name {
-                "fill-extrusion-translate" => Some(Paint::FillExtrusionTranslate),
-                _ => None,
-            },
-            25 => match name {
-                "hillshade-highlight-color" => Some(Paint::HillshadeHighlightColor),
-                "fill-extrusion-roof-color" => Some(Paint::FillExtrusionRoofColor),
-                _ => None,
-            },
-            26 => match name {
-                "fill-extrusion-roof-height" => Some(Paint::FillExtrusionRoofHeight),
-                _ => None,
-            },
-            28 => match name {
-                "fill-rounded-corner-distance" => Some(Paint::FillRoundedCornerDistance),
-                _ => None,
-            },
-            29 => match name {
-                "hillshade-illumination-anchor" => Some(Paint::HillshadeIlluminationAnchor),
-                _ => None,
-            },
-            31 => match name {
-                "hillshade-illumination-altitude" => Some(Paint::HillshadeIlluminationAltitude),
-                "fill-extrusion-translate-anchor" => Some(Paint::FillExtrusionTranslateAnchor),
-                _ => None,
-            },
-            32 => match name {
-                "hillshade-illumination-direction" => Some(Paint::HillshadeIlluminationDirection),
-                "fill-extrusion-vertical-gradient" => Some(Paint::FillExtrusionVerticalGradient),
-                _ => None,
-            },
-            44 => match name {
-                "fill-extrusion-ambient-occlusion-wall-radius" => Some(Paint::FillExtrusionAmbientOcclusionWallRadius),
-                _ => None,
-            },
-            46 => match name {
-                "fill-extrusion-ambient-occlusion-ground-radius" => {
-                    Some(Paint::FillExtrusionAmbientOcclusionGroundRadius)
-                }
-                _ => None,
-            },
-            47 => match name {
-                "fill-extrusion-ambient-occlusion-wall-intensity" => {
-                    Some(Paint::FillExtrusionAmbientOcclusionWallIntensity)
-                }
-                _ => None,
-            },
-            49 => match name {
-                "fill-extrusion-ambient-occlusion-ground-intensity" => {
-                    Some(Paint::FillExtrusionAmbientOcclusionGroundIntensity)
-                }
-                _ => None,
-            },
-            _ => None,
+        #[rustfmt::skip]
+        const DISPLACEMENT: [u8; 32] = [
+            4, 10, 0, 1, 7, 3, 1, 1, 5, 0, 4, 1, 6, 2, 10, 3,
+            8, 14, 16, 5, 0, 1, 3, 0, 14, 0, 12, 2, 1, 3, 37, 0,
+        ];
+        #[rustfmt::skip]
+        const INDICES: [u8; 128] = [
+            255, 255, 12, 255, 255, 255, 255, 255, 255, 255, 255, 64, 15, 255, 75, 73,
+            77, 58, 52, 68, 32, 69, 70, 35, 255, 21, 41, 81, 27, 89, 55, 50,
+            14, 53, 255, 42, 11, 20, 16, 8, 60, 28, 4, 255, 43, 84, 72, 34,
+            255, 255, 22, 48, 79, 255, 46, 37, 71, 26, 76, 38, 39, 47, 9, 33,
+            255, 0, 255, 255, 13, 29, 49, 59, 65, 10, 255, 255, 255, 255, 255, 5,
+            255, 255, 40, 255, 85, 7, 25, 2, 17, 54, 255, 255, 255, 255, 74, 83,
+            87, 51, 44, 24, 23, 57, 66, 30, 61, 62, 80, 56, 82, 36, 78, 6,
+            67, 88, 255, 63, 255, 255, 3, 255, 19, 255, 86, 1, 18, 31, 255, 45,
+        ];
+        let b = name.as_bytes();
+        let n = b.len();
+        if !(9..=49).contains(&n) {
+            return None;
         }
+        let sample = u32::from_le_bytes([b[0], b[n / 2], b[n - 2], b[n - 1]]);
+        let hash = (sample ^ (n as u32).wrapping_mul(0x9e37_79b9)).wrapping_mul(0x9e37_79b1);
+        let slot = ((hash >> 16) as u8 & 127) ^ DISPLACEMENT[(hash >> 27) as usize];
+        // Unregistered names can land on an occupied slot.
+        let key = *Self::ALL.get(INDICES[slot as usize] as usize)?;
+        (key.name() == name).then_some(key)
     }
 }
 

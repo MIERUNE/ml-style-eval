@@ -147,6 +147,59 @@ function definition(p: Property): string {
         '    },'].join('\n');
 }
 
+// Place the largest buckets first. XOR moves a whole bucket without changing
+// the order of the enum or the property slots. The generator fails on collisions.
+function nameLookup(keys: string[]) {
+    const size = 2 ** Math.ceil(Math.log2(keys.length));
+    if (keys.length > 255) throw Error('Property indices must fit below the u8 sentinel');
+    const buckets = Array.from({length: 32}, (_, id) => ({id, entries: new Map<number, number>()}));
+    const lengths = keys.map(key => Buffer.byteLength(key));
+    if (Math.min(...lengths) < 2) throw Error('Property names need at least two bytes');
+    keys.forEach((key, index) => {
+        const b = Buffer.from(key);
+        const n = b.length;
+        // Sample the middle too: line-miter-limit and line-round-limit share both ends.
+        const sample = b[0] | b[n >> 1] << 8 | b[n - 2] << 16 | b[n - 1] << 24;
+        const hash = Math.imul(sample ^ Math.imul(n, 0x9e3779b9), 0x9e3779b1);
+        const bucket = buckets[hash >>> 27].entries;
+        const slot = (hash >>> 16) & (size - 1);
+        if (bucket.has(slot)) throw Error(`Property hash collision: ${keys[bucket.get(slot)!]} and ${key}`);
+        bucket.set(slot, index);
+    });
+    const displacement = new Array<number>(buckets.length);
+    const indices = new Array<number>(size).fill(255);
+    for (const {id, entries} of buckets.sort((a, b) => b.entries.size - a.entries.size)) {
+        const slots = [...entries.keys()];
+        let d = 0;
+        while (d < size && slots.some(slot => indices[slot ^ d] !== 255)) d++;
+        if (d === size) throw Error(`Cannot place property hash bucket ${id}`);
+        displacement[id] = d;
+        for (const [slot, index] of entries) indices[slot ^ d] = index;
+    }
+    const table = (name: string, values: number[]) => [
+        '        #[rustfmt::skip]',
+        `        const ${name}: [u8; ${values.length}] = [`,
+        ...Array.from({length: Math.ceil(values.length / 16)}, (_, i) =>
+            `            ${values.slice(16 * i, 16 * (i + 1)).join(', ')},`),
+        '        ];',
+    ];
+    return [
+        ...table('DISPLACEMENT', displacement),
+        ...table('INDICES', indices),
+        '        let b = name.as_bytes();',
+        '        let n = b.len();',
+        `        if !(${Math.min(...lengths)}..=${Math.max(...lengths)}).contains(&n) {`,
+        '            return None;',
+        '        }',
+        '        let sample = u32::from_le_bytes([b[0], b[n / 2], b[n - 2], b[n - 1]]);',
+        '        let hash = (sample ^ (n as u32).wrapping_mul(0x9e37_79b9)).wrapping_mul(0x9e37_79b1);',
+        `        let slot = ((hash >> 16) as u8 & ${size - 1}) ^ DISPLACEMENT[(hash >> 27) as usize];`,
+        '        // Unregistered names can land on an occupied slot.',
+        '        let key = *Self::ALL.get(INDICES[slot as usize] as usize)?;',
+        '        (key.name() == name).then_some(key)',
+    ];
+}
+
 function keyEnum(kind: string, keys: string[]) {
     const Kind = camel(kind);
     out.push(
@@ -185,14 +238,6 @@ for (const kind of ['layout', 'paint']) {
         return flags[0];
     });
     const prefix = kind.toUpperCase();
-    // Dispatch first on the UTF-8 byte length, leaving only a few comparisons
-    // per bucket. Lookup does not depend on the enum and slot ordering.
-    const namesByLength = new Map<number, string[]>();
-    for (const name of keys) {
-        const length = Buffer.byteLength(name);
-        if (!namesByLength.has(length)) namesByLength.set(length, []);
-        namesByLength.get(length)!.push(name);
-    }
     keyEnum(kind, keys);
     out.push(
         '',
@@ -218,21 +263,7 @@ for (const kind of ['layout', 'paint']) {
         '    }',
         '',
         `    fn from_name(name: &str) -> Option<${Kind}> {`,
-        '        match name.len() {',
-        ...[...namesByLength].sort(([a], [b]) => a - b).flatMap(([length, names]) => [
-            `            ${length} => match name {`,
-            ...names.map(name => {
-                const arm = `                ${JSON.stringify(name)} =>`;
-                const value = `Some(${variant(name)})`;
-                const line = `${arm} ${value},`;
-                // Match rustfmt's max_width for long property names.
-                return line.length <= 120 ? line : `${arm} {\n                    ${value}\n                }`;
-            }),
-            '                _ => None,',
-            '            },',
-        ]),
-        '            _ => None,',
-        '        }',
+        ...nameLookup(keys),
         '    }',
         '}',
         '',
