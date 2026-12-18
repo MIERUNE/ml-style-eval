@@ -122,7 +122,8 @@ const TILE_FIELDS: [&str; 7] = ["tiles", "minzoom", "maxzoom", "scheme", "bounds
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct TiledSource {
-    /// URL to fetch when the style omits the `tiles` field.
+    /// TileJSON document to fetch, including when the style also lists `tiles`.
+    /// Pass the document to [`Self::tile_json`], where fields set in the style take precedence.
     pub url: Option<String>,
     /// Feature ID selection from the vector style source, independent of TileJSON.
     pub promote_id: Option<PromoteId>,
@@ -135,7 +136,7 @@ pub struct TiledSource {
 impl TiledSource {
     pub(super) fn parse(mut fields: Map<String, Json>, promote_id: Option<Json>) -> Self {
         let promote_id = promote_id.and_then(PromoteId::parse);
-        let url = if fields.contains_key("tiles") { None } else { super::take_url(&mut fields) };
+        let url = super::take_url(&mut fields);
         let factor = |key: &str, default| fields.get(key).and_then(Json::as_f64).unwrap_or(default);
         let dem_factors =
             [factor("redFactor", 1.0), factor("greenFactor", 1.0), factor("blueFactor", 1.0), factor("baseShift", 0.0)];

@@ -285,6 +285,51 @@ fn overload(evaluation: Evaluation, signature: Sig, call: CompoundFn) -> Overloa
     Overload { signature, evaluation, call }
 }
 
+/// The result of `split` before it becomes an array.
+pub(crate) enum Split {
+    /// The text does not contain the delimiter and is its own single part.
+    Whole(Value),
+    Parts(Vec<Value>),
+}
+
+/// The operands and error path of a `split` call. `join` and `at` consume the
+/// parts directly, so that a text without the delimiter passes through unchanged.
+pub(crate) fn split_call(e: &Expr) -> Option<(&[Expr], &str)> {
+    match &e.node {
+        Node::Compound { name, args, evaluator: Evaluator::Call(_, key), .. } if *name == "split" => Some((args, key)),
+        _ => None,
+    }
+}
+
+pub(crate) fn split(ctx: &TreeContext, a: &[Expr], key: &str) -> Result<Split, RuntimeError> {
+    let whole = match a[0].eval(ctx)? {
+        text @ Value::String(_) => text,
+        other => Value::from(other.to_js_string()),
+    };
+    let delim = a[1].eval_text(ctx)?;
+    let text = whole.as_str().unwrap_or_default();
+    if !delim.is_empty() && !text.contains(delim.as_ref()) {
+        return Ok(Split::Whole(whole));
+    }
+    // Short inputs cannot exceed the part limit. For longer ones
+    // check only as far as the first excess part before allocating.
+    if text.len() >= MAX_SPLIT_PARTS {
+        let too_many = if delim.is_empty() {
+            text.chars().nth(MAX_SPLIT_PARTS).is_some()
+        } else {
+            text.split(delim.as_ref()).nth(MAX_SPLIT_PARTS).is_some()
+        };
+        if too_many {
+            return Err(split_too_many(key));
+        }
+    }
+    Ok(Split::Parts(if delim.is_empty() {
+        text.chars().map(|c| Value::from(c.to_string())).collect()
+    } else {
+        text.split(delim.as_ref()).map(Value::from).collect()
+    }))
+}
+
 fn one(evaluation: Evaluation, ty: Type, sig: Vec<Type>, f: CompoundFn) -> Definition {
     Definition { ty, overloads: vec![overload(evaluation, Sig::Fixed(sig), f)] }
 }
@@ -504,43 +549,45 @@ pub fn definition(name: &str) -> Option<(&'static str, &'static Definition)> {
             ],
         },
         "!" => one(Pure, BOOLEAN, vec![BOOLEAN], |ctx, a, _| Ok(Value::Bool(!a[0].eval(ctx)?.is_truthy()))),
-        // The style spec answers true without an `isSupportedScript` global and does not
-        // evaluate the text. MapLibre GL JS passes one that asks whether it can shape the
-        // script and whether its RTL text plugin is loaded.
         "is-supported-script" => one(Reads(D::SUPPORTED_SCRIPT), BOOLEAN, vec![STRING], |ctx, a, _| {
-            let Some(supports) = ctx.environment.script_support else { return Ok(Value::Bool(true)) };
-            Ok(Value::Bool(supports(&a[0].eval_text(ctx)?)))
+            let Some(check) = ctx.environment().supported_script else { return Ok(Value::Bool(true)) };
+            Ok(Value::Bool(check(&a[0].eval_text(ctx)?)))
         }),
         "upcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::from(a[0].eval_text(ctx)?.to_uppercase()))),
         "downcase" => one(Pure, STRING, vec![STRING], |ctx, a, _| Ok(Value::from(a[0].eval_text(ctx)?.to_lowercase()))),
         "concat" => va(Pure, STRING, VALUE, |ctx, args, key| Ok(Value::from(concat(ctx, args, key)?))),
         "split" => one(Pure, Type::array(STRING, None), vec![STRING, STRING], |ctx, a, key| {
-            let (text, delim) = (a[0].eval_text(ctx)?, a[1].eval_text(ctx)?);
-            // Short inputs cannot exceed the part limit. For longer ones
-            // check only as far as the first excess part before allocating.
-            if text.len() >= MAX_SPLIT_PARTS {
-                let too_many = if delim.is_empty() {
-                    text.chars().nth(MAX_SPLIT_PARTS).is_some()
-                } else {
-                    text.split(delim.as_ref()).nth(MAX_SPLIT_PARTS).is_some()
-                };
-                if too_many {
-                    return Err(split_too_many(key));
-                }
-            }
-            let parts: Vec<Value> = if delim.is_empty() {
-                text.chars().map(|c| Value::from(c.to_string())).collect()
-            } else {
-                text.split(delim.as_ref()).map(Value::from).collect()
-            };
-            Ok(Value::Array(parts.into()))
+            Ok(Value::Array(match split(ctx, a, key)? {
+                Split::Whole(text) => vec![text].into(),
+                Split::Parts(parts) => parts.into(),
+            }))
         }),
         "join" => one(Pure, STRING, vec![Type::array(STRING, None), STRING], |ctx, a, key| {
-            let arr = a[0].eval(ctx)?;
+            let too_long = || built_too_long("join", key);
+            let values = match split_call(&a[0]) {
+                Some((operands, split_key)) => match split(ctx, operands, split_key)? {
+                    // Joining a single part returns it, whatever the delimiter.
+                    Split::Whole(text) => {
+                        a[1].eval_text(ctx)?;
+                        return if text.as_str().is_some_and(|s| s.len() <= MAX_BUILT_STRING) { Ok(text) } else { Err(too_long()) };
+                    }
+                    Split::Parts(parts) => parts.into(),
+                },
+                None => match a[0].eval(ctx)? {
+                    Value::Array(values) => values,
+                    _ => {
+                        a[1].eval_text(ctx)?;
+                        return Ok(Value::from(""));
+                    }
+                },
+            };
             let delim = a[1].eval_text(ctx)?;
-            let Value::Array(values) = arr else { return Ok(Value::from("")) };
-            let text = Value::try_join_text(&values, &delim, MAX_BUILT_STRING).ok_or_else(|| built_too_long("join", key))?;
-            Ok(Value::from(text))
+            if let [text @ Value::String(s)] = &*values
+                && s.len() <= MAX_BUILT_STRING
+            {
+                return Ok(text.clone());
+            }
+            Value::try_join_text(&values, &delim, MAX_BUILT_STRING).map(Value::from).ok_or_else(too_long)
         }),
         "resolved-locale" => one(Pure, STRING, vec![COLLATOR], |ctx, a, _| match a[0].eval(ctx)? {
             Value::Collator(c) => Ok(Value::from(c.resolved_locale())),

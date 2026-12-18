@@ -309,9 +309,9 @@ impl Interval {
         let bounds: Vec<_> = filters
             .iter()
             .map(|f| {
-                // Image callbacks can change between calls. Keep these filters in
+                // Host callbacks can change between calls. Keep these filters in
                 // input order, even if a later condition proves they cannot match.
-                if f.dependencies().contains(Dependencies::AVAILABLE_IMAGES) {
+                if f.dependencies().intersects(Dependencies::HOST_CALLBACKS) {
                     FilterConstraints::unrestricted(&domain)
                 } else {
                     f.filter_constraints(domain.clone())
@@ -371,11 +371,19 @@ impl Group {
     fn compile(&mut self, filters: &[Arc<Expression>], zoom: f64, unique: impl Fn(usize) -> bool) {
         let eligible = |i: &usize| {
             unique(*i)
-                && !filters[*i].dependencies().contains(Dependencies::AVAILABLE_IMAGES)
+                && !filters[*i].dependencies().intersects(Dependencies::HOST_CALLBACKS)
                 && FilterBatch::can_specialize(&filters[*i])
         };
         self.indices.sort_by_key(|i| !eligible(i));
-        let selected: Vec<_> = self.indices.iter().take_while(|i| eligible(i)).map(|&i| filters[i].as_ref()).collect();
+        let n = self.indices.partition_point(eligible);
+        let candidates = &mut self.indices[..n];
+        // Put filters with similar input reads in the same mask so lowering can
+        // share slots and factor common tests. Only reorder batch candidates:
+        // the tail includes observable image callbacks and must stay in order.
+        if n > super::MAX_FILTERS {
+            candidates.sort_by_cached_key(|&i| filters[i].filter_inputs().map(|inputs| inputs.properties));
+        }
+        let selected: Vec<_> = candidates.iter().map(|&i| filters[i].as_ref()).collect();
         self.batches = FilterBatch::compile_batches(&selected, Some(zoom));
     }
 

@@ -44,12 +44,13 @@ impl ParseCtx<'_> {
         let mut body = self.child(body_index, self.expected.clone());
         body.scope = Some(&scope);
         let result = body.parse_expression(&args[body_index], None)?;
-        // The parser only borrowed the bindings. A surviving reference to a
-        // binding means a var can read it at runtime. Retain unused expressions
-        // for dependency analysis, without reserving memoization slots for them.
+        // The parser only borrowed the bindings. Each surviving reference is a
+        // var that can read the binding at runtime. Only a binding read from
+        // several places needs a memoization slot. A single var evaluates its
+        // binding in place, and unused expressions remain for dependency analysis.
         let bindings = bindings
             .into_iter()
-            .map(|(_, expression)| Binding { referenced: Arc::strong_count(&expression) > 1, expression })
+            .map(|(_, expression)| Binding { referenced: Arc::strong_count(&expression) > 2, expression })
             .collect();
         Some(Expr { ty: result.ty.clone(), node: Node::Let { bindings, result: Box::new(result) } })
     }

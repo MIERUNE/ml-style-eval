@@ -51,6 +51,19 @@ fn malformed_documents_and_declarations_are_diagnosed() {
 }
 
 #[test]
+fn image_sources_may_omit_the_url_but_not_mistype_it() {
+    let errors = |source: serde_json::Value| {
+        let input = json!({"version": 8, "sources": {"x": source}, "layers": []});
+        style::validate(&input).iter().filter(|d| d.severity == Severity::Error).count()
+    };
+    let corners = json!([[0, 1], [1, 1], [1, 0], [0, 0]]);
+    assert_eq!(errors(json!({"type": "image", "coordinates": corners})), 0);
+    assert_eq!(errors(json!({"type": "image", "url": "a.png", "coordinates": corners})), 0);
+    assert_eq!(errors(json!({"type": "image", "url": 7, "coordinates": corners})), 1);
+    assert_eq!(errors(json!({"type": "image", "url": null, "coordinates": corners})), 1);
+}
+
+#[test]
 fn valid_references_and_terrain_are_not_unused() {
     let mut input = document(json!([
         {"id":"ref","ref":"a","paint":{"line-width":0}},

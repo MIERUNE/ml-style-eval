@@ -21,13 +21,30 @@ For that path, use `layer.prepare_properties(keys)` or `property.scan()`. When c
 include the cost of selecting features only if the renderer needs to do it.
 
 `Globals` holds zoom, pitch, bearing, relative symbol depth and global state. An `Environment` adds
-image resources and an optional filter zoom. Use `EvalContext::from(&env)` for
+image resources, script support and an optional filter zoom. Use `EvalContext::from(&env)` for
 individual evaluations and single-expression scans. Filter, property and layer
 plans bind the environment once with `plan.scan(&env)`. Pass the feature to
 `scan.evaluate` or the feature and its state to `scan.evaluate_with_state`.
 Filter and layer scans honor `env.filter_zoom` for filters. Properties use the
 display zoom. Changing the original environment leaves existing scans intact.
-A borrowed image lookup can still return different answers on successive calls.
+Borrowed callbacks can still return different answers on successive calls.
+
+For `is-supported-script`, supply a function that checks whether your text
+engine can render the entire string legibly. The host can account for the
+shaping engine and any loaded plugins. The default accepts all strings.
+
+```rust
+use ml_style_vm::{Environment, EvalContext, compile_expression};
+use serde_json::json;
+
+let expr = compile_expression(&json!(["is-supported-script", "東京"]), &json!({"type":"boolean"}), None).unwrap();
+// Example host with ASCII-only text support.
+let env = Environment::default().with_supported_script(&str::is_ascii);
+assert_eq!(expr.evaluate(&EvalContext::from(&env)).to_json(), json!(false));
+```
+
+For direct evaluation, `EvalContext::with_supported_script` accepts the same
+callback. If the renderer caches labels, invalidate them when support changes.
 
 Set sample inputs (`line_progress`, `heatmap_density`, `elevation` and
 `accumulated`) on the individual context or property scan before each sample.
@@ -105,7 +122,7 @@ assert!(inputs.contains(D::FEATURE_PROPERTIES | D::GLOBAL_STATE));
 assert!(!inputs.intersects(D::GEOMETRY | D::FEATURE_ID));
 ```
 
-`Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The script support flag marks `is-supported-script`, which is true for every text unless the host answers through `Environment::with_script_support`.
+`Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The `SUPPORTED_SCRIPT` flag marks expressions that can call the host’s script support check. Without a callback, `is-supported-script` returns true without evaluating its argument.
 
 Symbol filters can read `pitch` and `bearing` in degrees (both default to zero). For `distance-from-camera`, pass the symbol’s depth along the view direction relative to the map center with `Globals::with_distance_from_camera`. The ratio defaults to one, which applies everywhere on an unpitched map.
 
@@ -160,6 +177,8 @@ assert_eq!(ids.property_for_layer("water"), None);
 For GeoJSON, `GeoJsonOptions::promote_id` holds the string form only. A source-layer map leaves this option unset.
 
 `TileJson::min_zoom` and `TileJson::max_zoom` preserve fractional zoom levels as `f64`. Callers that select integer tile levels choose how to round these bounds.
+
+`TiledSource::url` is kept when the style also lists `tiles`. Fetch the document and pass it to `TiledSource::tile_json`. Fields set in the style take precedence and the document supplies the rest. `ImageSource::url` is optional because an image source may start empty and receive its image at runtime.
 
 `TileJson::encoding` preserves a recognized `TileEncoding::Vector` or `TileEncoding::Dem` value. A non-null style field overrides TileJSON. Missing and unknown names leave the field unset.
 
@@ -304,9 +323,9 @@ program results within a row and caches zoom-only results at the prepared zoom.
 For MVT features it can reuse single-attribute results and entire rows when
 the same combination of attributes recurs. Each scan keeps a bounded cache
 and clears it when the tag dictionary changes. Expressions that read
-feature state, geometry or image availability prevent whole-row reuse.
+feature state, geometry, image availability or script support prevent whole-row reuse.
 Create a new scan for a different
-zoom, global state or image lookup. Use `scan.evaluate_with_state(&feature, &state)`
+zoom, global state or host callbacks. Use `scan.evaluate_with_state(&feature, &state)`
 for per-feature state and `scan.set_tile(tile)` for unbound geometry. Set sample
 inputs such as `scan.line_progress` before evaluating a gradient.
 
@@ -314,7 +333,7 @@ inputs such as `scan.line_progress` before evaluating a gradient.
 
 Group layers by source and source-layer, then select visible layers for the
 display zoom. Pass the layers and requested keys to `LayerPlan::new`. The plan visits matches in input order.
-It shares repeated filters except those that need independent image lookups.
+It shares repeated filters except those that can invoke host callbacks.
 The callback receives the index in the input group and a temporary row of
 values. Skipped layers retain their positions. The plan can outlive the layers,
 so a renderer can keep its own array of drawing commands in the same order.
@@ -403,7 +422,7 @@ The layer plan selects a filter program when you create the scan. Scans in the s
 
 On native targets with `std`, workers can wait briefly for a cache lookup. Compilation happens outside the lock, so concurrent first scans can still build the same program. WebAssembly and `no_std` builds use nonblocking lookups.
 
-A scan owns a snapshot of its environment, including global state and image resources. Create a new scan when the display zoom or state changes. Image lookups still run in evaluation order on every check.
+A scan owns a snapshot of its environment, including global state and image resources. Create a new scan when the display zoom or state changes. Image lookups and script support checks still run in evaluation order on every check.
 
 Every layer must support every requested key. Construction returns a
 `LayerPlanError` identifying the layer and key for unavailable properties
@@ -421,7 +440,7 @@ checks these inputs before emitting any rows.
 For filter-only plans and selected line paint properties, `LayerScan::evaluate_many` can reuse matching layers and any requested values across tile dictionaries when the relevant attributes and geometry type agree. Changing the display or filter zoom invalidates these entries. The default budget is 256 KiB per scan, allocated on demand. It covers retained keys, results and the lookup table. Temporary buffers and allocator overhead are extra.
 
 Use `plan.scan(&env).with_cache_budget(512 * 1024)` for a larger budget or `.with_cache_budget(0)` to disable cross-tile reuse. Reuse within a single batch remains enabled.
-When a filter or selected property depends on image availability, a scan with an image lookup callback preserves single-feature evaluation order. Other plans can still batch features when the callback is present.
+When a filter or selected property can call an installed image lookup or script support callback, the scan preserves single-feature evaluation order. Other plans can still batch features when the callback is present.
 
 The plan accepts one set of keys common to every selected layer. Build separate groups
 for different property selections. Property values are evaluated before any
@@ -674,10 +693,9 @@ The export pass folds numeric and boolean paint expressions that compile to fini
 - String comparison approximates search collation, with specific rules for German umlauts and Swedish letter order. Results can differ from the full locale data used by `Intl.Collator`.
 - For a property that may be absent, use `layer.paint_properties().get(name)`. Calling `layer.paint(name)` with an unknown key panics.
 - Internal hash tables use a fixed seed for reproducibility. They do not resist inputs crafted to cause hash collisions.
+- Math functions such as `sin` and `cos` use `libm` with or without `std`. Results can differ from JavaScript’s `Math` functions in the last bits.
+- With an empty delimiter, `split` returns one string per Unicode scalar value. For example, `["split", "😀", ""]` yields `["😀"]`. JavaScript splits the same input into two UTF-16 surrogate halves, which Rust strings cannot represent separately.
 - Number formatting uses US grouping and decimal separators for all locales.
-- `is-supported-script` is true for every text unless the host supplies `Environment::with_script_support`. MapLibre GL JS answers from its text shaping and RTL plugin state.
-- `["split", text, ""]` returns one string per Unicode scalar value. JavaScript splits by UTF-16 code unit, which separates the two halves of characters outside the Basic Multilingual Plane.
-- Math functions use `libm` on every target, so results are identical across platforms. They can differ from a browser's `Math` functions in the last bit.
 
 ### Expression nesting
 
@@ -687,13 +705,13 @@ Keep the default recursion limit when deserializing JSON with `serde_json`. For 
 
 ### Expression evaluation limits
 
-The tree evaluator computes a `let` binding on first use and shares the result until that scope ends. Unused bindings are skipped. Each evaluation starts with fresh bindings.
+The tree evaluator computes a `let` binding on first use. A binding read by several `var` expressions shares the result until that scope ends. A binding read by a single `var` is computed where it is read and is not held. Unused bindings are skipped. Each evaluation starts with fresh bindings.
 
 | Limit | Default | Applies to |
 | --- | ---: | --- |
 | `MAX_BUILT_STRING` | 64 KiB | UTF-8 bytes built by `concat`, `join` (including separators) and `to-string`. Passing an existing string through `to-string` preserves it. |
 | `MAX_SPLIT_PARTS` | 65,536 | Parts returned by a single `split`. |
-| `MAX_BOUND_BYTES` | 16 MiB | Estimated size of the values held by all active `let` scopes. Arrays use a per-element estimate. |
+| `MAX_BOUND_BYTES` | 16 MiB | Estimated size of the shared values held by all active `let` scopes. Arrays use a per-element estimate. |
 
 Exceeding a limit during constant folding produces a compile error. At runtime, `try_evaluate` reports the error and `evaluate` returns the property default. These limits cover the operations above. Total memory use, evaluation time and recursion depth still depend on the input.
 
@@ -709,4 +727,4 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 
 The application supplies a global allocator. The target must support pointer-width atomics for `Arc`. The optional `archive` feature also works without `std`. The internal test features require `std`.
 
-Without `std`, some floating-point operations use `libm` and may differ in the last bits. Lazy initialization uses spin locks. Avoid calling the evaluator from an interrupt that can preempt initialization.
+Lazy initialization uses spin locks. Avoid calling the evaluator from an interrupt that can preempt initialization.

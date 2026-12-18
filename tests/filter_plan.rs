@@ -22,6 +22,26 @@ fn verify(plan: &FilterPlan, filters: &[Arc<Expression>], ctx: &mut EvalContext)
 }
 
 #[test]
+fn script_support_receives_each_features_text_in_direct_and_planned_filters() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let ascii = |text: &str| {
+        asked.borrow_mut().push(text.to_owned());
+        text.is_ascii()
+    };
+    let filters = [Arc::new(filter(json!(["is-supported-script", ["get", "name"]])))];
+    let plan = FilterPlan::new(&filters);
+    for (name, expected) in [("Tokyo", true), ("東京", false)] {
+        let f = feature(json!({"name": name}));
+        let ctx = EvalContext::new(&f).with_supported_script(&ascii);
+        assert_eq!(filters[0].evaluate(&ctx).is_truthy(), expected);
+        let mut out = [!expected];
+        plan.evaluate(&ctx, &mut out);
+        assert_eq!(out, [expected]);
+    }
+    assert_eq!(*asked.borrow(), ["Tokyo", "Tokyo", "東京", "東京"]);
+}
+
+#[test]
 fn scalar_keys_follow_strict_equality_across_storage_types() {
     use ml_style_vm::PropertyRef;
     use std::collections::HashSet;

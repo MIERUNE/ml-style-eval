@@ -464,3 +464,25 @@ fn caller_defaults_must_match_the_declared_type() {
         assert_eq!(expr.evaluate(&EvalContext::default()).as_f64(), Some(3.));
     }
 }
+
+#[test]
+fn script_support_is_live_and_only_evaluates_text_with_a_host() {
+    let spec = json!({"type":"boolean"});
+    let expr = compile_expression(&json!(["is-supported-script", "東京 🗺"]), &spec, None).unwrap();
+    let default = EvalContext::at_zoom(8.);
+    let reject = |s: &str| {
+        assert_eq!(s, "東京 🗺");
+        false
+    };
+    let ctx = EvalContext::at_zoom(8.).with_supported_script(&reject);
+    assert!(expr.evaluate(&default).is_truthy());
+    assert!(!expr.try_evaluate(&ctx).unwrap().is_truthy());
+    let mut scan = expr.scan();
+    assert!(!scan.evaluate(&ctx).is_truthy());
+    assert!(scan.evaluate(&default).is_truthy());
+
+    let missing =
+        compile_expression(&json!(["is-supported-script", ["string", ["get", "missing"]]]), &spec, None).unwrap();
+    assert!(missing.try_evaluate(&default).unwrap().is_truthy());
+    assert!(missing.try_evaluate(&ctx).is_err());
+}
