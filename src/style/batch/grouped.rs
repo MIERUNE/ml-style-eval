@@ -3,7 +3,7 @@
 use super::*;
 use core::ops::Range;
 
-const SAMPLE: usize = 32;
+pub(super) const SAMPLE: usize = 32;
 const MAX_GROUPS: usize = 256;
 const MAX_VALUES: usize = 2048;
 const MAX_KEYS: usize = 15;

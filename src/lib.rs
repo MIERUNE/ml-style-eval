@@ -59,11 +59,12 @@ mod dependencies;
 mod errors;
 /// Reusable plans and worker-local scans for filters, properties and layers.
 ///
-/// Start with [`plan::LayerPlan`] for matching layers. Reuse the plan across filter zooms.
+/// Use [`plan::LayerPlan`] to visit matches and [`plan::Matcher`] to retain feature indices per layer.
 pub mod plan {
     #[cfg(any(test, feature = "internal-testing"))]
     pub use crate::compiler::fused::{FilterBatch, FilterResult, FilterSet, FilterSlot};
     pub use crate::compiler::fused::{FilterPlan, FilterScan};
+    pub use crate::style::batch::matcher::{Matcher, MatcherError, MatcherScan, Matches};
     pub use crate::style::batch::{
         LayerPlan, LayerPlanError, LayerPlanErrorKind, LayerScan, LayerScanError, PropertyPlan, PropertyScan,
     };
