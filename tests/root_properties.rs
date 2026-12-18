@@ -138,7 +138,6 @@ fn invalid_root_values_report_paths_and_fall_back_individually() {
         ("light.color", Code::PropertyType),
         ("sky.fog-color", Code::Compilation),
         ("sky.sky-color-transition.delay", Code::PropertyRange),
-        ("terrain.source", Code::UnknownSource),
         ("terrain.exaggeration", Code::PropertyType),
         ("projection.type", Code::PropertyType),
     ] {
@@ -163,11 +162,10 @@ fn projection_preserves_literal_transition_states() {
 }
 
 #[test]
-fn terrain_requires_a_dem_and_a_nonnegative_scale() {
+fn terrain_requires_an_object_and_a_nonnegative_scale() {
     for (terrain, path, code) in [
-        (json!({}), "terrain.source", Code::Structure),
+        (json!({"source":42}), "terrain.source", Code::PropertyType),
         (json!(false), "terrain", Code::Structure),
-        (json!({"source":"tiles"}), "terrain.source", Code::SourceType),
         (json!({"source":"tiles","exaggeration":-1}), "terrain.exaggeration", Code::PropertyRange),
     ] {
         let style =
@@ -245,4 +243,21 @@ fn ambient_defaults_follow_the_light_at_each_zoom() {
     let light = style.light().unwrap();
     assert_eq!(light.evaluate("ambient-intensity", 0.).unwrap().as_f64(), Some(0.));
     assert_ne!(light.evaluate("ambient-color", 0.).unwrap().to_json(), light.evaluate("color", 0.).unwrap().to_json());
+}
+
+#[test]
+fn unusable_terrain_sources_are_lint_warnings() {
+    for (terrain, code) in [
+        (json!({}), Code::Structure),
+        (json!({"source":"missing"}), Code::UnknownSource),
+        (json!({"source":"tiles"}), Code::SourceType),
+    ] {
+        let style =
+            json!({"version":8,"layers":[],"sources":{"tiles":{"type":"vector","url":"tiles.json"}},"terrain":terrain});
+        assert!(validate(&style).is_empty());
+        assert!(Style::parse(style.clone()).is_ok());
+        assert!(lint(&style).iter().any(|d| d.path == "terrain.source"
+            && d.code == code
+            && d.severity == ml_style_vm::style::Severity::Warning));
+    }
 }

@@ -118,8 +118,45 @@ fn validates_source_declarations_and_compatibility() {
     expect(&d, Error, SourceType, "layers[1].source");
     assert!(!d.iter().any(|d| d.path.starts_with("layers[2]")));
     expect(&d, Error, Structure, "layers[3].source-layer");
-    expect(&d, Error, SourceType, "layers[4].source-layer");
+    expect(&lint(&s), Warning, SourceType, "layers[4].source-layer");
     expect(&lint(&s), Warning, ZoomRange, "layers[5].maxzoom");
+}
+
+#[test]
+fn gl_js_accepts_empty_sources_and_unusable_layer_inputs_but_lint_explains_them() {
+    let style = json!({"version":8,"sources":{
+        "empty":{"type":"vector"}, "blank":{"type":"raster","tiles":[]},
+        "g":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}
+    },"layers":[
+        {"id":"a","type":"line","source":"g","source-layer":"roads"},
+        {"id":"b","type":"raster","source":"g"},
+        {"id":"c","type":"line","source":"g","minzoom":10,"maxzoom":9},
+        {"id":"d","type":"line","source":"g","minzoom":8,"maxzoom":8}
+    ]});
+    assert!(validate(&style).is_empty());
+    assert_eq!(Style::parse(style.clone()).unwrap().layers().len(), 4);
+    let issues = lint(&style);
+    expect(&issues, Warning, Structure, r#"sources["empty"]"#);
+    expect(&issues, Warning, Structure, r#"sources["blank"].tiles"#);
+    expect(&issues, Warning, SourceType, "layers[0].source-layer");
+    expect(&issues, Warning, SourceType, "layers[1].source");
+    expect(&issues, Warning, ZoomRange, "layers[2].maxzoom");
+    expect(&issues, Warning, ZoomRange, "layers[3].maxzoom");
+}
+
+#[test]
+fn malformed_source_layer_and_out_of_range_zooms_still_fail() {
+    for (field, value, code) in [
+        ("minzoom", json!(-1), ZoomRange),
+        ("maxzoom", json!(25), ZoomRange),
+        ("source-layer", json!(false), SourceType),
+    ] {
+        let mut style = line(json!({}));
+        style["sources"]["roads"] = json!({"type":"geojson","data":{}});
+        style["layers"][0][field] = value;
+        expect(&validate(&style), Error, code, &format!("layers[0].{field}"));
+        assert!(Style::parse(style).is_err());
+    }
 }
 
 #[test]
@@ -217,7 +254,9 @@ fn host_sources_skip_schema_checks_but_layer_validation_still_runs() {
     style["layers"][0]["paint"] = json!({"raster-opacity":2});
     assert!(Style::parse(style.clone()).is_err());
     style["layers"][0]["paint"] = json!({});
-    style["sources"]["screen"] = json!({"type":"geojson","data":{}});
+    style["sources"]["screen"] = json!({"type":"vector","tiles":["local"]});
+    style["layers"][0]["source-layer"] = json!("roads");
+    expect(&validate(&style), Error, SourceType, "layers[0].source");
     assert!(Style::parse(style).is_err());
 }
 

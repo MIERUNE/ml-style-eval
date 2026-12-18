@@ -46,6 +46,10 @@ Check `report.skipped` for `MigrationSkipped` warnings. Composite functions, rep
 | A number, boolean or `null` for `promoteId` | The source has no ID override. Values inside a layer-to-property map must still be strings. |
 | Source `minzoom` above `maxzoom` | Both bounds are preserved. |
 | Layer `minzoom` at or above `maxzoom` | The layer is never visible. Each bound must still be in the range 0 to 24. |
+| A vector, raster or raster DEM source with neither `url` nor `tiles`, or with `tiles: []` | The style supplies no tile templates. |
+| Missing, undeclared or non-DEM `terrain.source` | The terrain section has no usable DEM reference. A supplied source name must still be a string. |
+| A string `source-layer` on a non-vector source | The named layer has no meaning for this source. |
+| A raster layer using GeoJSON | The source cannot supply raster tiles. |
 | A non-object entry inside `state` | Its default is `null`. Other entries keep their defaults. |
 
 The top-level `state` must be an object. Direct calls to `GlobalState::from_declarations` also require each entry to be an object.
@@ -68,7 +72,7 @@ assert_eq!(diagnostics[0].severity, Severity::Warning);
 assert_eq!(diagnostics[0].path, "layers[0].filter");
 ```
 
-`style::validate` checks a subset of the v8 document structure, source declarations, duplicate layer IDs, direct references, source compatibility, layer zoom limits and layer compilation. It checks directly assigned numeric values against the bundled ranges and warns about legacy functions and conflicting or missing property declarations. The [bundled reference](../reference/v8.json) supplies the property tables and constraints for all layer types, including `fill-extrusion`. The validator checks camera fields, sprite IDs and URLs, glyph templates, font face declarations, Unicode ranges, transition timing, source options and the shape of the state object. It also checks `light`, `sky`, `terrain` and `projection` declarations and verifies that terrain references a raster DEM source. Dynamic expressions can make a requirement undecidable. The validator does not check all resource fields, remote TileJSON, GeoJSON contents, actual tile schemas or all possible expression results.
+`style::validate` checks a subset of the v8 document structure, source declarations, duplicate layer IDs, direct references, source compatibility, layer zoom limits and layer compilation. It checks directly assigned numeric values against the bundled ranges and warns about legacy functions and conflicting or missing property declarations. The [bundled reference](../reference/v8.json) supplies the property tables and constraints for all layer types, including `fill-extrusion`. The validator checks camera fields, sprite IDs and URLs, glyph templates, font face declarations, Unicode ranges, transition timing, source options and the shape of the state object. It also checks `light`, `sky`, `terrain` and `projection` declarations. Use `lint` to check terrain source references. Dynamic expressions can make a requirement undecidable. The validator does not check all resource fields, remote TileJSON, GeoJSON contents, actual tile schemas or all possible expression results.
 
 `style::lint` adds unused sources, filters folded to true and filters provably impossible at every zoom. It also warns when a layer expression folds to an unknown enum value, an out-of-range number or a non-finite number. This includes expressions written with `literal`. A layer can filter at a tile zoom below its display range. Warnings describe the input as supplied. Applications can change filters, source usage and global state later.
 

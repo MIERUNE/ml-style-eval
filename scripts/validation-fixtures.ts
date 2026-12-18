@@ -9,6 +9,7 @@ if (!read('src/reference/v8.json').equals(readFileSync('reference/v8.json'))) {
 }
 const {validateStyleMin} = createRequire(import.meta.url)(dir);
 const version = JSON.parse(read('package.json').toString()).version;
+const geojson = {map: {type: 'geojson', data: {type: 'FeatureCollection', features: []}}};
 const cases = [
     {name: 42}, {center: 'bad'}, {center: [0]}, {center: [1, '2']}, {zoom: false},
     {bearing: null}, {pitch: []}, {roll: {}}, {centerAltitude: false},
@@ -31,6 +32,15 @@ const cases = [
     ...[{promoteId:42}, {promoteId:null}, {minzoom:10,maxzoom:2}].map(props => ({
         sources:{map:{type:'vector',tiles:['local'],...props}}
     })),
+    ...['vector', 'raster', 'raster-dem'].flatMap(type => [
+        {sources: {map: {type}}},
+        {sources: {map: {type, tiles: []}}},
+    ]),
+    ...[{minzoom: 8, maxzoom: 8}, {minzoom: 9, maxzoom: 8}, {'source-layer': 'roads'}, {type: 'raster'}]
+        .map(props => ({sources: geojson, layers: [{id: 'road', type: 'line', source: 'map', ...props}]})),
+    {terrain: {}},
+    {terrain: {source: 'missing'}},
+    {sources: geojson, terrain: {source: 'map'}},
 ];
 console.log(JSON.stringify({version, cases: cases.map(fields => ({
     fields, errors: validateStyleMin({version:8,sources:{},layers:[],...fields}).map((e:Error) => e.message)

@@ -129,7 +129,8 @@ impl<K: RootKey> RootProperties<K> {
             let property = match input.get(field.name) {
                 Some(v) => field.compile(v, state, &format!("{name}.{}", field.name), report),
                 None => {
-                    if field.required {
+                    // GL JS accepts empty terrain settings. Lint checks the source reference.
+                    if field.required && (name, field.name) != ("terrain", "source") {
                         report(
                             DiagnosticCode::Structure,
                             format!("{name}.{}", field.name),

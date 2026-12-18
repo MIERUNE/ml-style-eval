@@ -648,6 +648,8 @@ assert!(!diagnostics.iter().any(|d| d.severity == Severity::Error));
 
 Checks cover required structure, duplicate IDs, layer references, source compatibility, zoom ranges, literal property types and ranges, and errors from the expression compiler. Legacy layer functions and unmet property requirements produce warnings. Paint transitions are checked against the reference for the layer type, including nonnegative `duration` and `delay` values. Validation uses known defaults and skips conditions that depend on runtime values.
 
+Use `lint` to flag empty zoom intervals, missing tile templates and [source combinations that GL JS accepts](style-tools.md#validation-and-linting) even when they cannot produce visible output.
+
 For source types outside the bundled reference, the host is responsible for source validation and layer compatibility. These sources are represented as `Source::Unsupported`.
 
 This is a subset of v8 validation. It does not fetch resources, verify external source layers, validate all root options or prove that expression results stay in range. `Style::parse_lenient` skips validation. Invalid filters leave layers unfiltered and invalid property expressions fall back to defaults.

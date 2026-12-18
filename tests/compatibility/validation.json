@@ -447,6 +447,189 @@
         }
       },
       "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector"
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "vector",
+            "tiles": []
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "raster"
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "raster",
+            "tiles": []
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "raster-dem"
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "raster-dem",
+            "tiles": []
+          }
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "road",
+            "type": "line",
+            "source": "map",
+            "minzoom": 8,
+            "maxzoom": 8
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "road",
+            "type": "line",
+            "source": "map",
+            "minzoom": 9,
+            "maxzoom": 8
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "road",
+            "type": "line",
+            "source": "map",
+            "source-layer": "roads"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "road",
+            "type": "raster",
+            "source": "map"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "terrain": {}
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "terrain": {
+          "source": "missing"
+        }
+      },
+      "errors": []
+    },
+    {
+      "fields": {
+        "sources": {
+          "map": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "terrain": {
+          "source": "map"
+        }
+      },
+      "errors": []
     }
   ]
 }

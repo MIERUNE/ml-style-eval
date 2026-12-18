@@ -120,7 +120,8 @@ pub fn validate(style: &J) -> Vec<Diagnostic> {
 
 /// Run validation and warn about unused sources, invalid constant layer
 /// expression results and filters that are constant or impossible across all zooms.
-/// Also report reversed source zoom ranges, ignored IDs and malformed state declarations.
+/// Also report empty zoom ranges, missing tile templates, unusable source
+/// references, ignored IDs and malformed state declarations.
 pub fn lint(style: &J) -> Vec<Diagnostic> {
     check(style, true).1
 }
@@ -187,6 +188,17 @@ impl Report {
                 }
                 if source.get("tiles").is_some_and(|v| !urls(v, true)) {
                     self.error(Structure, format!("{path}.tiles"), "Expected an array of tile URLs.");
+                }
+                if self.lint {
+                    match source.get("tiles") {
+                        Some(tiles) if tiles.as_array().is_some_and(Vec::is_empty) => {
+                            self.warn(Structure, format!("{path}.tiles"), "The tile template list is empty.");
+                        }
+                        None if source.get("url").is_none() => {
+                            self.warn(Structure, path, "No TileJSON URL or tile templates provided.");
+                        }
+                        _ => {}
+                    }
                 }
             }
             "geojson" => {
@@ -360,12 +372,16 @@ pub(super) fn check_with_cache<'a>(
         out.error(Compilation, format!("sources[{id:?}].{field}"), message);
     });
     let compiled = CompiledStyle { geojson, sections, layers, global_state: compiler.global_state().clone() };
-    if let Some(id) = style["terrain"]["source"].as_str() {
-        unused.remove(id);
-        if style["sources"].get(id).is_none() {
-            out.error(UnknownSource, "terrain.source", format!("Unknown source {id:?}."));
-        } else if style["sources"][id]["type"].as_str().is_some_and(|t| known_source(t) && t != "raster-dem") {
-            out.error(SourceType, "terrain.source", "Expected a raster-dem source.");
+    if lint && let Some(terrain) = style["terrain"].as_object() {
+        if let Some(id) = terrain.get("source").and_then(J::as_str) {
+            unused.remove(id);
+            if style["sources"].get(id).is_none() {
+                out.warn(UnknownSource, "terrain.source", format!("Unknown source {id:?}."));
+            } else if style["sources"][id]["type"].as_str().is_some_and(|t| known_source(t) && t != "raster-dem") {
+                out.warn(SourceType, "terrain.source", "Expected a raster-dem source.");
+            }
+        } else if !terrain.contains_key("source") {
+            out.warn(Structure, "terrain.source", "Missing terrain source.");
         }
     }
     let Some(layers) = style["layers"].as_array() else {
@@ -442,13 +458,19 @@ pub(super) fn check_with_cache<'a>(
                     "hillshade" | "color-relief" => kind == "raster-dem",
                     _ => matches!(kind, "vector" | "geojson"),
                 };
-                if !allowed {
+                if ty == "raster" && kind == "geojson" {
+                    if lint {
+                        out.warn(SourceType, format!("{path}.source"), "A GeoJSON source provides no raster tiles.");
+                    }
+                } else if !allowed {
                     out.error(SourceType, format!("{path}.source"), format!("{ty} cannot use a {kind} source."));
                 }
                 if kind == "vector" && !get("source-layer").is_string() {
                     out.error(Structure, format!("{path}.source-layer"), "Vector layers require a source-layer name.");
-                } else if kind != "vector" && !get("source-layer").is_null() {
-                    out.error(
+                } else if kind != "vector" && layer.get("source-layer").is_some_and(|v| !v.is_string()) {
+                    out.error(SourceType, format!("{path}.source-layer"), "Expected a string.");
+                } else if lint && kind != "vector" && get("source-layer").is_string() {
+                    out.warn(
                         SourceType,
                         format!("{path}.source-layer"),
                         "Only vector sources have named source layers.",
