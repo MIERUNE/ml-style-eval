@@ -43,7 +43,7 @@ use Tag::{
 const DEPTH: usize = 192;
 // Retain each allocation so its address cannot be reused while building the archive.
 // IDs are assigned in traversal order. Addresses and map iteration order never escape.
-type Ids<T> = crate::hash::Map<usize, (Arc<T>, u32)>;
+type Ids<T> = crate::hash::HashMap<usize, (Arc<T>, u32)>;
 #[derive(Default)]
 pub(crate) struct Writer {
     data: Vec<u8>,
@@ -624,7 +624,7 @@ macro_rules! read_map {
         }
     };
 }
-impl<K: Wire + Hash + Ord, V: Wire, S: BuildHasher + Default> Wire for crate::hash::Map<K, V, S> {
+impl<K: Wire + Hash + Ord, V: Wire> Wire for crate::hash::HashMap<K, V> {
     fn put(&self, w: &mut Writer) -> Result<()> {
         let mut entries: Vec<_> = self.iter().collect();
         entries.sort_unstable_by(|a, b| a.0.cmp(b.0));

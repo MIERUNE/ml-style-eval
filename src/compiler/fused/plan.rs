@@ -7,7 +7,7 @@ mod many;
 
 use super::{BoundDictionary, FILTERS, FilterBatch, enabled};
 use crate::analysis::EqualityKey;
-use crate::hash::Map;
+use crate::hash::HashMap;
 use crate::{CanonicalTileId, Environment, Feature, GeometryType};
 use crate::{Dependencies, EvalContext, Expr, Expression, FilterConstraints, Value};
 use alloc::{collections::BTreeMap, sync::Arc};
@@ -41,7 +41,7 @@ pub(crate) struct Interval {
     filters: Vec<Arc<Expression>>,
     zooms: Range<f64>,
     common: Group,
-    dispatch: Option<(String, Map<EqualityKey, Arc<Group>>)>,
+    dispatch: Option<(String, HashMap<EqualityKey, Arc<Group>>)>,
     batch_inputs: crate::sync::OnceLock<Option<many::Inputs>>,
 }
 
@@ -67,11 +67,14 @@ fn restrict_zooms(e: &Expr, z: f64, range: &mut Range<f64>) {
 
 // Pick the property that rules out the most filters in the worst case.
 // Each filter counts once, even when many values can select it.
-fn dispatch(bounds: &[FilterConstraints], filters: &[Arc<Expression>]) -> Option<(String, Map<EqualityKey, Group>)> {
+fn dispatch(
+    bounds: &[FilterConstraints],
+    filters: &[Arc<Expression>],
+) -> Option<(String, HashMap<EqualityKey, Group>)> {
     // Cap extra index entries across all candidate properties. Keep short
     // compilable lists in their original batches.
     let mut remaining = 4096;
-    let mut candidates = BTreeMap::<&str, (usize, Map<EqualityKey, Group>)>::new();
+    let mut candidates = BTreeMap::<&str, (usize, HashMap<EqualityKey, Group>)>::new();
     for (i, c) in bounds.iter().enumerate().filter(|(_, c)| !c.is_impossible()) {
         for (name, values) in c.finite_properties() {
             if values.len() > 1 {
