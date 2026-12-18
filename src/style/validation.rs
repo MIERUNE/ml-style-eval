@@ -178,25 +178,27 @@ impl Report {
                 self.warn(ZoomRange, format!("{path}.maxzoom"), "Source maxzoom must be at least minzoom.");
             }
         }
-        let urls = |v: &J| v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(J::is_string));
+        let urls = |v: &J, allow_empty: bool| {
+            v.as_array().is_some_and(|a| (allow_empty || !a.is_empty()) && a.iter().all(J::is_string))
+        };
         match ty {
             "vector" | "raster" | "raster-dem" => {
                 if source.get("url").is_some_and(|v| !v.is_string()) {
                     self.error(Structure, format!("{path}.url"), "Expected a TileJSON URL.");
                 }
-                match source.get("tiles") {
-                    Some(tiles) if tiles.as_array().is_some_and(Vec::is_empty) => {
-                        if self.lint {
+                if source.get("tiles").is_some_and(|v| !urls(v, true)) {
+                    self.error(Structure, format!("{path}.tiles"), "Expected an array of tile URLs.");
+                }
+                if self.lint {
+                    match source.get("tiles") {
+                        Some(tiles) if tiles.as_array().is_some_and(Vec::is_empty) => {
                             self.warn(Structure, format!("{path}.tiles"), "The tile template list is empty.");
                         }
+                        None if source.get("url").is_none() => {
+                            self.warn(Structure, path, "No TileJSON URL or tile templates provided.");
+                        }
+                        _ => {}
                     }
-                    Some(tiles) if !urls(tiles) => {
-                        self.error(Structure, format!("{path}.tiles"), "Expected an array of tile URLs.");
-                    }
-                    None if self.lint && source.get("url").is_none() => {
-                        self.warn(Structure, path, "No TileJSON URL or tile templates provided.");
-                    }
-                    _ => {}
                 }
             }
             "geojson" => {
@@ -212,7 +214,7 @@ impl Report {
                 if ty == "image" && source.get("url").is_some_and(|v| !v.is_string()) {
                     self.error(Structure, format!("{path}.url"), "Expected an image URL.");
                 }
-                if ty == "video" && !urls(&source["urls"]) {
+                if ty == "video" && !urls(&source["urls"], false) {
                     self.error(Structure, format!("{path}.urls"), "Expected video URLs.");
                 }
                 let Some(corners) = source["coordinates"].as_array().filter(|a| a.len() == 4) else {
@@ -435,7 +437,7 @@ pub(super) fn check_with_cache<'a>(
             }
         }
         if lint && program.data.min_zoom >= program.data.max_zoom {
-            out.warn(ZoomRange, format!("{path}.maxzoom"), "maxzoom must exceed minzoom.");
+            out.warn(ZoomRange, format!("{path}.maxzoom"), "This layer is hidden at every zoom.");
         }
         let source = if ty == "background" {
             // Background layers ignore source references but still require string fields.

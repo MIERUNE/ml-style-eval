@@ -45,7 +45,7 @@ Check `report.skipped` for `MigrationSkipped` warnings. Composite functions, rep
 |---|---|
 | A number, boolean or `null` for `promoteId` | The source has no ID override. Values inside a layer-to-property map must still be strings. |
 | Source `minzoom` above `maxzoom` | Both bounds are preserved. |
-| Layer `minzoom` equal to or above `maxzoom` | The layer has no visible zoom interval. Each bound must still be between 0 and 24. |
+| Layer `minzoom` at or above `maxzoom` | The layer is never visible. Each bound must still be in the range 0 to 24. |
 | A vector, raster or raster DEM source with neither `url` nor `tiles`, or with `tiles: []` | The style supplies no tile templates. |
 | Missing, undeclared or non-DEM `terrain.source` | The terrain section has no usable DEM reference. A supplied source name must still be a string. |
 | A string `source-layer` on a non-vector source | The named layer has no meaning for this source. |
