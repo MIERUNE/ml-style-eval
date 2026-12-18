@@ -358,7 +358,7 @@ impl Sprite {
 ///     layer.filter = None;
 /// }
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Layer {
     pub(crate) data: Arc<LayerData>,
