@@ -9,6 +9,7 @@ fn tagged_classes_follow_scalar_lookup_and_stop_at_dictionary_changes() {
     let (layers, issues) = CompiledLayers::compile(&json!({"layers":[
         {"id":"exact","type":"circle","source":"s","filter":["==",["get","k"],"b"]},
         {"id":"null","type":"circle","source":"s","filter":["==",["get","k"],null]},
+        {"id":"legacy-null","type":"circle","source":"s","filter":["==","k",null]},
         {"id":"present","type":"circle","source":"s","filter":["has","k"]},
         {"id":"in","type":"circle","source":"s","filter":["in",["get","k"],["literal",["a","b"]]]},
         {"id":"a","type":"circle","source":"s","filter":["all",["has","k"],["==",["get","k"],"a"]]}

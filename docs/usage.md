@@ -159,6 +159,9 @@ assert_eq!(distance.try_evaluate(&ctx).unwrap().as_f64(), Some(0.));
 
 ### Read source metadata
 
+When a style supplies both a TileJSON URL and tile templates, fetch the URL
+and apply the templates as overrides. See [source URLs](compatibility.md#source-urls).
+
 For a vector source, `TiledSource::promote_id` preserves either a shared property name or a map of names by source layer. Use the vector tile layer name for the lookup. The caller supplies the resulting feature ID to the evaluator. Retain the original ID when the source layer has no override.
 
 ```rust
@@ -579,7 +582,7 @@ For zoom-dependent color interpolation, the VM can select a branch once when the
 
 The VM can also select literal arrays and fixed image names. An explicit `image` checks `Environment::image_lookup` on each evaluation, falling back to `Environment::available_images` when no callback is set. Use `let lookup = |name: &str| sprites.contains_key(name);` and `ctx.with_image_lookup(&lookup)` before calling `property.evaluate(&ctx)` to query a sprite dictionary directly. An implicit conversion from a string leaves the image marked unavailable. Image fallbacks using `coalesce` retain the tree evaluator's handling of unavailable names.
 
-Style expressions read global state at evaluation time. For each key, the context takes precedence over the declared default. An explicit null overrides the default. A key missing from both sources yields null.
+Style expressions read global state at evaluation time. For each key, the context takes precedence over the declared default. An explicit null overrides the default. To emulate GL JS `setGlobalStateProperty(name, null)`, remove the key from the override map before constructing the next snapshot. A key missing from both sources yields null.
 
 For a `LayerPlan`, create a fresh scan when overrides change. Individual expression and property scans read the current context on each call.
 

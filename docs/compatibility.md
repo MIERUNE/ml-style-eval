@@ -2,6 +2,24 @@
 
 The [Style Specification v8](../reference/v8.json) defines property types and expression semantics. For cases it leaves open, we use the [Style Spec implementation and fixtures](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424). We check rendering conventions against MapLibre GL JS 6.15.0. Native SDK behavior can differ and is outside the 0.1 compatibility target.
 
+## Missing values and explicit nulls
+
+Legacy layer filters read an absent property as JavaScript `undefined`.
+For example, `["==", "x", null]` requires a present null, while
+`["==", ["get", "x"], null]` also matches an absent property.
+The same distinction applies to legacy membership tests and their negations.
+
+For label templates, `resolve_tokens` replaces an absent property with
+an empty string and an explicit null with the text `null`.
+Expression conversion still follows the expression language's string conversion rules.
+
+## Source URLs
+
+Fetch `TiledSource::url` when present, even if the style also supplies
+`tiles`. Pass the response to `tile_json` to apply inline overrides.
+An image source can start empty. Its `ImageSource::url` is now an
+`Option<String>`. Skip fetching when it is `None`.
+
 ## GeoJSON source filters
 
 Use expression syntax to read a feature property in a GeoJSON source filter.
