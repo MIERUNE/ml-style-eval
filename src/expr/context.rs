@@ -83,6 +83,8 @@ pub struct Environment<'a> {
     pub available_images: Option<&'a [String]>,
     /// Query an existing sprite dictionary. Takes precedence over `available_images`.
     pub image_lookup: Option<&'a dyn Fn(&str) -> bool>,
+    /// Answer `is-supported-script` for a text. Without it every text is supported.
+    pub script_support: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 impl<'a> Environment<'a> {
@@ -121,6 +123,31 @@ impl<'a> Environment<'a> {
     /// checks of the same name during a batch. Skipped branches make no calls.
     pub fn with_image_lookup(mut self, lookup: &'a dyn Fn(&str) -> bool) -> Self {
         self.image_lookup = Some(lookup);
+        self
+    }
+
+    /// Decide `is-supported-script` in the host, for example from its text shaping
+    /// and right-to-left support. Without a callback the expression is true for every text.
+    ///
+    /// The answer must depend only on the text while this environment is in use.
+    /// Scans can evaluate a shared expression once for several layers.
+    ///
+    /// ```
+    /// use ml_style_vm::{Environment, EvalContext, Feature, Properties, Value, compile_filter};
+    /// use serde_json::json;
+    ///
+    /// let filter = compile_filter(&json!(["is-supported-script", ["get", "name"]]), None).unwrap();
+    /// let name = [("name".into(), Value::from("مرحبا"))].into_iter().collect();
+    /// let feature = Feature::new(Properties::Object(std::sync::Arc::new(name)));
+    /// assert!(filter.evaluate(&EvalContext::new(&feature)).is_truthy());
+    ///
+    /// let latin_only = |text: &str| text.is_ascii();
+    /// let env = Environment::default().with_script_support(&latin_only);
+    /// let ctx = EvalContext::from(&env).with_feature(&feature);
+    /// assert!(!filter.evaluate(&ctx).is_truthy());
+    /// ```
+    pub fn with_script_support(mut self, supports: &'a dyn Fn(&str) -> bool) -> Self {
+        self.script_support = Some(supports);
         self
     }
 }
@@ -283,6 +310,12 @@ impl<'a> EvalContext<'a> {
         self
     }
 
+    /// Decide `is-supported-script` in the host. See [`Environment::with_script_support`].
+    pub fn with_script_support(mut self, supports: &'a dyn Fn(&str) -> bool) -> Self {
+        self.environment.script_support = Some(supports);
+        self
+    }
+
     pub(super) fn has_image(&self, name: &str) -> bool {
         match self.environment.image_lookup {
             Some(lookup) => lookup(name),
@@ -297,5 +330,58 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn geometry_type(&self) -> Option<GeometryType> {
         self.feature.and_then(|f| f.geometry_type)
+    }
+}
+
+#[cfg(test)]
+mod script_support_tests {
+    use crate::{Environment, EvalContext, Feature, Properties, Value, compile_expression, compile_filter};
+    use alloc::{string::String, sync::Arc, vec::Vec};
+    use core::cell::RefCell;
+    use serde_json::json;
+
+    fn named(name: &str) -> Feature {
+        Feature::new(Properties::Object(Arc::new([("name".into(), Value::from(name))].into_iter().collect())))
+    }
+
+    #[test]
+    fn script_support_defaults_to_true_without_reading_the_text() {
+        let spec = json!({"type": "boolean"});
+        // The text fails to evaluate, which only matters once a host asks for it.
+        let broken = json!(["is-supported-script", ["string", ["get", "name"]]]);
+        let e = compile_expression(&broken, &spec, None).unwrap();
+        assert!(e.try_evaluate(&EvalContext::default()).unwrap().is_truthy());
+        let never = |_: &str| false;
+        assert!(e.try_evaluate(&EvalContext::default().with_script_support(&never)).is_err());
+    }
+
+    #[test]
+    fn script_support_asks_the_host_with_the_evaluated_text() {
+        let asked = RefCell::new(Vec::<String>::new());
+        let ascii = |text: &str| {
+            asked.borrow_mut().push(text.into());
+            text.is_ascii()
+        };
+        let env = Environment::default().with_script_support(&ascii);
+        let filter = compile_filter(&json!(["is-supported-script", ["get", "name"]]), None).unwrap();
+        for (name, expected) in [("Tokyo", true), ("東京", false)] {
+            let feature = named(name);
+            let ctx = EvalContext::from(&env).with_feature(&feature);
+            assert_eq!(filter.evaluate(&ctx).is_truthy(), expected);
+            let plan = crate::plan::FilterPlan::new(&[Arc::new(filter.clone())]);
+            let mut out = [!expected];
+            plan.evaluate(&ctx, &mut out);
+            assert_eq!(out, [expected]);
+        }
+        assert_eq!(*asked.borrow(), ["Tokyo", "Tokyo", "東京", "東京"]);
+    }
+
+    #[test]
+    fn script_support_is_not_folded_for_literal_text() {
+        let e = compile_expression(&json!(["is-supported-script", "abc"]), &json!({"type": "boolean"}), None).unwrap();
+        assert!(e.dependencies().contains(crate::analysis::Dependencies::SUPPORTED_SCRIPT));
+        let never = |_: &str| false;
+        assert!(e.evaluate(&EvalContext::default()).is_truthy());
+        assert!(!e.evaluate(&EvalContext::default().with_script_support(&never)).is_truthy());
     }
 }

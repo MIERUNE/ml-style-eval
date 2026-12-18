@@ -105,7 +105,7 @@ assert!(inputs.contains(D::FEATURE_PROPERTIES | D::GLOBAL_STATE));
 assert!(!inputs.intersects(D::GEOMETRY | D::FEATURE_ID));
 ```
 
-`Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The script support flag records a request for host capabilities, which the current evaluator assumes are available.
+`Kind` describes feature and zoom dependence. For example, `line-progress` has `Kind::Constant` and depends on `Dependencies::LINE_PROGRESS`. Check `dependencies().is_empty()` when testing whether evaluation needs external inputs. Spatial predicates require both feature coordinates and a canonical tile ID. The script support flag marks `is-supported-script`, which is true for every text unless the host answers through `Environment::with_script_support`.
 
 Symbol filters can read `pitch` and `bearing` in degrees (both default to zero). For `distance-from-camera`, pass the symbol’s depth along the view direction relative to the map center with `Globals::with_distance_from_camera`. The ratio defaults to one, which applies everywhere on an unpitched map.
 
@@ -675,6 +675,9 @@ The export pass folds numeric and boolean paint expressions that compile to fini
 - For a property that may be absent, use `layer.paint_properties().get(name)`. Calling `layer.paint(name)` with an unknown key panics.
 - Internal hash tables use a fixed seed for reproducibility. They do not resist inputs crafted to cause hash collisions.
 - Number formatting uses US grouping and decimal separators for all locales.
+- `is-supported-script` is true for every text unless the host supplies `Environment::with_script_support`. MapLibre GL JS answers from its text shaping and RTL plugin state.
+- `["split", text, ""]` returns one string per Unicode scalar value. JavaScript splits by UTF-16 code unit, which separates the two halves of characters outside the Basic Multilingual Plane.
+- Math functions use `libm` on every target, so results are identical across platforms. They can differ from a browser's `Math` functions in the last bit.
 
 ### Expression nesting
 
