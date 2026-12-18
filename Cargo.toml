@@ -13,6 +13,10 @@ include = [
     "/examples/**/*.rs", "/tests/**", "/benches/**/*.rs",
 ]
 
+# Keep the CLI's path dependency in the same lockfile when release-plz bumps the library.
+[workspace]
+members = ["cli"]
+
 [package.metadata.docs.rs]
 features = ["archive"]
 
