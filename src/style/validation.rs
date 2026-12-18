@@ -199,7 +199,7 @@ impl Report {
                 if ty == "video" {
                     self.warn(Unsupported, format!("{path}.type"), "The evaluator does not support video sources.");
                 }
-                if ty == "image" && !source["url"].is_string() {
+                if ty == "image" && source.get("url").is_some_and(|url| !url.is_string()) {
                     self.error(Structure, format!("{path}.url"), "Expected an image URL.");
                 }
                 if ty == "video" && !urls(&source["urls"]) {

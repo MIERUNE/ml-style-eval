@@ -487,3 +487,19 @@ fn folded_layer_values_are_lint_warnings_only() {
     expect(&d, Warning, PropertyType, r#"layers[0].layout["line-join"][1]"#);
     assert_eq!(d.len(), 6);
 }
+
+#[test]
+fn empty_image_source_still_requires_coordinates() {
+    use ml_style_vm::source::Source;
+    let mut style =
+        json!({"version":8,"layers":[],"sources":{"s":{"type":"image","coordinates":[[0,1],[1,1],[1,0],[0,0]]}}});
+    let doc = Style::parse(style.clone()).unwrap();
+    let Source::Image(image) = &doc.sources()[0].1 else { panic!() };
+    assert_eq!(image.url, None);
+    for bad in [json!(null), json!(123)] {
+        style["sources"]["s"]["url"] = bad;
+        expect(&validate(&style), Error, Structure, r#"sources["s"].url"#);
+    }
+    style["sources"]["s"] = json!({"type":"image"});
+    assert!(Style::parse(style).is_err());
+}

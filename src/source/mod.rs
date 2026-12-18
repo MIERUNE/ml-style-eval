@@ -67,15 +67,15 @@ fn take_url(fields: &mut Map<String, Json>) -> Option<String> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ImageSource {
-    /// Location of the image resource.
-    pub url: String,
+    /// Location of the image resource. An omitted URL starts the source empty.
+    pub url: Option<String>,
     /// Longitude and latitude, clockwise from the top left.
     pub coordinates: [[f64; 2]; 4],
 }
 
 impl ImageSource {
     fn parse(mut fields: Map<String, Json>) -> Self {
-        let url = take_url(&mut fields).unwrap_or_default();
+        let url = take_url(&mut fields);
         let corners = fields.get("coordinates").unwrap_or(&Json::Null);
         let coordinates = core::array::from_fn(|corner| {
             core::array::from_fn(|axis| corners[corner][axis].as_f64().unwrap_or_default())
@@ -179,9 +179,12 @@ mod tests {
     }
 
     #[test]
-    fn listed_tiles_skip_the_tilejson() {
+    fn listed_tiles_override_tilejson_templates_only() {
         let listed = tiled(json!({"type": "vector", "url": "/x.json", "tiles": ["/t/{z}/{x}/{y}"], "minzoom": null}));
-        assert_eq!(listed.url, None);
+        assert_eq!(listed.url.as_deref(), Some("/x.json"));
+        let merged = listed.tile_json(Some(&json!({"tiles":["other"], "minzoom":5})));
+        assert_eq!(merged.tiles, ["/t/{z}/{x}/{y}"]);
+        assert_eq!(merged.min_zoom, 5.);
         assert_eq!(listed.tile_json(None).tiles, ["/t/{z}/{x}/{y}"]);
         assert_eq!(tiled(json!({"type": "vector", "url": "/x.json"})).url.as_deref(), Some("/x.json"));
     }
@@ -230,8 +233,7 @@ mod tests {
     fn null_and_invalid_tile_overrides_are_distinct() {
         let style = tiled(json!({"type":"raster", "url":"tiles.json", "tiles":null,
                                 "minzoom":null, "maxzoom":"bad", "bounds":[1,2]}));
-        // Presence of the tiles field controls fetching, even when its value is null.
-        assert!(style.url.is_none());
+        assert_eq!(style.url.as_deref(), Some("tiles.json"));
         let document = json!({"tiles":["template"], "minzoom":5, "maxzoom":16, "bounds":[1,2,3,4]});
         let merged = style.tile_json(Some(&document));
         assert_eq!(merged.tiles, ["template"]);
