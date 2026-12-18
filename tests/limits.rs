@@ -170,14 +170,75 @@ fn distance_to_far_longitudes_ends() {
 #[test]
 fn bound_values_are_released_when_their_let_ends() {
     // More than the limit over all evaluations, but within it at any one time.
-    let expr = json!(["let", "a", ["split", ["get", "s"], ""], ["length", ["var", "a"]]]);
+    let read = json!(["length", ["var", "a"]]);
+    let expr = json!(["let", "a", ["split", ["get", "s"], ""], ["+", read, read]]);
     let compiled = compile_expression(&expr, &json!({"type": "number"}), None).unwrap();
     let input = feature(json!({"s": "x".repeat(MAX_SPLIT_PARTS)}));
     let ctx = EvalContext::default().with_feature(&input);
     for _ in 0..8 {
         let length = compiled.try_evaluate(&ctx).unwrap();
-        assert_eq!(length.as_f64(), Some(MAX_SPLIT_PARTS as f64));
+        assert_eq!(length.as_f64(), Some(2.0 * MAX_SPLIT_PARTS as f64));
     }
+}
+
+#[test]
+fn bindings_read_once_are_not_held() {
+    // Each binding is evaluated where its only var reads it, so none counts against the limit.
+    let names: Vec<String> = (0..8).map(|i| format!("a{i}")).collect();
+    let mut expr = vec![json!("let")];
+    for name in &names {
+        expr.push(json!(name));
+        expr.push(json!(["split", ["get", "s"], ""]));
+    }
+    let lengths = names.iter().map(|n| json!(["length", ["var", n]]));
+    expr.push(json!(["+"].into_iter().map(Json::from).chain(lengths).collect::<Vec<_>>()));
+    let compiled = compile_expression(&Json::Array(expr), &json!({"type": "number"}), None).unwrap();
+    let input = feature(json!({"s": "x".repeat(MAX_SPLIT_PARTS)}));
+    let ctx = EvalContext::default().with_feature(&input);
+    assert_eq!(compiled.try_evaluate(&ctx).unwrap().as_f64(), Some(8.0 * MAX_SPLIT_PARTS as f64));
+}
+
+#[test]
+fn split_feeding_join_or_at_matches_the_array_result() {
+    let join = |delimiter: &str| json!(["join", ["split", ["get", "s"], delimiter], "+"]);
+    let first = |delimiter: &str| json!(["at", 0, ["split", ["get", "s"], delimiter]]);
+    // Reading the parts twice keeps them as an array.
+    let stored = |delimiter: &str| {
+        let parts = json!(["var", "parts"]);
+        json!([
+            "let",
+            "parts",
+            ["split", ["get", "s"], delimiter],
+            ["concat", ["join", parts, "+"], "|", ["at", 0, parts]]
+        ])
+    };
+    for text in ["", ";", "a", "a;b", ";a;;b;", "a; b", "駅;前"] {
+        for delimiter in [";", "; ", ";;", "", "a;b"] {
+            let props = json!({"s": text});
+            let joined = eval(&join(delimiter), "string", props.clone());
+            // An empty delimiter splits the empty string into no parts.
+            let head = eval(&first(delimiter), "string", props.clone()).unwrap_or_else(|error| {
+                assert!(text.is_empty() && delimiter.is_empty() && error.contains("out of bounds"), "{error}");
+                Json::Null
+            });
+            let expected = match eval(&stored(delimiter), "string", props) {
+                Ok(both) => both.as_str().unwrap().split_once('|').map(|(j, h)| (json!(j), json!(h))).unwrap(),
+                Err(_) => (joined.clone().unwrap(), Json::Null),
+            };
+            assert_eq!((joined.unwrap(), head), expected, "{text:?} split by {delimiter:?}");
+        }
+    }
+    let error = eval(&json!(["at", 1, ["split", ["get", "s"], ";"]]), "string", json!({"s": "a"})).unwrap_err();
+    assert_eq!(error, "Array index out of bounds: 1 > 0.");
+}
+
+#[test]
+fn joining_an_unsplit_text_keeps_the_string_limit() {
+    let expr = json!(["join", ["split", ["get", "s"], ";"], "+"]);
+    let mut text = "x".repeat(MAX_BUILT_STRING);
+    assert_eq!(eval(&expr, "string", json!({"s": text})).unwrap().as_str().unwrap().len(), MAX_BUILT_STRING);
+    text.push('x');
+    assert!(eval(&expr, "string", json!({"s": text})).unwrap_err().contains("would build a string longer"));
 }
 
 #[test]
@@ -250,7 +311,9 @@ fn the_binding_limit_names_the_shadowing_variable_and_its_path() {
     let big = json!(["split", ["get", "s"], ""]);
     let pair = json!(["+", ["length", ["var", "a"]], ["length", ["var", "b"]]]);
     let inner = json!(["let", "a", big, ["+", pair, ["length", ["var", "a"]]]]);
-    let expr = json!(["let", "a", big, "b", big, ["+", ["length", ["var", "a"]], ["length", ["var", "b"]], inner]]);
+    // Only a binding read more than once is held, so read the outer ones again after the inner let.
+    let read = |name: &str| json!(["length", ["var", name]]);
+    let expr = json!(["let", "a", big, "b", big, ["+", read("a"), read("b"), inner, read("a"), read("b")]]);
     let compiled = compile_expression(&expr, &json!({"type": "number"}), None).unwrap();
     let input = feature(json!({"s": "x".repeat(MAX_SPLIT_PARTS)}));
     let ctx = EvalContext::default().with_feature(&input);

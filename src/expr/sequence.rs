@@ -5,7 +5,15 @@ use crate::math;
 
 pub(super) fn at(ctx: &TreeContext, index: &Expr, input: &Expr, key: &str) -> EvalResult {
     let i = index.eval_number(ctx)?;
-    let arr = input.eval(ctx)?;
+    let arr = match crate::compound::split_call(input) {
+        Some((operands, split_key)) => match crate::compound::split(ctx, operands, split_key)? {
+            // The only part of a text without the delimiter is the text itself.
+            crate::compound::Split::Whole(text) if i == 0.0 => return Ok(text),
+            crate::compound::Split::Whole(text) => Value::Array(vec![text].into()),
+            crate::compound::Split::Parts(parts) => Value::Array(parts.into()),
+        },
+        None => input.eval(ctx)?,
+    };
     let len = match &arr {
         Value::Array(a) => a.len(),
         _ => 0,
