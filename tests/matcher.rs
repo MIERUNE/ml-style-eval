@@ -2,6 +2,55 @@ use ml_style_vm::{Environment, EvalContext, Feature, GeometryType, Properties, V
 use serde_json::json;
 
 #[test]
+fn tagged_classes_follow_scalar_lookup_and_stop_at_dictionary_changes() {
+    use ml_style_vm::{TagTable, style::CompiledLayers};
+    use std::sync::Arc;
+
+    let (layers, issues) = CompiledLayers::compile(&json!({"layers":[
+        {"id":"exact","type":"circle","source":"s","filter":["==",["get","k"],"b"]},
+        {"id":"null","type":"circle","source":"s","filter":["==",["get","k"],null]},
+        {"id":"present","type":"circle","source":"s","filter":["has","k"]},
+        {"id":"in","type":"circle","source":"s","filter":["in",["get","k"],["literal",["a","b"]]]},
+        {"id":"a","type":"circle","source":"s","filter":["all",["has","k"],["==",["get","k"],"a"]]}
+    ]}));
+    assert!(issues.is_empty());
+    let matcher = Matcher::new(&layers).unwrap();
+    let table = |v: &str| {
+        Arc::new(TagTable::new(
+            vec!["k".into(), "k".into()],
+            vec![Value::from(v), Value::Null, Value::from("b")],
+            vec![1, 0, 0, 2, 0, 999, 999, 0, 1, 1],
+        ))
+    };
+    let (a, b) = (table("a"), table("z"));
+    let mut scan = matcher.scan(&Environment::default());
+    for n in [31, 32, 33, 2048] {
+        for split in [n, n / 2, 0] {
+            let data: Vec<_> = (0..n)
+                .map(|i| {
+                    let dict = if i < split { &a } else { &b };
+                    let ranges = [0..2, 0..8, 6..10, 0..11, 4..8, 0..7];
+                    Properties::tags(dict.clone(), ranges[i % ranges.len()].clone())
+                })
+                .collect();
+            let hits = scan.evaluate_many(&data, |p| (p, GeometryType::Point));
+            for (slot, layer) in layers.iter().enumerate() {
+                let filter = layer.filter().unwrap();
+                let expected: Vec<_> = data
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| {
+                        let f = Feature::new(p.clone()).with_geometry_type(GeometryType::Point);
+                        filter.evaluate(&EvalContext::new(&f)).is_truthy().then_some(i)
+                    })
+                    .collect();
+                assert_eq!(hits.features(slot), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn owned_matches_follow_scalar_rules() {
     let filters = [
         json!(["==", ["get", "k"], 0]),
