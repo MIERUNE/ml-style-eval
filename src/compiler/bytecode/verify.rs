@@ -1,0 +1,176 @@
+//! Check programs at emission and restoration, never in the evaluation loop.
+use super::{Bytecode, Insn, Pc, TEMPS};
+use crate::compiler::{CAP, InputField, InputLayout, fused::MAX_FILTERS};
+use alloc::vec::Vec;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::compiler) enum Invalid {
+    Layout,
+    Entry,
+    Lookup,
+    Range,
+    Instruction(usize),
+    Uninitialized(u16),
+}
+
+impl Bytecode {
+    pub(in crate::compiler) fn verify<const N: usize, const MASK: bool>(
+        &self,
+        layout: &InputLayout,
+        mask_len: usize,
+    ) -> Result<(), Invalid> {
+        if layout.fields.len() + layout.context_inputs.len() > CAP
+            || layout
+                .geometry_slot
+                .is_some_and(|n| !matches!(layout.fields.get(n as usize), Some(InputField::Geometry)))
+            || layout.zoom_slot.is_some_and(|n| !matches!(layout.fields.get(n as usize), Some(InputField::Zoom)))
+            || MASK != (mask_len > 0)
+            || mask_len > MAX_FILTERS
+            || (MASK && N != 0)
+        {
+            return Err(Invalid::Layout);
+        }
+        let tape = self.tape.as_slice();
+        if self.start as usize >= tape.len()
+            || tape.len() > Pc::MAX as usize + 1
+            || !matches!(tape, [Insn::Return | Insn::ReturnMask, Insn::Bail, ..])
+        {
+            return Err(Invalid::Entry);
+        }
+        if self.lookups.iter().any(|table| !table.is_valid()) {
+            return Err(Invalid::Lookup);
+        }
+        let field =
+            |slot: usize| slot < layout.fields.len() || (CAP - layout.context_inputs.len()..CAP).contains(&slot);
+        let bits = |mask: u32| mask >> mask_len == 0;
+        for table in &self.ranges {
+            if !MASK
+                || !field(table.slot)
+                || table.masks.len() != table.starts.len() + 1
+                || table.starts.first() != Some(&f64::NEG_INFINITY)
+                || !table.starts.windows(2).all(|pair| pair[0] < pair[1])
+                || !table.masks.iter().copied().all(bits)
+            {
+                return Err(Invalid::Range);
+            }
+        }
+
+        // Emission runs backwards. Only earlier entries have been checked, so
+        // looking up each successor here also rules out cycles and forward jumps.
+        // Each bit denotes a temporary needed on at least one path to a return
+        // before that path writes it. A save satisfies that requirement.
+        const { assert!(TEMPS <= u16::BITS as usize) };
+        let mut required = Vec::<u16>::with_capacity(tape.len());
+        for (pc, &op) in tape.iter().enumerate() {
+            use Insn::*;
+            let invalid = Invalid::Instruction(pc);
+            let next = |n: Pc| required.get(n as usize).copied().ok_or(Invalid::Instruction(pc));
+            let temp = |i: u8| ((i as usize) < TEMPS).then(|| 1u16 << i).ok_or(Invalid::Instruction(pc));
+            let need = match op {
+                Return if !MASK && pc == 0 => 0,
+                ReturnMask if MASK && pc == 0 => 0,
+                Bail if pc == 1 => 0,
+                Store(i, n) if (i as usize) < N => next(n)?,
+                Accept(b, n) if MASK && bits(b) => next(n)?,
+                Ranges(i, n) if MASK && (i as usize) < self.ranges.len() => next(n)?,
+                Lookup(i, n) if (i as usize) < self.lookups.len() => next(n)?,
+                Unary(_, n) | Const(_, n) | ConstLeft(_, _, n) | ConstRight(_, _, n) => next(n)?,
+                Branch(a, b) => next(a)? | next(b)?,
+                Load(i, n) if field(i as usize / 2) => next(n)?,
+                CheckedLoad(i, _, n) if field(i as usize) => next(n)?,
+                NotNan(i, a, b) | Test(i, _, _, a, b) if field(i as usize / 2) => next(a)? | next(b)?,
+                Equal(i, _, _, a, b) if i % 2 == 0 && field(i as usize / 2) => next(a)? | next(b)?,
+                Truthy(i, _, a, b) | NumberTest(i, _, _, a, b) | InSet(i, _, a, b) if field(i as usize) => {
+                    next(a)? | next(b)?
+                }
+                Save(i, n) | SaveOrdered(i, n) => next(n)? & !temp(i)?,
+                Recall(i, n) | Math(_, i, n) => next(n)? | temp(i)?,
+                SavedTest(i, _, _, a, b) => next(a)? | next(b)? | temp(i)?,
+                Lerp(i, n) if (i as usize) + 1 < TEMPS => next(n)? | temp(i)? | temp(i + 1)?,
+                // Keep this exhaustive so new instructions must define their invariants.
+                Return | ReturnMask | Bail | Store(..) | Accept(..) | Ranges(..) | Lookup(..) | Load(..)
+                | CheckedLoad(..) | NotNan(..) | Test(..) | Equal(..) | Truthy(..) | NumberTest(..) | InSet(..)
+                | Lerp(..) => return Err(invalid),
+            };
+            required.push(need);
+        }
+        match required[self.start as usize] {
+            0 => Ok(()),
+            missing => Err(Invalid::Uninitialized(missing)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Ranges as RangeTable, Tape};
+    use super::{
+        Bytecode, CAP, InputField, InputLayout,
+        Insn::{self, *},
+        Invalid, MAX_FILTERS, Pc, TEMPS,
+    };
+    use crate::compiler::ContextInput;
+
+    fn code(ops: &[Insn]) -> Bytecode {
+        Bytecode { tape: Tape(ops.into()), start: (ops.len() - 1) as Pc, ranges: vec![], lookups: vec![] }
+    }
+
+    #[test]
+    fn rejects_invalid_entry_targets_and_operands() {
+        let layout = InputLayout::default();
+        let mut program = code(&[Return, Bail]);
+        program.start = 2;
+        assert_eq!(program.verify::<0, false>(&layout, 0), Err(Invalid::Entry));
+        for op in
+            [Branch(0, 2), Branch(3, 1), Lookup(0, 0), Store(0, 0), Save(TEMPS as u8, 0), Lerp(TEMPS as u8 - 1, 0)]
+        {
+            assert_eq!(
+                code(&[Return, Bail, op, Const(1., 2)]).verify::<0, false>(&layout, 0),
+                Err(Invalid::Instruction(2)),
+                "{op:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_path_must_save_before_reading() {
+        let check = |ops: &[Insn]| code(ops).verify::<0, false>(&InputLayout::default(), 0);
+        assert_eq!(check(&[Return, Bail, Recall(0, 0), Save(0, 2), Branch(3, 2)]), Err(Invalid::Uninitialized(1)));
+        assert_eq!(check(&[Return, Bail, Recall(0, 0), Save(0, 2), SaveOrdered(0, 2), Branch(3, 4)]), Ok(()));
+        assert_eq!(check(&[Return, Bail, Lerp(0, 0), Save(0, 2)]), Err(Invalid::Uninitialized(2)));
+    }
+
+    #[test]
+    fn accepts_tail_inputs_but_rejects_gaps() {
+        let mut layout = InputLayout::default();
+        layout.fields.push(InputField::Zoom);
+        layout.context_inputs.push(ContextInput::Id);
+        let check = |i| code(&[Return, Bail, Load(i, 0)]).verify::<0, false>(&layout, 0);
+        assert_eq!(check(1), Ok(()));
+        assert_eq!(check(2), Err(Invalid::Instruction(2)));
+        assert_eq!(check((2 * CAP - 1) as u8), Ok(()));
+    }
+
+    #[test]
+    fn checks_mask_width_and_range_partitions() {
+        let mut layout = InputLayout::default();
+        layout.fields.push(InputField::Zoom);
+        let accept = code(&[ReturnMask, Bail, Accept(2, 0)]);
+        assert_eq!(accept.verify::<0, true>(&layout, 1), Err(Invalid::Instruction(2)));
+        assert_eq!(accept.verify::<0, true>(&layout, MAX_FILTERS), Ok(()));
+        assert_eq!(accept.verify::<0, true>(&layout, MAX_FILTERS + 1), Err(Invalid::Layout));
+        let mut program = code(&[ReturnMask, Bail, Ranges(0, 0)]);
+        program.ranges.push(RangeTable {
+            slot: 0,
+            starts: vec![f64::NEG_INFINITY, 0., f64::INFINITY],
+            masks: vec![0, 1, 2, 0],
+        });
+        assert_eq!(program.verify::<0, true>(&layout, 2), Ok(()));
+        assert_eq!(program.verify::<0, true>(&layout, 1), Err(Invalid::Range));
+        assert_eq!(program.verify::<0, true>(&InputLayout::default(), 2), Err(Invalid::Range));
+        for cut in [0., -1., f64::NAN] {
+            program.ranges[0].starts[2] = cut;
+            assert_eq!(program.verify::<0, true>(&layout, 2), Err(Invalid::Range));
+        }
+    }
+}

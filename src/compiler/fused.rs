@@ -34,7 +34,7 @@ pub(super) fn enabled() -> u8 {
 
 // Reserve the highest bit to signal a fallback for the feature without overloading any filter result.
 const FALLBACK: u32 = 1 << 31;
-const MAX_FILTERS: usize = 31;
+pub(super) const MAX_FILTERS: usize = 31;
 
 /// Position of a filter within a particular batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -254,7 +254,7 @@ impl FilterBatch {
         #[cfg(feature = "internal-testing")]
         let single_outer_test =
             matches!(arena.nodes()[mask], Op::If(_, _, no) if matches!(arena.nodes()[no], Op::Const(0.)));
-        let function = Function::build(arena, mask, [], &inputs)?;
+        let function = Function::build(arena, mask, [], &inputs, filters.len())?;
         Some(Self {
             inputs,
             function,

@@ -13,7 +13,13 @@ pub(super) enum Code<const N: usize> {
 }
 
 impl<const N: usize, const MASK: bool> Function<N, MASK> {
-    pub(super) fn build(arena: Arena, ir: NodeId, extra: [NodeId; N], inputs: &InputLayout) -> Option<Self> {
+    pub(super) fn build(
+        arena: Arena,
+        ir: NodeId,
+        extra: [NodeId; N],
+        inputs: &InputLayout,
+        _mask_len: usize,
+    ) -> Option<Self> {
         let ops = arena.into_nodes();
         let nodes = ops.as_slice();
         let mut budget = MAX_OPS;
@@ -30,7 +36,10 @@ impl<const N: usize, const MASK: bool> Function<N, MASK> {
                 results: tile_inputs::StringResultCache::new(inputs),
             });
         }
-        let code = Code::Bytecode(bytecode::Bytecode::build(nodes, &nodes[ir], &extra, MASK)?);
+        let bytecode = bytecode::Bytecode::build(nodes, &nodes[ir], &extra, MASK)?;
+        #[cfg(any(debug_assertions, test, feature = "internal-verify-vm"))]
+        bytecode.verify::<N, MASK>(inputs, _mask_len).expect("invalid emitted bytecode");
+        let code = Code::Bytecode(bytecode);
         Some(Self { code, results: tile_inputs::StringResultCache::new(inputs) })
     }
     pub(super) fn eval(&self, frame: &InputFrame, extra: &mut [f64; N]) -> Option<f64> {
@@ -74,15 +83,7 @@ mod wire_schema {
         }
         pub(in crate::compiler) fn restore(r: &mut Reader<'_>, inputs: &InputLayout, len: usize) -> Result<Self> {
             let b = r.get::<bytecode::Bytecode>()?;
-            if inputs.fields.len() + inputs.context_inputs.len() > CAP
-                || inputs
-                    .geometry_slot
-                    .is_some_and(|n| !matches!(inputs.fields.get(n as usize), Some(InputField::Geometry)))
-                || inputs.zoom_slot.is_some_and(|n| !matches!(inputs.fields.get(n as usize), Some(InputField::Zoom)))
-                || !b.check::<N, MASK>(inputs, len)
-            {
-                return Err(Corrupt);
-            }
+            b.verify::<N, MASK>(inputs, len).map_err(|_| Corrupt)?;
             Ok(Self { code: Code::Bytecode(b), results: tile_inputs::StringResultCache::new(inputs) })
         }
     }

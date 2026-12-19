@@ -225,7 +225,7 @@ impl Program {
         if inputs.camera_only() {
             return None;
         }
-        let function = Function::build(arena, ir, [], &inputs)?;
+        let function = Function::build(arena, ir, [], &inputs, 0)?;
         count(1);
         Some(Arc::new(Self { inputs, kind, ramp, function }))
     }
