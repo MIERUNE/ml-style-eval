@@ -273,7 +273,7 @@ impl Expression {
     #[cfg(feature = "internal-testing")]
     #[doc(hidden)]
     pub fn evaluate_tree(&self, ctx: &EvalContext) -> Result<Value, RuntimeError> {
-        self.eval_tree(ctx)
+        self.check_enum(self.eval_tree(ctx))
     }
 
     /// Identify a property equality required for this filter to match.
@@ -406,6 +406,25 @@ impl Expression {
     /// Return the raw evaluation result, including null or NaN, or a runtime error.
     /// Use [`Self::evaluate`] to apply property defaults.
     pub fn try_evaluate(&self, ctx: &EvalContext) -> Result<Value, RuntimeError> {
+        self.check_enum(self.evaluate_raw(ctx))
+    }
+
+    fn check_enum(&self, result: expr::EvalResult) -> expr::EvalResult {
+        if let (Some(values), Ok(Value::String(name))) = (&self.enum_values, &result)
+            && !values.contains(name)
+        {
+            let quote = |s: &str| serde_json::to_string(s).expect("strings serialize to JSON");
+            let options = values.iter().map(quote).collect::<Vec<_>>().join(", ");
+            let found = quote(name);
+            return Err(RuntimeError {
+                path: String::new(),
+                message: format!("Expected value to be one of {options}, but found {found} instead."),
+            });
+        }
+        result
+    }
+
+    fn evaluate_raw(&self, ctx: &EvalContext) -> expr::EvalResult {
         // The compiled program already embeds bound globals. Only a tree
         // evaluation needs to overlay them on the caller's context.
         match compiler::dispatch(self, ctx) {
@@ -417,7 +436,7 @@ impl Expression {
     /// Substitute the property's default if evaluation yields null, NaN or an error.
     /// For parallel MVT evaluation, use [`Self::scan`] once per worker to avoid dictionary contention.
     pub fn evaluate(&self, ctx: &EvalContext) -> Value {
-        self.with_default(self.try_evaluate(ctx))
+        self.with_default(self.evaluate_raw(ctx))
     }
 
     fn with_default(&self, result: expr::EvalResult) -> Value {

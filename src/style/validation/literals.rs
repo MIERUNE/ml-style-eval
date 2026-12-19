@@ -29,7 +29,9 @@ fn accepts(spec: &Spec, ty: &str, value: &J) -> bool {
 }
 
 pub(super) fn check_value(out: &mut Report, spec: &Spec, value: &J, path: impl Fn() -> String) {
-    if spec.ty == "array" {
+    if matches!(spec.ty, "numberArray" | "colorArray") && value.as_array().is_some_and(|items| items.is_empty()) {
+        out.error(PropertyType, path(), "Expected at least one element.");
+    } else if spec.ty == "array" {
         let Some(items) = value.as_array() else {
             out.error(PropertyType, path(), "Expected an array.");
             return;

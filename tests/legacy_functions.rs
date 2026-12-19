@@ -79,3 +79,21 @@ fn template_tokens_distinguish_missing_and_explicit_null() {
     assert_eq!(resolve_tokens(&f.properties, "{missing}"), "");
     assert_eq!(resolve_tokens(&f.properties, "{x}/{missing}"), "null/");
 }
+
+#[test]
+fn invalid_enum_outputs_report_the_error_before_fallback() {
+    let spec = json!({"type":"enum","values":{"a":{},"b":{}},"default":"b",
+        "property-type":"data-driven","expression":{"interpolated":false,"parameters":["zoom","feature"]}});
+    let data = feature(json!({"p":"unknown"}));
+    let ctx = EvalContext::new(&data);
+    for input in [json!(["get", "p"]), json!({"type":"identity","property":"p"})] {
+        let expr = ml_style_vm::compile_property_expression(&input, &spec, None).unwrap();
+        let mut scan = expr.scan();
+        let error = expr.try_evaluate(&ctx).unwrap_err();
+        assert!(error.path.is_empty());
+        assert_eq!(error.message, r#"Expected value to be one of "a", "b", but found "unknown" instead."#);
+        assert_eq!(scan.try_evaluate(&ctx).unwrap_err(), error);
+        assert_eq!(expr.evaluate(&ctx).as_str(), Some("b"));
+        assert_eq!(scan.evaluate(&ctx).as_str(), Some("b"));
+    }
+}

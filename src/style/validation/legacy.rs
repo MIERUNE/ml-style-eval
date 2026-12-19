@@ -23,6 +23,11 @@ pub(super) fn check(out: &mut Report, spec: &Spec, rule: &J, v: &J, path: &str) 
     if crate::parse::check_literal(v).is_err() {
         return;
     }
+    for key in v.as_object().into_iter().flat_map(|object| object.keys()) {
+        if !matches!(key.as_str(), "expression" | "stops" | "base" | "property" | "type" | "colorSpace" | "default") {
+            out.error(Structure, format!("{path}[{key:?}]"), "Unknown function property.");
+        }
+    }
     let Some(kind) = FunctionType::parse(v, spec.interpolated) else { return };
     let source = v.get("property").is_some();
     if v.get("type").is_some_and(|ty| !ty.is_string()) {
@@ -74,6 +79,17 @@ pub(super) fn check(out: &mut Report, spec: &Spec, rule: &J, v: &J, path: &str) 
         };
         output(out, spec, rule, value, || format!("{path}.stops[{i}][1]"));
         let label = if composite {
+            if let Some(object) = input.as_object() {
+                for key in object.keys() {
+                    if !matches!(key.as_str(), "zoom" | "value") {
+                        out.error(
+                            Structure,
+                            format!("{path}.stops[{i}][0][{key:?}]"),
+                            "Unknown composite stop property.",
+                        );
+                    }
+                }
+            }
             let Some(z) = input["zoom"].as_f64() else {
                 out.error(PropertyType, format!("{path}.stops[{i}][0].zoom"), "Expected a numeric zoom.");
                 continue;

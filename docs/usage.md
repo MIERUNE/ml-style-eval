@@ -67,7 +67,7 @@ numeric interpolations share compiled intervals across scans.
 
 Use `Expression::try_evaluate` for runtime errors and `Expression::evaluate` for fallback values. Inspect `is_feature_constant`, `is_zoom_constant` and `needs_geometry` when planning evaluation. Other inputs such as feature state and available images can also affect results.
 
-`PropValue` and `ExpressionScan` also provide `try_evaluate`. They return expression errors directly. A legacy function that selects its own default returns that value in `Ok`.
+`PropValue` and `ExpressionScan` also provide `try_evaluate`. They return expression errors directly. For enum properties, an unknown string result produces a runtime error at the expression root. The ordinary evaluator returns the property default. A legacy function that selects its own default returns that value in `Ok`.
 
 When supplying a property specification to `compile_expression` or `compile_property_expression`, keep numeric defaults and numeric array elements within the inclusive `minimum` and `maximum` bounds. Errors point to `default` or the offending array element.
 

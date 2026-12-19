@@ -1,6 +1,6 @@
 # MapLibre compatibility
 
-The [Style Specification v8](../reference/v8.json) defines property types and expression semantics. For cases it leaves open, we use the [Style Spec implementation and fixtures](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424). We check rendering conventions against MapLibre GL JS 6.15.0. Native SDK behavior can differ and is outside the 0.1 compatibility target.
+The [Style Specification v8](../reference/v8.json) defines property types and expression semantics. For cases it leaves open, we use the [Style Spec implementation and fixtures](https://github.com/maplibre/maplibre-style-spec/tree/825d7121b0540ab97ce2161d3b459b8a6c1bf7fb). We check rendering conventions against MapLibre GL JS 6.15.0. Native SDK behavior can differ and is outside the 0.1 compatibility target.
 
 ## Missing values and explicit nulls
 
@@ -23,6 +23,28 @@ Fetch `TiledSource::url` when present, even if the style also supplies
 `tiles`. Pass the response to `tile_json` to apply inline overrides.
 An image source can start empty. Its `ImageSource::url` is now an
 `Option<String>`. Skip fetching when it is `None`.
+
+## Document validation
+
+`Style::parse` and `validate` reject explicit `null` values for paint properties
+in a style document. Omit the property to use its default. For runtime edits,
+`CompiledLayers::compile` treats `null` as a reset, as GL JS does in
+`setPaintProperty`.
+
+A `text-font` expression must spell out its possible font lists as literals.
+A `line-gradient` on a non-ref line layer requires a GeoJSON source with
+`lineMetrics: true`. Custom DEM factors and `baseShift` require
+`encoding: "custom"`. The v8 validator rejects the deprecated `constants` object.
+
+The upstream validator accepts some inputs outside the documented source
+types. Checked loading rejects arrays for `promoteId` and requires a URL
+or an object for GeoJSON `data`.
+
+Checked loading validates legacy layer filters before their permissive
+conversion can hide malformed operands. The children of `none` must use
+legacy syntax. Direct `compile_filter` calls keep their runtime behavior.
+Hillshade light and color arrays require at least one entry. Raster layers
+can specify either `resampling` or `raster-resampling`.
 
 ## Label values
 

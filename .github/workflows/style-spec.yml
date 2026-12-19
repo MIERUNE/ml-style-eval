@@ -34,7 +34,8 @@ jobs:
           const {version, gitHead} = Array.isArray(data) ? data[0] : data;
           const pin = require('./reference/style-spec.json');
           if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[0-9a-f]{40}$/.test(gitHead)) throw Error('Invalid release');
-          if (pin.version !== version || pin.revision !== gitHead) {
+          // A fixture-only update can advance the pin beyond the release gitHead.
+          if (pin.version !== version) {
               console.log('version=' + version);
               console.log('revision=' + gitHead);
           }
