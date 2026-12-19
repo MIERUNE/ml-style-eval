@@ -1,10 +1,10 @@
 # Benchmarks
 
-On pull requests, the Actions summary compares native timings and the gzip-compressed and uncompressed sizes of the release `styles.wasm` benchmark. It reports both sizes with and without SIMD. Compression uses `gzip -n -4` to exclude filenames and timestamps. Both revisions normally use the PR's benchmark code and toolchain with their own crate sources and lockfiles. The binary includes the benchmark harness, so its size can differ from an application that links the crate.
+On pull requests, the Actions summary compares native and WASM timings and the gzip-compressed and uncompressed sizes of the release `styles.wasm` benchmark. It reports both sizes with and without SIMD. Compression uses `gzip -n -4` to exclude filenames and timestamps. Both revisions normally use the PR's benchmark code and toolchain with their own crate sources and lockfiles. The binary includes the benchmark harness, so its size can differ from an application that links the crate.
 
 When the base still uses `EvalCtx`, the workflow builds the base's own benchmarks against its old API. The native workloads match across the migration, with `parse_with_diagnostics` reported as `validated_parse`. The WASM size comparison includes changes to the harness because the new version uses scans in place of dedicated renderer APIs.
 
-For same-repository PRs eligible for comments, the workflow opens a single comment when either SIMD configuration changes by at least 1 KiB after gzip compression or a native timing meets both thresholds (at least 5% median paired change and Holm-adjusted p ≤ 0.05). Uncompressed sizes are shown for reference only. The workflow updates that comment on later runs even if the differences fall below the thresholds.
+For same-repository PRs eligible for comments, the workflow opens a single comment when either SIMD configuration changes by at least 1 KiB after gzip compression, the WASM linear memory size changes, or a native or WASM timing meets both thresholds (at least 5% median paired change and Holm-adjusted p ≤ 0.05). Uncompressed sizes are shown for reference only. The workflow updates that comment on later runs even if the differences fall below the thresholds.
 
 Run from the project root. The built-in cases use synthetic data and need no renderer, downloaded fixtures or network requests.
 
@@ -34,9 +34,26 @@ The runner explicitly disables SIMD by default (`-simd128`). Put `--simd` first 
 
 GitHub Actions compares the PR's base and head commits on the same Linux runner. By default it builds the head's `compile`, `evaluate`, `color` and `spatial` suites against each revision with its own lockfile and default features. Both builds use the head's Rust toolchain and run without `internal-testing`. The `styles` suite requires external JSON files and runs locally. A build failure or missing measurement fails the job.
 
-Each suite runs in 20 pairs of fresh processes, alternating which revision runs first. To keep the run short, each process takes one timed round after warm-up for expressions and colors, three rounds for spatial expressions and eleven for style compilation. Times are per operation. The change is the median of the 20 paired percentage changes, so it can differ from the percentage change between the two displayed medians.
+Each native suite runs in 20 pairs of fresh processes, alternating which revision runs first. To keep the run short, each process takes one timed round after warm-up for expressions and colors, three rounds for spatial expressions and eleven for style compilation. Times are per operation. The change is the median of the 20 paired percentage changes, so it can differ from the percentage change between the two displayed medians.
 
-The report includes speedups and slowdowns with a median time change of at least 5% and an adjusted p-value of at most 0.05. It uses a two-sided exact sign test, excluding ties, with Holm correction across all native timing metrics. Regressions prevent automatic merging but leave the results available for manual review.
+The report includes speedups and slowdowns with a median time change of at least 5% and an adjusted p-value of at most 0.05. It uses a two-sided exact sign test, excluding ties, with Holm correction across all native timing metrics. Native regressions prevent automatic merging but leave the results available for manual review.
+
+The WASM comparison runs the same `evaluate` workload on both revisions.
+Each SIMD configuration warms both modules once, then alternates execution
+order over 20 pairs of fresh instances. Rust times expression compilation
+and evaluation inside each instance. V8 module compilation and instance
+creation are outside those timers. The same statistical thresholds apply,
+with a separate Holm correction across both WASM modes. The memory row
+shows the maximum linear memory size after a measured run in 64 KiB pages.
+This includes reserved space. It does not measure live allocation size.
+WASM timings and memory are informational. The existing native timing and
+compressed size checks still determine performance eligibility for merging.
+Comparisons against the legacy `EvalCtx` harness omit WASM timing.
+
+To save raw measurements locally, set
+`ML_STYLE_BENCH_RESULTS=target/benchmark-samples.json` when running the
+comparison with an existing target directory. The JSON file contains
+native and WASM sample pairs in nanoseconds, peak WASM pages and binary sizes.
 
 The Actions summary and a single updated PR comment show the same results. When nothing qualifies, the workflow updates any previous comment and skips creating a new one. Fork and Dependabot PRs get the summary only.
 
@@ -100,6 +117,34 @@ Run the policy and benchmark tests with
 `compile` measures `Style::parse_lenient` and `CompiledLayers::compile` separately. It reports the median of 11 runs for 64, 256 and 1,024 layers with distinct filters or 16 shared filters. Optional JSON files run first. Pass absolute paths because Cargo starts the benchmark in the crate directory. The existing `cargo run --release --example compile -- style.json` also accepts paths relative to the calling directory.
 
 Timing starts with parsed JSON and excludes file access, input preparation and destruction of the compiled output.
+
+### Allocation regression checks
+
+Run `cargo test --release --test allocations -- --nocapture` to count requests
+to the system allocator on the test thread. After a warmup, each case
+alternates two features for 10,000 rows. The direct filter, filter scan,
+`FilterScan::evaluate_many` and paint scan must allocate zero times with
+both object and MVT tag inputs.
+Layer compilation and label concatenation have diagnostic counts only.
+Reallocation counts as one request for the new size. The test runs on
+native std builds without the reference evaluator (`internal-verify-vm`).
+See [local measurements](measurements/performance-guards.md).
+
+### Inspect a style's execution paths
+
+```sh
+cargo run --release --example paths --features internal-testing -- style.json
+```
+
+The example emits one JSON object per file. It counts filter and explicitly
+declared expression sites in paint and layout, including repeat uses of
+shared programs. Literal declarations, defaults and legacy functions are
+excluded. Each group reports constants, VM programs and their total
+instruction count, lowered IR, specialized labels and tree evaluation.
+`tree_sites` identifies candidate layers and properties for investigation.
+Check `diagnostics` before interpreting the counts. These are static plans
+before zoom specialization. Runtime fallback and call frequency require
+measurements on feature data.
 
 ### Real styles
 

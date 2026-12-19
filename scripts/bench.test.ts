@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {changes, parse, report, signTest} from './bench.ts';
+import {changes, measureWasm, parse, report, samplesReport, signTest} from './bench.ts';
 
 function samples(head: number, count = 20) {
     return Array.from({ length: 20 }, (_, i) => ({ base: 100, head: i < count ? head : 200 - head }));
@@ -101,4 +101,39 @@ test('automatic merging requires all native suites and both gzip sizes without r
     assert.equal(report(times, 'base', 'head', sizes.slice(1)).passed, false);
     times.delete('default/spatial/case');
     assert.equal(passed(), false);
+});
+
+test('WASM pairs alternate order, exclude warmups, and keep the highest measured page count', () => {
+    const order: string[] = [];
+    const run = (name: string, time: number) => {
+        let n = 0;
+        return () => {
+            order.push(name);
+            const i = n++;
+            return {times: new Map([['tags/step/eval', i ? time : 9999]]), pages: i === 0 ? 100 : i === 5 ? 25 : 20};
+        };
+    };
+    const sample = measureWasm('-simd128', run('base', 100), run('head', 120));
+    assert.deepEqual(order, ['base', 'head', ...Array(10).fill(['base', 'head', 'head', 'base']).flat()]);
+    assert.deepEqual(sample.memory, {mode: '-simd128', base: 25, head: 25});
+    assert.deepEqual(sample.results.get('-simd128/tags/step/eval'), samples(120));
+    const native = new Map(['compile', 'evaluate', 'color', 'spatial'].map(s => [`default/${s}/case`, samples(100)]));
+    const sizes = (['+simd128', '-simd128'] as const).map(mode => ({
+        mode, format: 'gzip -4' as const, base: 8192, head: 8192,
+    }));
+    const result = report(native, 'base', 'head', sizes, [sample]);
+    assert.match(result.markdown, /-simd128\/tags\/step\/eval.*\+20.0% slower/);
+    assert.equal(result.changed, true);
+    assert.equal(result.passed, true);
+    const raw = samplesReport({results: native, wasm: sizes, evaluation: [sample]});
+    assert.deepEqual(raw.wasmNs['-simd128/tags/step/eval'], samples(120));
+    assert.deepEqual(raw.nativeNs['default/color/case'], samples(100));
+    assert.deepEqual(raw.wasmPages, [sample.memory]);
+});
+
+test('missing or unequal WASM cases cannot silently pass', () => {
+    const run = (...keys: string[]) => () => ({times: new Map(keys.map(k => [k, 1])), pages: 20});
+    assert.throws(() => measureWasm('+simd128', run(), run()), /empty/);
+    assert.throws(() => measureWasm('+simd128', run('a'), run('b')), /Missing WASM case/);
+    assert.throws(() => measureWasm('+simd128', run('a'), run('a', 'b')), /Different/);
 });
