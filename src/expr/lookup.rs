@@ -20,7 +20,12 @@ impl LiteralIndex {
         Self::with_min_len(expr, MAX_INLINE_ITEMS + 1)
     }
 
-    pub(crate) fn for_index_of(expr: &Expr) -> Option<Arc<Self>> {
+    pub(crate) fn for_index_of(expr: &Expr, from: Option<&Expr>) -> Option<Arc<Self>> {
+        // The index stores only the first occurrence. A starting offset can skip
+        // that occurrence or raise an error and must be evaluated on every call.
+        if from.is_some() {
+            return None;
+        }
         // index-of scans in the tree evaluator even for medium-sized lists.
         Self::with_min_len(expr, 24)
     }

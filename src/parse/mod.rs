@@ -483,8 +483,7 @@ impl ParseCtx<'_> {
             });
         }
         let from = if args.len() == 4 { Some(Box::new(self.parse_at(&args[3], 3, Some(Type::Number))?)) } else { None };
-        // A starting offset can skip the first occurrence of a duplicate.
-        let index = if from.is_none() { LiteralIndex::for_index_of(&haystack) } else { None };
+        let index = LiteralIndex::for_index_of(&haystack, from.as_deref());
         Some(Expr {
             ty: Type::Number,
             node: Node::IndexOf { needle: Box::new(needle), haystack: Box::new(haystack), from, index, key },

@@ -291,3 +291,24 @@ fn requirements_preserve_promoted_ids_by_source_layer() {
     assert_eq!(groups[&("g".into(), None)].properties, PropertyKeys::Known(["fid".into()].into()));
     assert_eq!(doc.property_keys("v", Some("roads"), 0.0..15.), PropertyKeys::Known(["width".into()].into()));
 }
+
+#[test]
+fn paint_rewrites_respect_property_limits() {
+    let mut doc = document(json!([{"id":"a","type":"line","source":"map","source-layer":"roads",
+        "paint":{
+            "line-width":["case",true,-1,["get","w"]],
+            "line-opacity":["+",1,1],
+            "line-gap-width":["case",true,0,["get","w"]]
+        }
+    }]));
+    let before = doc.clone();
+    let opts = OptimizationOptions::default().with_simplify_cases(true);
+    let report = style::optimize_with_options(&mut doc, &opts);
+    assert_eq!((report.changed, report.constants_folded), (1, 1));
+    for key in ["line-width", "line-opacity"] {
+        assert_eq!(doc["layers"][0]["paint"][key], before["layers"][0]["paint"][key]);
+    }
+    assert_eq!(doc["layers"][0]["paint"]["line-gap-width"], json!(["literal", 0.0]));
+    assert_eq!(style::lint(&doc), style::lint(&before));
+    assert_eq!(style::optimize_with_options(&mut doc, &opts).changed, 0);
+}
