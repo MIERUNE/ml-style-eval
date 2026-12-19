@@ -693,3 +693,107 @@ fn ref_layer_gradient_skips_the_parent_source_check() {
     style["layers"].as_array_mut().unwrap().push(json!({"id":"copy","ref":"road","paint":{"line-gradient":"red"}}));
     assert!(Style::parse(style).is_ok());
 }
+
+#[test]
+fn isolated_upstream_fields_match_validation_outcomes() {
+    let fixture: Value = serde_json::from_str(include_str!("compatibility/validation.json")).unwrap();
+    let cases = fixture["isolated"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    let mut extra_acceptances = Vec::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let issues = validate(&case["style"]);
+        let valid = !issues.iter().any(|issue| issue.severity == Error);
+        if case["valid"].as_bool().unwrap() {
+            assert!(valid, "{name}: {issues:?}");
+        } else if valid {
+            extra_acceptances.push(name);
+        }
+    }
+    extra_acceptances.sort_unstable();
+    // Check the exact differences in both directions, including stale exceptions.
+    assert_eq!(
+        extra_acceptances,
+        [
+            // The DEM source has an extra "constructor" field.
+            "malformed-sources.input.json/sources.dem",
+            // Explicit null paint declarations clear the property in the VM.
+            "numbers.input.json/layers[3]",
+            "numbers.input.json/layers[3].paint.circle-radius",
+            "properties.input.json/layers[2]",
+            "properties.input.json/layers[2].paint.fill-opacity",
+            // GL JS delegates source types outside the schema to the host.
+            "sources.input.json/sources.canvas",
+            "sources.input.json/sources.invalid-type",
+        ]
+    );
+}
+
+#[test]
+fn malformed_legacy_filters_are_rejected_before_lowering_can_hide_them() {
+    for (filter, suffix) in [
+        (json!({}), ""),
+        (json!([]), ""),
+        (json!(["any", [], ["==", "kind", "street"]]), "[1]"),
+        (json!(["none", ["==", "kind", "street"], ["case", true, true, false]]), "[2][0]"),
+        (json!(["==", "$type", "MultiPoint"]), "[2]"),
+        (json!(["!in", "$type", "Point", "bad"]), "[3]"),
+        (json!(["<", "$type", "Polygon"]), ""),
+        (json!(["none", ["has", "x", "y"]]), "[1]"),
+        (json!(["none", ["==", "x"]]), "[1]"),
+        (json!(["!has", 42]), "[1]"),
+        (json!(["==", "kind", null]), "[2]"),
+    ] {
+        let mut style = line(json!({}));
+        style["layers"][0]["filter"] = filter;
+        expect(&validate(&style), Error, Structure, &format!("layers[0].filter{suffix}"));
+        assert!(Style::parse(style).is_err());
+    }
+    // Runtime compilation remains permissive, including the historical empty-filter fallback.
+    let filter = ml_style_vm::compile_filter(&json!(["any", []]), None).unwrap();
+    assert!(filter.evaluate(&ml_style_vm::EvalContext::default()).is_truthy());
+}
+
+#[test]
+fn filter_syntax_is_classified_once_for_the_whole_tree() {
+    for filter in [
+        json!(true),
+        json!(false),
+        json!(["any"]),
+        json!(["none"]),
+        json!(["none", ["in", "$type", "Point", "LineString", "Polygon"], ["!has", "kind"]]),
+        json!(["any", ["==", ["get", "x"], null], ["case", ["has", "y"], true, false]]),
+        json!(["all", ["==", "kind", "street"], ["==", ["get", "class"], "primary"]]),
+    ] {
+        let mut style = line(json!({}));
+        style["layers"][0]["filter"] = filter;
+        assert!(Style::parse(style.clone()).is_ok(), "{style}: {:?}", validate(&style));
+    }
+}
+
+#[test]
+fn hillshade_arrays_and_raster_resampling_are_checked_per_declaration() {
+    let mut style = json!({"version":8,"sources":{"dem":{"type":"raster-dem","tiles":["x"]}},
+        "layers":[{"type":"hillshade","source":"dem","id":"shade","paint":{}}]});
+    for (key, value) in [
+        ("hillshade-illumination-altitude", json!(45)),
+        ("hillshade-illumination-direction", json!(90)),
+        ("hillshade-highlight-color", json!("white")),
+        ("hillshade-shadow-color", json!("black")),
+    ] {
+        style["layers"][0]["paint"][key] = json!([]);
+        expect(&validate(&style), Error, PropertyType, &format!("layers[0].paint[{key:?}]"));
+        style["layers"][0]["paint"][key] = json!([value]);
+        assert!(Style::parse(style.clone()).is_ok());
+        style["layers"][0]["paint"][key] = value;
+        assert!(Style::parse(style.clone()).is_ok());
+    }
+    style["sources"]["dem"]["type"] = json!("raster");
+    style["layers"][0]["type"] = json!("raster");
+    for key in ["resampling", "raster-resampling"] {
+        style["layers"][0]["paint"] = json!({(key):"nearest"});
+        assert!(Style::parse(style.clone()).is_ok());
+    }
+    style["layers"][0]["paint"]["resampling"] = json!("linear");
+    expect(&validate(&style), Error, Structure, "layers[0].paint");
+}

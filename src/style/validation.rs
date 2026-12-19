@@ -2,6 +2,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 mod document;
+mod filter;
 mod legacy;
 mod literals;
 
@@ -457,8 +458,11 @@ pub(super) fn check_with_cache<'a>(
                 }
             }
         }
-        if layer.get("filter").is_some_and(J::is_null) {
-            out.error(Structure, format!("{path}.filter"), "Expected a filter.");
+        if let Some(value) = layer.get("filter")
+            && crate::check_expression_depth(value).is_ok()
+            && crate::filter::is_legacy(value)
+        {
+            filter::check(&mut out, value, &format!("{path}.filter"));
         }
         if layer.get("ref").is_some() && parent.is_none_or(|p| p.get("ref").is_some() || !p["type"].is_string()) {
             out.error(
@@ -538,6 +542,12 @@ pub(super) fn check_with_cache<'a>(
             out.error(Structure, format!("{path}.source"), "Expected a source name.");
             &J::Null
         };
+        if ty == "raster"
+            && crate::value::json_truthy(&layer["paint"]["resampling"])
+            && crate::value::json_truthy(&layer["paint"]["raster-resampling"])
+        {
+            out.error(Structure, format!("{path}.paint"), "Specify only one of resampling and raster-resampling.");
+        }
         let context = DeclarationContext { path, ty, source, layout: get("layout"), paint: &layer["paint"] };
         for section in ["layout", "paint"] {
             if let Some(props) = layer.get(section) {

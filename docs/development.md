@@ -181,6 +181,14 @@ package and `SPEC` to the pinned source checkout. For integration documents in
 `test/integration/style-spec/tests`, compare acceptance using only errors.
 Warnings do not prevent GL JS from loading a style.
 
+The generator also checks each root field, source, layer and individual
+paint or layout declaration in isolation. It retains the layer source and
+supplies local glyph and sprite URLs. This catches errors hidden by other
+invalid fields in the same document. The 52 documents at this revision yield
+618 isolated cases. The test `isolated_upstream_fields_match_validation_outcomes`
+lists each extra acceptance by fixture name and path. Review both new and
+disappearing differences when updating the fixtures.
+
 ```sh
 node scripts/validation-fixtures.ts "$PKG" "$SPEC" > tests/compatibility/validation.json
 cargo test --locked --test validate_document

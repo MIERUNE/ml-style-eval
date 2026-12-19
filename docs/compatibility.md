@@ -35,6 +35,12 @@ The upstream validator accepts some inputs outside the documented source
 types. Checked loading rejects arrays for `promoteId` and requires a URL
 or an object for GeoJSON `data`.
 
+Checked loading validates legacy layer filters before their permissive
+conversion can hide malformed operands. The children of `none` must use
+legacy syntax. Direct `compile_filter` calls keep their runtime behavior.
+Hillshade light and color arrays require at least one entry. Raster layers
+can specify either `resampling` or `raster-resampling`.
+
 ## Label values
 
 For a compiled layer, a plain `text-field`, its default and string-valued

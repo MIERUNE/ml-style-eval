@@ -43,13 +43,47 @@ const cases = [
     {sources: geojson, terrain: {source: 'map'}},
 ];
 // The integration documents also cover warnings. Only errors block loading.
+const validStyle = (style: unknown) =>
+    !validateStyleMin(style).some((issue: {severity: string}) => issue.severity === 'error');
 const documents = resolve(process.argv[3], 'test/integration/style-spec/tests');
 const upstream = readdirSync(documents).filter(name => name.endsWith('.input.json')).sort().map(name => {
     const style = JSON.parse(readFileSync(resolve(documents, name), 'utf8'));
-    const valid = !validateStyleMin(style).some((issue: {severity: string}) => issue.severity === 'error');
-    return {name, valid, style};
+    return {name, valid: validStyle(style), style};
 });
 if (!upstream.length) throw Error('Missing Style Spec integration documents');
-console.log(JSON.stringify({version, cases: cases.map(fields => ({
+
+// One invalid field can mask an unrelated regression in the same document.
+// Keep each layer's source and supply resources for otherwise standalone symbols.
+const isolated: string[] = [];
+for (const {name, style} of upstream) {
+    const add = (path: string, fields: object) => {
+        const input = {version: 8, sources: {}, layers: [], ...fields};
+        isolated.push(JSON.stringify({name: name + '/' + path, valid: validStyle(input), style: input}));
+    };
+    for (const [key, value] of Object.entries(style ?? {})) {
+        if (key !== 'sources' && key !== 'layers') add(key, {[key]: value});
+    }
+    for (const [id, source] of Object.entries(style?.sources ?? {})) {
+        add('sources.' + id, {sources: {[id]: source}});
+    }
+    if (!Array.isArray(style?.layers)) continue;
+    for (const [i, layer] of style.layers.entries()) {
+        const id = layer?.source;
+        const sources = typeof id === 'string' && Object.hasOwn(style.sources ?? {}, id)
+            ? {[id]: style.sources[id]} : {};
+        const context = {sources, glyphs: 'local://{fontstack}/{range}.pbf', sprite: 'local://s'};
+        const path = 'layers[' + i + ']';
+        add(path, {...context, layers: [layer]});
+        const {paint, layout, filter, ...base} = layer ?? {};
+        for (const [section, properties] of Object.entries({paint, layout})) {
+            for (const [key, value] of Object.entries(properties ?? {})) {
+                add(path + '.' + section + '.' + key, {...context, layers: [{...base, [section]: {[key]: value}}]});
+            }
+        }
+    }
+}
+const fixture = JSON.stringify({version, cases: cases.map(fields => ({
     fields, errors: validateStyleMin({version:8,sources:{},layers:[],...fields}).map((e:Error) => e.message)
-})), upstream},null,2));
+})), upstream},null,2);
+// Keep each derived case on one line so that upstream changes produce small diffs.
+console.log(fixture.slice(0, -2) + ',\n  "isolated": [\n    ' + isolated.join(',\n    ') + '\n  ]\n}');
