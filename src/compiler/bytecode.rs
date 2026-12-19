@@ -133,6 +133,9 @@ impl Ranges {
         }
         // Scalar emission bypasses mask optimization, so building the probe cannot recurse into Ranges.
         let probe = Bytecode::build(nodes, expr, &[], false)?;
+        // The probe runs before the enclosing filter is verified. Only this slot is populated.
+        #[cfg(any(debug_assertions, test, feature = "internal-verify-vm"))]
+        probe.verify_tape::<0, false>(0, |i| i == slot && i < super::CAP).expect("invalid range probe");
         let mut frame = [[0.; 2]; super::CAP];
         // Keep the table only if a missing numeric input triggers fallback.
         if probe.run(&frame, &mut []).is_some() {
@@ -627,6 +630,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid range probe")]
+    fn checks_probe_before_reading_the_frame() {
+        let arena = Arena::default();
+        let x = arena.guard(arena.test(CAP, NUM), arena.data(CAP));
+        let root = (0..3).fold(arena.lit(0.), |mask, i| {
+            let test = arena.cmp(CmpOp::Ge, x, arena.lit(i as f64));
+            arena.bin(Bin::Add, mask, arena.branch(test, arena.lit(1.), arena.lit(0.)))
+        });
+        let _ = ranges(&arena, root);
     }
 
     #[test]

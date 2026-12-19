@@ -19,15 +19,33 @@ impl Bytecode {
         layout: &InputLayout,
         mask_len: usize,
     ) -> Result<(), Invalid> {
-        if layout.fields.len() + layout.context_inputs.len() > CAP
-            || layout
-                .geometry_slot
-                .is_some_and(|n| !matches!(layout.fields.get(n as usize), Some(InputField::Geometry)))
-            || layout.zoom_slot.is_some_and(|n| !matches!(layout.fields.get(n as usize), Some(InputField::Zoom)))
-            || MASK != (mask_len > 0)
-            || mask_len > MAX_FILTERS
-            || (MASK && N != 0)
-        {
+        if layout.fields.len() + layout.context_inputs.len() > CAP {
+            return Err(Invalid::Layout);
+        }
+        // Dictionary-backed evaluation fills these slots from cached metadata.
+        let (mut zoom, mut geometry, mut properties) = (None, None, false);
+        for (i, field) in layout.fields.iter().enumerate() {
+            match field {
+                InputField::Zoom if zoom.is_none() => zoom = Some(i as u8),
+                InputField::Geometry if geometry.is_none() => geometry = Some(i as u8),
+                InputField::Property(_) => properties = true,
+                _ => return Err(Invalid::Layout),
+            }
+        }
+        if (zoom, geometry, properties) != (layout.zoom_slot, layout.geometry_slot, layout.properties) {
+            return Err(Invalid::Layout);
+        }
+        self.verify_tape::<N, MASK>(mask_len, |slot| {
+            slot < layout.fields.len() || (CAP - layout.context_inputs.len()..CAP).contains(&slot)
+        })
+    }
+
+    pub(super) fn verify_tape<const N: usize, const MASK: bool>(
+        &self,
+        mask_len: usize,
+        field: impl Fn(usize) -> bool,
+    ) -> Result<(), Invalid> {
+        if MASK != (mask_len > 0) || mask_len > MAX_FILTERS || (MASK && N != 0) {
             return Err(Invalid::Layout);
         }
         let tape = self.tape.as_slice();
@@ -40,8 +58,6 @@ impl Bytecode {
         if self.lookups.iter().any(|table| !table.is_valid()) {
             return Err(Invalid::Lookup);
         }
-        let field =
-            |slot: usize| slot < layout.fields.len() || (CAP - layout.context_inputs.len()..CAP).contains(&slot);
         let bits = |mask: u32| mask >> mask_len == 0;
         for table in &self.ranges {
             if !MASK
@@ -172,9 +188,47 @@ mod tests {
     }
 
     #[test]
+    fn requires_complete_field_metadata() {
+        let check = |layout: &InputLayout| code(&[Return, Bail]).verify::<0, false>(layout, 0);
+        let mut layout = InputLayout::default();
+        layout.field(InputField::Property("class".into())).unwrap();
+        let zoom = layout.field(InputField::Zoom).unwrap() as u8;
+        layout.field(InputField::Geometry).unwrap();
+        assert_eq!(check(&layout), Ok(()));
+        layout.properties = false;
+        assert_eq!(check(&layout), Err(Invalid::Layout));
+        layout.properties = true;
+        layout.zoom_slot = None;
+        assert_eq!(check(&layout), Err(Invalid::Layout));
+        layout.zoom_slot = Some(zoom);
+        layout.geometry_slot = None;
+        assert_eq!(check(&layout), Err(Invalid::Layout));
+    }
+
+    #[test]
+    fn numeric_lookups_require_sorted_unique_parser_labels() {
+        use crate::compiler::{LookupKeys, MatchLookup};
+        let check = |labels: &[(f64, u32)]| {
+            let mut program = code(&[Return, Bail, Lookup(0, 0)]);
+            program.lookups.push(
+                MatchLookup { keys: LookupKeys::Numbers(labels.into()), outputs: vec![10., 20.].into(), fallback: -1. }
+                    .into(),
+            );
+            program.verify::<0, false>(&InputLayout::default(), 0)
+        };
+        assert_eq!(check(&[(-1., 1), (0., 0), (2., 1)]), Ok(()));
+        assert_eq!(check(&[(2., 0), (1., 1)]), Err(Invalid::Lookup));
+        assert_eq!(check(&[(1., 0), (1., 1)]), Err(Invalid::Lookup));
+        for key in [-0., f64::NAN, f64::INFINITY, 0.5, 9007199254740992.] {
+            assert_eq!(check(&[(key, 0)]), Err(Invalid::Lookup));
+        }
+        assert_eq!(check(&[(0., 2)]), Err(Invalid::Lookup));
+    }
+
+    #[test]
     fn accepts_tail_inputs_but_rejects_gaps() {
         let mut layout = InputLayout::default();
-        layout.fields.push(InputField::Zoom);
+        layout.field(InputField::Zoom).unwrap();
         layout.context_inputs.push(ContextInput::Id);
         let check = |i| code(&[Return, Bail, Load(i, 0)]).verify::<0, false>(&layout, 0);
         assert_eq!(check(1), Ok(()));
@@ -185,7 +239,7 @@ mod tests {
     #[test]
     fn checks_mask_width_and_range_partitions() {
         let mut layout = InputLayout::default();
-        layout.fields.push(InputField::Zoom);
+        layout.field(InputField::Zoom).unwrap();
         let accept = code(&[ReturnMask, Bail, Accept(2, 0)]);
         assert_eq!(accept.verify::<0, true>(&layout, 1), Err(Invalid::Instruction(2)));
         assert_eq!(accept.verify::<0, true>(&layout, MAX_FILTERS), Ok(()));

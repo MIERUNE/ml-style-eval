@@ -707,6 +707,24 @@ mod tests {
         assert!(expr.eval_tree(&EvalContext::at_zoom(f64::NAN)).is_err());
     }
 
+    #[cfg(feature = "archive")]
+    #[test]
+    fn restored_match_requires_sorted_labels_even_with_valid_output_indices() {
+        use serde_json::json;
+        for input in
+            [json!(["match", ["get", "k"], "b", 1, "a", 2, 3]), json!(["match", ["get", "k"], 2, 1, -0.0, 2, 3])]
+        {
+            let mut node = crate::compile_expression(&input, &serde_json::Value::Null, None).unwrap().expr.node;
+            assert!(node.check_archive());
+            let Node::Match { cases, .. } = &mut node else { panic!("expected match") };
+            match cases {
+                Cases::Numbers(labels) => alloc::sync::Arc::make_mut(labels).reverse(),
+                Cases::Strings(labels) => labels.reverse(),
+            }
+            assert!(!node.check_archive());
+        }
+    }
+
     #[test]
     fn stopping_in_a_match_arm_skips_later_arms_and_fallback() {
         let input = serde_json::json!(["match", ["get", "k"], "a", 1, "b", 2, 3]);
@@ -985,8 +1003,10 @@ mod wire_schema {
         pub(crate) fn check_archive(&self) -> bool {
             match self {
                 Self::Match { outputs, cases, .. } => match cases {
-                    Cases::Numbers(c) => c.iter().all(|x| (x.1 as usize) < outputs.len()),
-                    Cases::Strings(c) => c.iter().all(|x| (x.1 as usize) < outputs.len()),
+                    Cases::Numbers(c) => Cases::valid_numbers(c, outputs.len()),
+                    Cases::Strings(c) => {
+                        c.iter().all(|x| (x.1 as usize) < outputs.len()) && c.windows(2).all(|w| w[0].0 < w[1].0)
+                    }
                 },
                 Self::Step { outputs, labels, .. } => !labels.is_empty() && labels.len() == outputs.len(),
                 _ => true,
