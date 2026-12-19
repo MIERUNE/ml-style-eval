@@ -30,7 +30,6 @@ impl EnumValues {
         }
     }
 
-    #[cfg(any(test, feature = "archive"))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
         let (static_values, owned_values) = match self {
             Self::Static(values) => (*values, &[][..]),

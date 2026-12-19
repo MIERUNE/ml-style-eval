@@ -631,5 +631,4717 @@
       },
       "errors": []
     }
+  ],
+  "upstream": [
+    {
+      "name": "bad-color.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "minimum",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": [
+                1,
+                2,
+                3
+              ],
+              "fill-outline-color": "not a color"
+            }
+          },
+          {
+            "id": "ops",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-outline-color": [
+                "darken",
+                10,
+                "#FF0000"
+              ]
+            }
+          },
+          {
+            "id": "prototype",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": "__proto__",
+              "fill-outline-color": {
+                "property": "fill",
+                "stops": [
+                  [
+                    {
+                      "zoom": 10,
+                      "value": 10
+                    },
+                    "valueOf"
+                  ],
+                  [
+                    {
+                      "zoom": 11,
+                      "value": 20
+                    },
+                    "__proto__"
+                  ]
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "camera-expressions.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "light": {
+          "intensity": [
+            "/",
+            [
+              "pitch"
+            ],
+            90
+          ]
+        },
+        "sky": {
+          "atmosphere-blend": [
+            "/",
+            [
+              "pitch"
+            ],
+            90
+          ]
+        },
+        "projection": {
+          "type": [
+            "case",
+            [
+              ">",
+              [
+                "bearing"
+              ],
+              90
+            ],
+            "globe",
+            "mercator"
+          ]
+        },
+        "sources": {
+          "cluster-properties": {
+            "type": "geojson",
+            "data": "/test/integration/data/places.geojson",
+            "cluster": true,
+            "clusterProperties": {
+              "map": [
+                "+",
+                [
+                  "pitch"
+                ]
+              ],
+              "reduce": [
+                [
+                  "+",
+                  [
+                    "accumulated"
+                  ],
+                  [
+                    "bearing"
+                  ]
+                ],
+                [
+                  "get",
+                  "scalerank"
+                ]
+              ]
+            }
+          },
+          "source-filter": {
+            "type": "geojson",
+            "data": "/test/integration/data/places.geojson",
+            "filter": [
+              ">",
+              [
+                "pitch"
+              ],
+              30
+            ]
+          }
+        },
+        "layers": [
+          {
+            "id": "paint",
+            "type": "circle",
+            "source": "source-filter",
+            "paint": {
+              "circle-radius": [
+                "+",
+                1,
+                [
+                  "pitch"
+                ]
+              ]
+            }
+          },
+          {
+            "id": "visibility",
+            "type": "symbol",
+            "source": "source-filter",
+            "layout": {
+              "visibility": [
+                "case",
+                [
+                  ">",
+                  [
+                    "bearing"
+                  ],
+                  90
+                ],
+                "visible",
+                "none"
+              ]
+            }
+          },
+          {
+            "id": "distance-paint",
+            "type": "symbol",
+            "source": "source-filter",
+            "paint": {
+              "text-opacity": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "distance-from-camera"
+                ],
+                2.5,
+                1,
+                3,
+                0
+              ]
+            }
+          },
+          {
+            "id": "distance-layout",
+            "type": "symbol",
+            "source": "source-filter",
+            "layout": {
+              "text-field": [
+                "case",
+                [
+                  "<",
+                  [
+                    "distance-from-camera"
+                  ],
+                  3
+                ],
+                [
+                  "get",
+                  "name"
+                ],
+                ""
+              ]
+            }
+          },
+          {
+            "id": "distance-non-symbol-filter",
+            "type": "circle",
+            "source": "source-filter",
+            "filter": [
+              "<",
+              [
+                "distance-from-camera"
+              ],
+              3
+            ]
+          },
+          {
+            "id": "distance-symbol-filter",
+            "type": "symbol",
+            "source": "source-filter",
+            "filter": [
+              "all",
+              [
+                ">",
+                [
+                  "distance-from-camera"
+                ],
+                0.2
+              ],
+              [
+                "<",
+                [
+                  "distance-from-camera"
+                ],
+                3
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "center-altitude.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "centerAltitude": "123.4",
+        "sources": {},
+        "layers": []
+      }
+    },
+    {
+      "name": "center.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "center": [
+          12.3,
+          45.6,
+          0
+        ],
+        "sources": {},
+        "layers": []
+      }
+    },
+    {
+      "name": "constants.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "constants": {
+          "@mapbox": "#fff"
+        },
+        "layers": [
+          {
+            "id": "constant",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": "#fff"
+            }
+          },
+          {
+            "id": "color-op",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": [
+                "lighten",
+                -20,
+                "#000"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "extrakeys.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [
+          {
+            "id": "bad-constant",
+            "type": "background",
+            "paint": {
+              "background-color": "#000"
+            }
+          }
+        ],
+        "extrakey": {
+          "foo": "bar"
+        }
+      }
+    },
+    {
+      "name": "fill-color-with-pattern.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "sources": {
+          "geojson": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "valid-fill-color-with-pattern",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-pattern": "my-pattern",
+              "fill-color": "#ff0000"
+            }
+          },
+          {
+            "id": "valid-data-driven-fill-color-with-pattern",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-pattern": "my-pattern",
+              "fill-color": [
+                "get",
+                "fill_color"
+              ]
+            }
+          },
+          {
+            "id": "valid-pattern-without-color",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-pattern": "my-pattern"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "fill-extrusion-ambient-occlusion.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "valid-ambient-occlusion",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "paint": {
+              "fill-extrusion-height": 20,
+              "fill-extrusion-ambient-occlusion-wall-intensity": 0.5,
+              "fill-extrusion-ambient-occlusion-wall-intensity-transition": {
+                "duration": 300,
+                "delay": 0
+              },
+              "fill-extrusion-ambient-occlusion-wall-radius": 3,
+              "fill-extrusion-ambient-occlusion-wall-radius-transition": {
+                "duration": 300,
+                "delay": 0
+              },
+              "fill-extrusion-ambient-occlusion-ground-intensity": 0.8,
+              "fill-extrusion-ambient-occlusion-ground-intensity-transition": {
+                "duration": 300,
+                "delay": 0
+              },
+              "fill-extrusion-ambient-occlusion-ground-radius": 5,
+              "fill-extrusion-ambient-occlusion-ground-radius-transition": {
+                "duration": 300,
+                "delay": 0
+              }
+            }
+          },
+          {
+            "id": "valid-zoom-interpolated-ambient-occlusion",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "paint": {
+              "fill-extrusion-height": 20,
+              "fill-extrusion-ambient-occlusion-wall-intensity": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "zoom"
+                ],
+                14,
+                0,
+                16,
+                0.6
+              ],
+              "fill-extrusion-ambient-occlusion-wall-radius": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "zoom"
+                ],
+                14,
+                0,
+                16,
+                4
+              ],
+              "fill-extrusion-ambient-occlusion-ground-intensity": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "zoom"
+                ],
+                14,
+                0,
+                16,
+                0.8
+              ],
+              "fill-extrusion-ambient-occlusion-ground-radius": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "zoom"
+                ],
+                14,
+                0,
+                16,
+                6
+              ]
+            }
+          },
+          {
+            "id": "invalid-below-minimum",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "paint": {
+              "fill-extrusion-ambient-occlusion-wall-intensity": -0.1,
+              "fill-extrusion-ambient-occlusion-wall-radius": -1,
+              "fill-extrusion-ambient-occlusion-ground-intensity": -0.5,
+              "fill-extrusion-ambient-occlusion-ground-radius": -2
+            }
+          },
+          {
+            "id": "invalid-above-maximum",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "paint": {
+              "fill-extrusion-ambient-occlusion-wall-intensity": 1.5,
+              "fill-extrusion-ambient-occlusion-ground-intensity": 2
+            }
+          },
+          {
+            "id": "invalid-data-driven",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "paint": {
+              "fill-extrusion-ambient-occlusion-wall-intensity": [
+                "get",
+                "ao_wall_intensity"
+              ],
+              "fill-extrusion-ambient-occlusion-wall-radius": [
+                "get",
+                "ao_wall_radius"
+              ],
+              "fill-extrusion-ambient-occlusion-ground-intensity": [
+                "get",
+                "ao_ground_intensity"
+              ],
+              "fill-extrusion-ambient-occlusion-ground-radius": [
+                "get",
+                "ao_ground_radius"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "fill-extrusion-roof.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "valid-roof",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "layout": {
+              "fill-extrusion-roof-shape": "gabled",
+              "fill-extrusion-roof-direction": 90
+            },
+            "paint": {
+              "fill-extrusion-height": 20,
+              "fill-extrusion-roof-height": 5,
+              "fill-extrusion-roof-color": "#b5523b"
+            }
+          },
+          {
+            "id": "valid-data-driven-roof",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "layout": {
+              "fill-extrusion-roof-shape": [
+                "get",
+                "roof_shape"
+              ],
+              "fill-extrusion-roof-direction": [
+                "to-number",
+                [
+                  "get",
+                  "roof_direction"
+                ]
+              ]
+            },
+            "paint": {
+              "fill-extrusion-height": [
+                "get",
+                "height"
+              ],
+              "fill-extrusion-roof-height": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "zoom"
+                ],
+                14,
+                0,
+                16,
+                [
+                  "to-number",
+                  [
+                    "get",
+                    "roof_height"
+                  ]
+                ]
+              ],
+              "fill-extrusion-roof-color": [
+                "case",
+                [
+                  "boolean",
+                  [
+                    "feature-state",
+                    "selected"
+                  ],
+                  false
+                ],
+                "#ff8800",
+                [
+                  "to-color",
+                  [
+                    "get",
+                    "roof_color"
+                  ],
+                  "#b5523b"
+                ]
+              ]
+            }
+          },
+          {
+            "id": "unknown-roof-shape",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "layout": {
+              "fill-extrusion-roof-shape": "half-hipped"
+            }
+          },
+          {
+            "id": "negative-roof-height",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "paint": {
+              "fill-extrusion-roof-height": -1
+            }
+          },
+          {
+            "id": "direction-above-360",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "layout": {
+              "fill-extrusion-roof-direction": 361
+            }
+          },
+          {
+            "id": "valid-roof-color-with-pattern",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "paint": {
+              "fill-extrusion-pattern": "roof-tile",
+              "fill-extrusion-roof-color": "#b5523b"
+            }
+          },
+          {
+            "id": "feature-state-in-layout-roof-shape",
+            "type": "fill-extrusion",
+            "source": "vector",
+            "source-layer": "building",
+            "layout": {
+              "fill-extrusion-roof-shape": [
+                "feature-state",
+                "roof_shape"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "filters.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "source": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "not-array",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": {}
+          },
+          {
+            "id": "zero-elements",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": []
+          },
+          {
+            "id": "invalid-operator",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "=",
+              "key",
+              "value"
+            ]
+          },
+          {
+            "id": "missing-key",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "=="
+            ]
+          },
+          {
+            "id": "missing-value",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "==",
+              "key"
+            ]
+          },
+          {
+            "id": "invalid-key",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "==",
+              1,
+              "value"
+            ]
+          },
+          {
+            "id": "invalid-value",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "==",
+              "key",
+              []
+            ]
+          },
+          {
+            "id": "invalid-type",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "==",
+              "$type",
+              "value"
+            ]
+          },
+          {
+            "id": "invalid-type-operator",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              ">",
+              "$type",
+              "value"
+            ]
+          },
+          {
+            "id": "invalid-nested-filter",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "any",
+              []
+            ]
+          },
+          {
+            "id": "valid-has-filter",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "has",
+              "mapbox"
+            ]
+          },
+          {
+            "id": "valid-!has-filter",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "!has",
+              "mapbox"
+            ]
+          },
+          {
+            "id": "invalid-has-filter-length",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "has",
+              "mapbox",
+              "bad"
+            ]
+          },
+          {
+            "id": "invalid-has-filter-type",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "has",
+              {
+                "mapbox": true
+              }
+            ]
+          },
+          {
+            "id": "mixing old filters and expressions",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "all",
+              [
+                ">=",
+                "Constructi",
+                1930
+              ],
+              [
+                ">=",
+                [
+                  "zoom"
+                ],
+                10
+              ]
+            ]
+          },
+          {
+            "id": "mixing old filters and expressions with $type",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "all",
+              [
+                "==",
+                "$type",
+                "Point"
+              ],
+              [
+                "case",
+                [
+                  ">=",
+                  [
+                    "zoom"
+                  ],
+                  10
+                ],
+                true,
+                false
+              ]
+            ]
+          },
+          {
+            "id": "mixing old filters and expressions with none",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "none",
+              [
+                "==",
+                "class",
+                "primary"
+              ],
+              [
+                "case",
+                [
+                  ">=",
+                  [
+                    "zoom"
+                  ],
+                  10
+                ],
+                true,
+                false
+              ]
+            ]
+          },
+          {
+            "id": "mixing old filters and expressions with $type in",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "all",
+              [
+                "in",
+                "$type",
+                "Point",
+                "LineString"
+              ],
+              [
+                "case",
+                [
+                  ">=",
+                  [
+                    "zoom"
+                  ],
+                  10
+                ],
+                true,
+                false
+              ]
+            ]
+          },
+          {
+            "id": "mixing old filters and expressions nested in case condition",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "case",
+              [
+                "all",
+                [
+                  ">=",
+                  [
+                    "zoom"
+                  ],
+                  10
+                ],
+                [
+                  "==",
+                  "$type",
+                  "Point"
+                ]
+              ],
+              true,
+              false
+            ]
+          },
+          {
+            "id": "filter expressions with feature-state",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "<=",
+              [
+                "feature-state",
+                "height"
+              ],
+              10
+            ]
+          },
+          {
+            "id": "filter expressions with $type and comparison operator",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "<=",
+              "$type",
+              "Point"
+            ]
+          },
+          {
+            "id": "filter expressions with bas has operator and ",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "!",
+              [
+                "!has",
+                "somthing"
+              ]
+            ]
+          },
+          {
+            "id": "filter expressions with !, !has and number value",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "!",
+              [
+                "!has",
+                2
+              ]
+            ]
+          },
+          {
+            "id": "pure legacy filter using has, is not mixed syntax",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "all",
+              [
+                "==",
+                "class",
+                "rail"
+              ],
+              [
+                "has",
+                "service"
+              ]
+            ]
+          },
+          {
+            "id": "pure legacy filter using has, nested under $type",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "all",
+              [
+                "==",
+                "$type",
+                "LineString"
+              ],
+              [
+                "all",
+                [
+                  "==",
+                  "class",
+                  "rail"
+                ],
+                [
+                  "has",
+                  "service"
+                ]
+              ]
+            ]
+          },
+          {
+            "id": "pure legacy any and none using has",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "any",
+              [
+                "none",
+                [
+                  "==",
+                  "class",
+                  "rail"
+                ],
+                [
+                  "has",
+                  "service"
+                ]
+              ],
+              [
+                "has",
+                "railway"
+              ]
+            ]
+          },
+          {
+            "id": "has alongside a real expression, is an expression tree",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "all",
+              [
+                "==",
+                [
+                  "get",
+                  "class"
+                ],
+                "rail"
+              ],
+              [
+                "has",
+                "service"
+              ]
+            ]
+          },
+          {
+            "id": "legacy in nested in an expression tree",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              "all",
+              [
+                "==",
+                [
+                  "get",
+                  "type"
+                ],
+                "stream"
+              ],
+              [
+                "!",
+                [
+                  "in",
+                  "name",
+                  ""
+                ]
+              ]
+            ]
+          },
+          {
+            "id": "pitch and bearing in a symbol layer filter",
+            "type": "symbol",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              ">",
+              [
+                "pitch"
+              ],
+              [
+                "abs",
+                [
+                  "bearing"
+                ]
+              ]
+            ]
+          },
+          {
+            "id": "pitch in a filter of a layer that is not a symbol layer",
+            "type": "line",
+            "source": "source",
+            "source-layer": "source-layer",
+            "filter": [
+              ">",
+              [
+                "pitch"
+              ],
+              30
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "font-faces-array.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": []
+      }
+    },
+    {
+      "name": "font-faces-boolean.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": true
+      }
+    },
+    {
+      "name": "font-faces-invalid-entry.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": {
+          "Noto Sans": [
+            {
+              "unicode-range": [
+                "U+1780-17FF",
+                "17FF"
+              ],
+              "size": 12
+            }
+          ],
+          "Unifont": 42
+        }
+      }
+    },
+    {
+      "name": "font-faces-invalid-unicode-range.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": {
+          "Noto Sans": [
+            {
+              "url": "https://example.com/font.ttf",
+              "unicode-range": [
+                "U+17FF-1780",
+                "U+0-110000"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "font-faces-number.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": 123
+      }
+    },
+    {
+      "name": "font-faces-valid-array.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": {
+          "Noto Sans": [
+            {
+              "url": "https://example.com/font.ttf",
+              "unicode-range": [
+                "U+1780-17FF"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "font-faces-valid-empty.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": {}
+      }
+    },
+    {
+      "name": "font-faces-valid-string.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": {
+          "Noto Sans": "https://example.com/font.ttf"
+        }
+      }
+    },
+    {
+      "name": "font-faces.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [],
+        "font-faces": "invalid string"
+      }
+    },
+    {
+      "name": "functions.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "source": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "bad-base",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "base": "5",
+                "stops": []
+              }
+            }
+          },
+          {
+            "id": "missing-stops",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {}
+            }
+          },
+          {
+            "id": "zero-stops",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "stops": []
+              }
+            }
+          },
+          {
+            "id": "bad-stops",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "stops": {}
+              }
+            }
+          },
+          {
+            "id": "bad-stop-type",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "stops": [
+                  "1"
+                ]
+              }
+            }
+          },
+          {
+            "id": "bad-stop-length",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "stops": [
+                  []
+                ]
+              }
+            }
+          },
+          {
+            "id": "bad-stop-zoom",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-dasharray": {
+                "stops": [
+                  [
+                    "1",
+                    [
+                      1,
+                      1
+                    ]
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "bad-stop-value",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "stops": [
+                  [
+                    1,
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "bad-stop-order",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "stops": [
+                  [
+                    2,
+                    0
+                  ],
+                  [
+                    1,
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "v6-array-function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-translate": [
+                {
+                  "base": 1,
+                  "stops": [
+                    [
+                      15,
+                      0
+                    ],
+                    [
+                      16,
+                      -2
+                    ]
+                  ]
+                },
+                {
+                  "base": 1,
+                  "stops": [
+                    [
+                      15,
+                      0
+                    ],
+                    [
+                      16,
+                      -2
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "v7-array-function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-translate": {
+                "base": 1,
+                "stops": [
+                  [
+                    15,
+                    [
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    16,
+                    [
+                      -2,
+                      -2
+                    ]
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "non-integer-discrete-zoom",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-antialias": {
+                "stops": [
+                  [
+                    0.5,
+                    true
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "mixed-stop-key-types",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "zoom": 0,
+                      "value": 1
+                    },
+                    "#fff"
+                  ],
+                  [
+                    0.5,
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "missing stop zoom",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "value": "asdf"
+                    },
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "missing stop feature value",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "zoom": 1
+                    },
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid stop zoom type",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "zoom": "1",
+                      "value": 0
+                    },
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid stop feature value type",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "zoom": 1,
+                      "value": {
+                        "asdf": true
+                      }
+                    },
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid categorical function - missing type and property",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "stops": [
+                  [
+                    "bad",
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid categorical function - missing type",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    "bad",
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid categorical function - missing property",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "type": "categorical",
+                "stops": [
+                  [
+                    "bad",
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid categorical function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "type": "categorical",
+                "property": "mapbox",
+                "stops": [
+                  [
+                    "good",
+                    "#fff"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid identity function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "type": "identity",
+                "property": "foo"
+              }
+            }
+          },
+          {
+            "id": "invalid identity function missing property",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "type": "identity"
+              }
+            }
+          },
+          {
+            "id": "invalid identity function with stops",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "type": "identity",
+                "property": "foo",
+                "stops": []
+              }
+            }
+          },
+          {
+            "id": "invalid mixed domain types for property function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    "good",
+                    "green"
+                  ],
+                  [
+                    1,
+                    "blue"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid mixed domain types for zoom-and-property function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "good"
+                    },
+                    "green"
+                  ],
+                  [
+                    {
+                      "zoom": 0,
+                      "value": 1
+                    },
+                    "blue"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid domain type for exponential property function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "exponential",
+                "stops": [
+                  [
+                    "good",
+                    "green"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid domain type for exponential zoom-and-property function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "exponential",
+                "stops": [
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "good"
+                    },
+                    "green"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid domain type for interval property function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "interval",
+                "stops": [
+                  [
+                    "good",
+                    "green"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid domain type for interval zoom-and-property function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "interval",
+                "stops": [
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "good"
+                    },
+                    "green"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid boolean domain type",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    true,
+                    "green"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid array domain type",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    [],
+                    "green"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid null domain type",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    null,
+                    "green"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid explicit exponential function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-antialias": {
+                "type": "exponential",
+                "stops": [
+                  [
+                    0,
+                    true
+                  ],
+                  [
+                    1,
+                    false
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid zoom-and-property missing property",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-antialias": {
+                "stops": [
+                  [
+                    {
+                      "zoom": 1,
+                      "value": "v"
+                    },
+                    true
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid categorical function repeating stops",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "type": "categorical",
+                "property": "mapbox",
+                "stops": [
+                  [
+                    "foo",
+                    0
+                  ],
+                  [
+                    "bar",
+                    0
+                  ],
+                  [
+                    "foo",
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid categorical function fractional stop",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "type": "categorical",
+                "property": "mapbox",
+                "stops": [
+                  [
+                    0.33,
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid zoom-and-property function non-ascending stop values",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "zoom": 0,
+                      "value": 1
+                    },
+                    0
+                  ],
+                  [
+                    {
+                      "zoom": 0,
+                      "value": 0
+                    },
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid zoom-and-property function non-ascending stop zooms",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "zoom": 1,
+                      "value": 0
+                    },
+                    0
+                  ],
+                  [
+                    {
+                      "zoom": 0,
+                      "value": 1
+                    },
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid categorical zoom-and-property function - repeated stop",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "0"
+                    },
+                    0
+                  ],
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "1"
+                    },
+                    0
+                  ],
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "0"
+                    },
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid categorical zoom-and-property function",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "0"
+                    },
+                    0
+                  ],
+                  [
+                    {
+                      "zoom": 0,
+                      "value": "1"
+                    },
+                    1
+                  ],
+                  [
+                    {
+                      "zoom": 1,
+                      "value": "0"
+                    },
+                    0
+                  ],
+                  [
+                    {
+                      "zoom": 1,
+                      "value": "1"
+                    },
+                    1
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid default",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "type": "identity",
+                "default": 0
+              }
+            }
+          },
+          {
+            "id": "invalid default - wrong type",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "type": "identity",
+                "default": "0"
+              }
+            }
+          },
+          {
+            "id": "invalid default - color",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": {
+                "property": "mapbox",
+                "type": "identity",
+                "default": "invalid"
+              }
+            }
+          },
+          {
+            "id": "invalid interval property function non-ascending stop values",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "type": "interval",
+                "stops": [
+                  [
+                    1,
+                    1
+                  ],
+                  [
+                    0,
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid categorical property function non-ascending stop values",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "property": "mapbox",
+                "type": "categorical",
+                "stops": [
+                  [
+                    1,
+                    1
+                  ],
+                  [
+                    0,
+                    0
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid expression",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": [
+                "rgba",
+                10,
+                [
+                  "number",
+                  [
+                    "get",
+                    "x"
+                  ]
+                ],
+                30,
+                1
+              ]
+            }
+          },
+          {
+            "id": "invalid expression type - color",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": [
+                "pi"
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - fails type checking",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-color": [
+                "rgba",
+                1,
+                "should be a number",
+                0,
+                1
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - nested zoom expression",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": [
+                "+",
+                0.5,
+                [
+                  "interpolate",
+                  [
+                    "linear"
+                  ],
+                  [
+                    "zoom"
+                  ],
+                  0,
+                  0,
+                  1,
+                  1
+                ]
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - not allowed in visibility",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "layout": {
+              "visibility": [
+                "literal",
+                true
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - not a DDS property",
+            "type": "fill-extrusion",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-extrusion-vertical-gradient": [
+                "get",
+                "gradient"
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - heatmap-color must be zoom constant",
+            "type": "heatmap",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "heatmap-color": [
+                "step",
+                [
+                  "zoom"
+                ],
+                [
+                  "step",
+                  [
+                    "heatmap-density"
+                  ],
+                  "red",
+                  0.5,
+                  "blue"
+                ],
+                1,
+                [
+                  "step",
+                  [
+                    "heatmap-density"
+                  ],
+                  "yellow",
+                  0.5,
+                  "green"
+                ]
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - heatmap-color must not be a function",
+            "type": "heatmap",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "heatmap-color": {
+                "stops": [
+                  [
+                    0,
+                    "red"
+                  ],
+                  [
+                    1,
+                    "blue"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid expression - feature-state is not supported with layout properties",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "layout": {
+              "line-join": [
+                "coalesce",
+                [
+                  "feature-state",
+                  "myState"
+                ],
+                "bevel"
+              ]
+            }
+          },
+          {
+            "id": "invalid function - expression as stop value",
+            "type": "line",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "line-width": {
+                "base": 1,
+                "stops": [
+                  [
+                    6,
+                    [
+                      "literal",
+                      3
+                    ]
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "invalid expression - color-relief-color must be zoom constant",
+            "type": "color-relief",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "color-relief-color": [
+                "step",
+                [
+                  "zoom"
+                ],
+                [
+                  "step",
+                  [
+                    "elevation"
+                  ],
+                  "red",
+                  0.5,
+                  "blue"
+                ],
+                1,
+                [
+                  "step",
+                  [
+                    "elevation"
+                  ],
+                  "yellow",
+                  0.5,
+                  "green"
+                ]
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - color-relief-color must not be a function",
+            "type": "color-relief",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "color-relief-color": {
+                "stops": [
+                  [
+                    0,
+                    "red"
+                  ],
+                  [
+                    1,
+                    "blue"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "valid expression in visibility",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "layout": {
+              "visibility": [
+                "global-state",
+                "vis-prop"
+              ]
+            }
+          },
+          {
+            "id": "invalid expression - feature property not allowed in visibility",
+            "type": "fill",
+            "source": "source",
+            "source-layer": "layer",
+            "layout": {
+              "visibility": [
+                "get",
+                "vis-prop"
+              ]
+            }
+          },
+          {
+            "id": "valid expression - fill-extrusion-color interpolate over elevation",
+            "type": "fill-extrusion",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-extrusion-color": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "elevation"
+                ],
+                0,
+                "#5a5a5a",
+                10,
+                "#a0a0a0"
+              ]
+            }
+          },
+          {
+            "id": "valid expression - fill-extrusion-color zoom interpolate with elevation interpolate",
+            "type": "fill-extrusion",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-extrusion-color": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "zoom"
+                ],
+                10,
+                [
+                  "interpolate",
+                  [
+                    "linear"
+                  ],
+                  [
+                    "elevation"
+                  ],
+                  0,
+                  "#5a5a5a",
+                  10,
+                  "#a0a0a0"
+                ],
+                15,
+                [
+                  "interpolate",
+                  [
+                    "linear"
+                  ],
+                  [
+                    "elevation"
+                  ],
+                  0,
+                  "#202020",
+                  10,
+                  "#c0c0c0"
+                ]
+              ]
+            }
+          },
+          {
+            "id": "valid expression - fill-extrusion-color elevation with data-driven stop",
+            "type": "fill-extrusion",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-extrusion-color": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "elevation"
+                ],
+                0,
+                [
+                  "to-color",
+                  [
+                    "get",
+                    "color"
+                  ]
+                ],
+                10,
+                "#a0a0a0"
+              ]
+            }
+          },
+          {
+            "id": "valid expression - fill-extrusion-opacity from feature data and feature state",
+            "type": "fill-extrusion",
+            "source": "source",
+            "source-layer": "layer",
+            "paint": {
+              "fill-extrusion-opacity": [
+                "case",
+                [
+                  "boolean",
+                  [
+                    "feature-state",
+                    "hover"
+                  ],
+                  false
+                ],
+                1,
+                [
+                  "get",
+                  "opacity"
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "heatmap-geometry-mode.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "storms": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "valid-point",
+            "type": "heatmap",
+            "source": "storms",
+            "layout": {
+              "heatmap-geometry-mode": "point"
+            }
+          },
+          {
+            "id": "valid-line",
+            "type": "heatmap",
+            "source": "storms",
+            "layout": {
+              "heatmap-geometry-mode": "line"
+            }
+          },
+          {
+            "id": "valid-polygon",
+            "type": "heatmap",
+            "source": "storms",
+            "layout": {
+              "heatmap-geometry-mode": "polygon"
+            }
+          },
+          {
+            "id": "geometry-type-capitalization",
+            "type": "heatmap",
+            "source": "storms",
+            "layout": {
+              "heatmap-geometry-mode": "Polygon"
+            }
+          },
+          {
+            "id": "mode-from-feature",
+            "type": "heatmap",
+            "source": "storms",
+            "layout": {
+              "heatmap-geometry-mode": [
+                "get",
+                "mode"
+              ]
+            }
+          },
+          {
+            "id": "mode-by-zoom",
+            "type": "heatmap",
+            "source": "storms",
+            "layout": {
+              "heatmap-geometry-mode": [
+                "step",
+                [
+                  "zoom"
+                ],
+                "point",
+                8,
+                "polygon"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "layer-blend.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "sources": {
+          "geojson": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": []
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "fill-normal",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-layer-blend": "normal"
+            }
+          },
+          {
+            "id": "fill-multiply",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-layer-blend": "multiply"
+            }
+          },
+          {
+            "id": "fill-color",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-layer-blend": "color"
+            }
+          },
+          {
+            "id": "fill-luminosity",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-layer-blend": "luminosity"
+            }
+          },
+          {
+            "id": "fill-plus-lighter",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-layer-blend": "plus-lighter"
+            }
+          },
+          {
+            "id": "fill-screen",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-layer-blend": "screen"
+            }
+          },
+          {
+            "id": "fill-overlay",
+            "type": "fill",
+            "source": "geojson",
+            "paint": {
+              "fill-layer-blend": "overlay"
+            }
+          },
+          {
+            "id": "line-normal",
+            "type": "line",
+            "source": "geojson",
+            "paint": {
+              "line-layer-blend": "normal"
+            }
+          },
+          {
+            "id": "line-multiply",
+            "type": "line",
+            "source": "geojson",
+            "paint": {
+              "line-layer-blend": "multiply"
+            }
+          },
+          {
+            "id": "line-color",
+            "type": "line",
+            "source": "geojson",
+            "paint": {
+              "line-layer-blend": "color"
+            }
+          },
+          {
+            "id": "line-luminosity",
+            "type": "line",
+            "source": "geojson",
+            "paint": {
+              "line-layer-blend": "luminosity"
+            }
+          },
+          {
+            "id": "line-plus-lighter",
+            "type": "line",
+            "source": "geojson",
+            "paint": {
+              "line-layer-blend": "plus-lighter"
+            }
+          },
+          {
+            "id": "line-screen",
+            "type": "line",
+            "source": "geojson",
+            "paint": {
+              "line-layer-blend": "screen"
+            }
+          },
+          {
+            "id": "line-overlay",
+            "type": "line",
+            "source": "geojson",
+            "paint": {
+              "line-layer-blend": "overlay"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "layers-not-objects.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [
+          1,
+          "__proto__",
+          true,
+          [
+            {}
+          ],
+          null
+        ]
+      }
+    },
+    {
+      "name": "layers.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          },
+          "raster": {
+            "type": "raster",
+            "url": "https://demotiles.maplibre.org/terrain-tiles/tiles.json"
+          },
+          "raster-dem": {
+            "type": "raster-dem",
+            "url": "https://demotiles.maplibre.org/terrain-tiles/tiles.json"
+          },
+          "geojson": {
+            "type": "geojson",
+            "data": {}
+          },
+          "lineMetrics": {
+            "type": "geojson",
+            "data": {},
+            "lineMetrics": true
+          }
+        },
+        "layers": [
+          {
+            "id": "no-ref-or-type",
+            "source": "vector",
+            "source-layer": "layer"
+          },
+          {
+            "type": "line",
+            "source": "vector",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "ref",
+            "type": "line",
+            "source": "vector",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "ref-prohibited-properties",
+            "ref": "ref",
+            "type": "line",
+            "source": "vector",
+            "source-layer": "source-layer",
+            "filter": [
+              "any"
+            ],
+            "layout": {}
+          },
+          {
+            "id": "ref-not-found",
+            "ref": "not-found"
+          },
+          {
+            "id": "self-ref",
+            "ref": "self-ref"
+          },
+          {
+            "id": "missing-source",
+            "type": "line"
+          },
+          {
+            "id": "source-not-found",
+            "type": "line",
+            "source": "not-found"
+          },
+          {
+            "id": "vector-raster-mismatch",
+            "type": "line",
+            "source": "raster"
+          },
+          {
+            "id": "raster-vector-mismatch",
+            "type": "raster",
+            "source": "vector",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "raster-hillshade-mismatch",
+            "type": "hillshade",
+            "source": "raster",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "vector-hillshade-mismatch",
+            "type": "hillshade",
+            "source": "vector",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "raster-dem-raster-mismatch",
+            "type": "raster",
+            "source": "raster-dem",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "duplicate",
+            "type": "line",
+            "source": "vector",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "duplicate",
+            "type": "line",
+            "source": "vector",
+            "source-layer": "source-layer"
+          },
+          {
+            "id": "invalid-type",
+            "type": "invalid",
+            "source": "vector",
+            "source-layer": "source-layer",
+            "layout": {
+              "invalid-size": 42
+            },
+            "paint": {
+              "invalid-color": "red"
+            }
+          },
+          {
+            "id": "missing-source-layer",
+            "type": "line",
+            "source": "vector"
+          },
+          {
+            "id": "interactive-layer",
+            "type": "line",
+            "source": "vector",
+            "source-layer": "source-layer",
+            "interactive": true
+          },
+          {
+            "id": "line-gradient-bad",
+            "type": "line",
+            "source": "vector",
+            "source-layer": "source-layer",
+            "paint": {
+              "line-gradient": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "line-progress"
+                ],
+                0,
+                "#000000"
+              ]
+            }
+          },
+          {
+            "id": "line-gradient-missing-lineMetrics",
+            "type": "line",
+            "source": "geojson",
+            "source-layer": "source-layer",
+            "paint": {
+              "line-gradient": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "line-progress"
+                ],
+                0,
+                "#000000"
+              ]
+            }
+          },
+          {
+            "id": "line-gradient-good",
+            "type": "line",
+            "source": "lineMetrics",
+            "source-layer": "source-layer",
+            "paint": {
+              "line-gradient": [
+                "interpolate",
+                [
+                  "linear"
+                ],
+                [
+                  "line-progress"
+                ],
+                0,
+                "#000000"
+              ]
+            }
+          },
+          {
+            "id": "custom",
+            "type": "custom",
+            "source": "vector",
+            "source-layer": "layer"
+          },
+          {
+            "id": "hillshade-empty-numberArray",
+            "type": "hillshade",
+            "source": "raster-dem",
+            "source-layer": "source-layer",
+            "paint": {
+              "hillshade-illumination-direction": [],
+              "hillshade-illumination-altitude": [],
+              "hillshade-highlight-color": [],
+              "hillshade-shadow-color": []
+            }
+          },
+          {
+            "id": "redundant-resampling",
+            "type": "raster",
+            "source": "raster",
+            "source-layer": "source-layer",
+            "paint": {
+              "resampling": "nearest",
+              "raster-resampling": "linear"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "light-arbitrary.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "light": {
+          "anchor": "map",
+          "position": [
+            1,
+            90,
+            90
+          ],
+          "color": "white",
+          "intensity": 0.75,
+          "foo": "bar"
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "light-malformed-color.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "light": {
+          "anchor": "map",
+          "position": [
+            1,
+            90,
+            90
+          ],
+          "color": "__proto__",
+          "intensity": 0.75
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "light.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "light": {
+          "anchor": true,
+          "position": [
+            1,
+            2
+          ],
+          "color": [
+            255,
+            255,
+            255,
+            1
+          ],
+          "intensity": 1.5,
+          "shadow-intensity": -0.5,
+          "ambient-color": [
+            255,
+            255,
+            255,
+            1
+          ],
+          "ambient-intensity": -0.5
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "malformed-cluster-properties.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "null": {
+            "type": "geojson",
+            "data": {},
+            "cluster": true,
+            "clusterProperties": null
+          },
+          "invalid": {
+            "type": "geojson",
+            "data": {},
+            "cluster": true,
+            "clusterProperties": {
+              "null": null,
+              "object": {},
+              "number": 1
+            }
+          },
+          "valid": {
+            "type": "geojson",
+            "data": {},
+            "cluster": true,
+            "clusterProperties": {
+              "sum": [
+                "+",
+                [
+                  "get",
+                  "x"
+                ]
+              ]
+            }
+          }
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "malformed-glyphs-type.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "glyphs": true,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "minimum",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "Helvetica"
+              ],
+              "text-field": "{foo}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "malformed-glyphs.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "glyphs": "https://example.com",
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "minimum",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "Helvetica"
+              ],
+              "text-field": "{foo}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "malformed-layers.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "v": {
+            "type": "vector",
+            "url": "https://example.com"
+          }
+        },
+        "layers": [
+          null,
+          false,
+          {
+            "id": "ref",
+            "ref": "missing"
+          },
+          {
+            "id": "ref-object",
+            "ref": {
+              "toString": null
+            }
+          },
+          {
+            "id": "source-object",
+            "type": "line",
+            "source": {
+              "toString": null
+            }
+          },
+          {
+            "id": "source-prototype",
+            "type": "line",
+            "source": "constructor"
+          },
+          {
+            "id": {
+              "toString": null
+            },
+            "type": "line",
+            "source": "v"
+          },
+          {
+            "id": "type-object",
+            "type": {
+              "toString": null
+            },
+            "source": "v",
+            "source-layer": "x",
+            "paint": {
+              "line-width": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "malformed-null-style.input.json",
+      "valid": false,
+      "style": null
+    },
+    {
+      "name": "malformed-properties.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "v": {
+            "type": "vector",
+            "url": "https://example.com"
+          }
+        },
+        "light": {
+          "constructor": 1,
+          "constructor-transition": {}
+        },
+        "sky": {
+          "constructor": 1
+        },
+        "terrain": {
+          "constructor": 1
+        },
+        "projection": {
+          "constructor": 1
+        },
+        "layers": [
+          {
+            "id": "prototype-key",
+            "type": "line",
+            "source": "v",
+            "source-layer": "x",
+            "paint": {
+              "constructor": 1,
+              "toString-transition": {}
+            },
+            "layout": {
+              "toString": 1
+            }
+          },
+          {
+            "id": "boxed-prototype",
+            "type": "line",
+            "source": "v",
+            "source-layer": "x",
+            "paint": {
+              "line-width": {
+                "__proto__": 1
+              }
+            }
+          },
+          {
+            "id": "null-prototype",
+            "type": "line",
+            "source": "v",
+            "source-layer": "x",
+            "paint": {
+              "line-width": [
+                "interpolate",
+                [
+                  {
+                    "__proto__": null
+                  },
+                  1.2
+                ],
+                [
+                  "zoom"
+                ],
+                13,
+                0,
+                14,
+                2
+              ]
+            }
+          },
+          {
+            "id": "stop-zoom",
+            "type": "line",
+            "source": "v",
+            "source-layer": "x",
+            "paint": {
+              "line-width": {
+                "property": "x",
+                "stops": [
+                  [
+                    {
+                      "zoom": 1,
+                      "value": 1
+                    },
+                    1
+                  ],
+                  [
+                    {
+                      "zoom": {
+                        "toString": null
+                      },
+                      "value": 1
+                    },
+                    1
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "id": "filter",
+            "type": "line",
+            "source": "v",
+            "source-layer": "x",
+            "filter": [
+              "all",
+              [
+                "__proto__",
+                1
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "malformed-sources.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "null": null,
+          "number": 1,
+          "array": [],
+          "prototype-key": {
+            "type": "image",
+            "constructor.": 1
+          },
+          "line": {
+            "__line__": {
+              "toString": null
+            }
+          },
+          "encoding": {
+            "type": "raster-dem",
+            "encoding": {
+              "toString": null
+            },
+            "redFactor": 1
+          },
+          "dem": {
+            "type": "raster-dem",
+            "constructor": 1
+          }
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "malformed-sprite.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "sprite": [
+          null,
+          false,
+          "a",
+          {
+            "id": "a",
+            "url": "https://example.com"
+          }
+        ],
+        "layers": []
+      }
+    },
+    {
+      "name": "map-properties.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "zoom": 5,
+        "center": [
+          10,
+          10
+        ],
+        "bearing": 20,
+        "glyphs": "https://example.com/{fontstack}/{range}",
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "minimum",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "Helvetica"
+              ],
+              "text-field": "{foo}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "metadata.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "metadata": {
+          "mapbox:groups": {
+            "group-0": {
+              "name": "Group Name"
+            }
+          }
+        },
+        "constants": {},
+        "sources": {},
+        "layers": [
+          {
+            "id": "background",
+            "type": "background",
+            "metadata": {
+              "mapbox:group": "group-0"
+            },
+            "paint": {
+              "background-color": "#000"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-sources.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "layers": [
+          {
+            "id": "vector-raster-mismatch",
+            "type": "line",
+            "source": "raster"
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-mapbox-references.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "glyphs": "https://example.com/{fontstack}/{range}",
+        "sprite": "https://example.com/",
+        "sources": {
+          "vector1": {
+            "type": "vector",
+            "url": "example://abcd.1234"
+          },
+          "vector2": {
+            "type": "vector",
+            "url": "https://example.com/tilejson.json"
+          }
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "numbers.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "point": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "type": "Feature",
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [
+                      0,
+                      0
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "layers": [
+          {
+            "id": "valid",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": 5
+            }
+          },
+          {
+            "id": "zero",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": 0
+            }
+          },
+          {
+            "id": "less-than-zero",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": -1
+            }
+          },
+          {
+            "id": "null-not-number",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": null
+            }
+          },
+          {
+            "id": "object-not-number",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": {}
+            }
+          },
+          {
+            "id": "array-not-number",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": []
+            }
+          },
+          {
+            "id": "boolean-not-number",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": true
+            }
+          },
+          {
+            "id": "expression",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": [
+                "sqrt",
+                16
+              ]
+            }
+          },
+          {
+            "id": "expression-invalid",
+            "type": "circle",
+            "source": "point",
+            "paint": {
+              "circle-radius": [
+                "/",
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "pitch.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "pitch": "45",
+        "sources": {},
+        "layers": []
+      }
+    },
+    {
+      "name": "projection.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "projection": {
+          "type": "mercator"
+        },
+        "sources": {},
+        "layers": []
+      }
+    },
+    {
+      "name": "properties.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "minimum",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": -1,
+              "fill-opacity-transition": {
+                "duration": 500,
+                "delay": -1,
+                "bad": "value"
+              },
+              "bad-transition": {
+                "duration": 400
+              },
+              "fill-antialias-transition": {
+                "duration": 500
+              }
+            }
+          },
+          {
+            "id": "maximum",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": 1.5
+            }
+          },
+          {
+            "id": "null",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": null
+            }
+          },
+          {
+            "id": "something",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": {
+                "stops": [
+                  [
+                    10,
+                    0
+                  ],
+                  [
+                    11,
+                    1
+                  ]
+                ],
+                "foo": "bar"
+              },
+              "fill-color": {
+                "property": "mapbox",
+                "stops": [
+                  [
+                    {
+                      "zoom": 10,
+                      "value": 10
+                    },
+                    "purple"
+                  ],
+                  [
+                    {
+                      "zoom": 11,
+                      "value": 20,
+                      "magic": "powers"
+                    },
+                    "green"
+                  ]
+                ]
+              },
+              "bad": true
+            }
+          },
+          {
+            "id": "invalid attempt to use string interpolation rather than a property function",
+            "type": "fill",
+            "source": "vector",
+            "source-layer": "layer",
+            "paint": {
+              "fill-opacity": "{opacity}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "required.input.json",
+      "valid": false,
+      "style": {}
+    },
+    {
+      "name": "roll.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "roll": "45",
+        "sources": {},
+        "layers": []
+      }
+    },
+    {
+      "name": "root-properties.input.json",
+      "valid": false,
+      "style": {
+        "version": 1,
+        "constants": [],
+        "sources": [],
+        "layers": {},
+        "created": "",
+        "modified": "",
+        "name": "Test",
+        "owner": "peterqliu",
+        "id": "peterqliu.test",
+        "light": true
+      }
+    },
+    {
+      "name": "sources.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "missing-type": {},
+          "invalid-type": {
+            "type": "invalid"
+          },
+          "no-tilejson-properties-with-url": {
+            "type": "vector",
+            "url": "http://example.com",
+            "tiles": []
+          },
+          "no-unknown-properties-with-url": {
+            "type": "vector",
+            "url": "http://example.com",
+            "foo": 1
+          },
+          "video-valid": {
+            "type": "video",
+            "urls": [],
+            "coordinates": [
+              [
+                1,
+                2
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                5,
+                6
+              ],
+              [
+                7,
+                8
+              ]
+            ]
+          },
+          "video-missing-coordinates": {
+            "type": "video",
+            "urls": []
+          },
+          "video-wrong-coordinates": {
+            "type": "video",
+            "urls": [],
+            "coordinates": [
+              1,
+              "2",
+              [
+                3,
+                "4"
+              ],
+              []
+            ]
+          },
+          "canvas": {
+            "type": "canvas",
+            "canvas": "canvas",
+            "coordinates": [
+              [
+                1,
+                2
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                5,
+                6
+              ],
+              [
+                7,
+                8
+              ]
+            ]
+          },
+          "cluster-properties": {
+            "type": "geojson",
+            "data": "/test/integration/data/places.geojson",
+            "cluster": true,
+            "clusterProperties": {
+              "zoom": [
+                "+",
+                [
+                  "zoom"
+                ]
+              ],
+              "state": [
+                "+",
+                [
+                  "feature-state",
+                  "foo"
+                ]
+              ]
+            }
+          },
+          "__proto__in-dot-separated-key-name-does-not-crash": {
+            "type": "raster",
+            "mazoom": 10,
+            "tileSize": 256,
+            "tiles": [
+              "http://example.com/{x}/{y}/{z}.png"
+            ],
+            "__proto__.__proto__": 123
+          },
+          "key-names-with-object-prototype-methods-do-not-crash": {
+            "type": "raster",
+            "mazoom": 10,
+            "tileSize": 256,
+            "tiles": [
+              "http://example.com/{x}/{y}/{z}.png"
+            ],
+            "valueOf": null,
+            "toLocaleString": 6
+          },
+          "source-vector-default": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          },
+          "source-vector-mvt": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json",
+            "encoding": "mvt"
+          },
+          "source-vector-mlt-tilejson": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json",
+            "encoding": "mlt"
+          },
+          "source-vector-mlt-tiles": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles/{z}/{x}/{y}.mlt",
+            "encoding": "mlt"
+          },
+          "source-vector-custom": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json",
+            "encoding": "custom"
+          },
+          "source-vector-blank": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json",
+            "encoding": ""
+          },
+          "source-vector-numeric": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json",
+            "encoding": 3
+          },
+          "source-vector-array": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json",
+            "encoding": [
+              "mvt"
+            ]
+          },
+          "image-no-url": {
+            "type": "image",
+            "coordinates": [
+              [
+                1,
+                2
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                5,
+                6
+              ],
+              [
+                7,
+                8
+              ]
+            ]
+          },
+          "image-missing-coordinates": {
+            "type": "image"
+          },
+          "vector-sparse-invalid": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json",
+            "sparse": "yes"
+          }
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "state.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "state": {
+          "string": {
+            "default": "type1"
+          },
+          "boolean": {
+            "default": true
+          },
+          "number": {
+            "default": 1
+          },
+          "arrayOfStrings": {
+            "default": [
+              "type1",
+              "type2",
+              "type3"
+            ]
+          },
+          "arrayOfBooleans": {
+            "default": [
+              true,
+              false,
+              true
+            ]
+          },
+          "arrayOfNumbers": {
+            "default": [
+              1,
+              2,
+              3
+            ]
+          },
+          "arrayOfArrays": {
+            "default": [
+              [
+                "type1",
+                "type2"
+              ],
+              [
+                "type3",
+                "type4"
+              ]
+            ]
+          }
+        },
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": []
+      }
+    },
+    {
+      "name": "terrain.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "terrain": {
+            "type": "raster-dem",
+            "tiles": [
+              "local://tiles/{z}-{x}-{y}.terrain.png"
+            ],
+            "maxzoom": 15,
+            "tileSize": 256
+          }
+        },
+        "layers": [],
+        "terrain": {
+          "source": 123,
+          "exaggeration": "2"
+        }
+      }
+    },
+    {
+      "name": "text-field-format.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "sources": {
+          "point": {
+            "type": "geojson",
+            "data": {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "type": "Feature",
+                  "properties": {
+                    "font-scale-override": 2,
+                    "text-font-override": [
+                      "Arial"
+                    ]
+                  },
+                  "geometry": {
+                    "type": "Point",
+                    "coordinates": [
+                      0,
+                      0
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "glyphs": "local://glyphs/{fontstack}/{range}.pbf",
+        "layers": [
+          {
+            "id": "no options - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text"
+              ]
+            }
+          },
+          {
+            "id": "empty options - invalid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                {}
+              ]
+            }
+          },
+          {
+            "id": "no parameters - invalid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format"
+              ]
+            }
+          },
+          {
+            "id": "empty options - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {}
+              ]
+            }
+          },
+          {
+            "id": "font-scale option float literal - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "font-scale": 1.5
+                }
+              ]
+            }
+          },
+          {
+            "id": "font-scale option expression - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "font-scale": [
+                    "get",
+                    "font-scale-override"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "font-scale option invalid expression type - invalid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "font-scale": [
+                    "string",
+                    3
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "text-font option array - invalid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "text-font": [
+                    "Helvetica"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "text-font option literal coercion - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "text-font": [
+                    "literal",
+                    [
+                      "Helvetica"
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "text-font option expression - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "text-font": [
+                    "get",
+                    "text-font-override"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "text-font option invalid expression type - invalid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "text-font": [
+                    "number",
+                    [
+                      "get",
+                      "font-scale-override"
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "text-font option array expression - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "text-font": [
+                    "array",
+                    "string",
+                    [
+                      "literal",
+                      [
+                        "Helvetica"
+                      ]
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "text-font option and font-scale option combined - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                "some text",
+                {
+                  "text-font": [
+                    "literal",
+                    [
+                      "Helvetica"
+                    ]
+                  ],
+                  "font-scale": 1.5
+                }
+              ]
+            }
+          },
+          {
+            "id": "image section with empty options - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                [
+                  "image",
+                  "image-name"
+                ],
+                {}
+              ]
+            }
+          },
+          {
+            "id": "image section with no options - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                [
+                  "image",
+                  "image-name"
+                ]
+              ]
+            }
+          },
+          {
+            "id": "mixed sections with options - valid",
+            "type": "symbol",
+            "source": "point",
+            "layout": {
+              "text-field": [
+                "format",
+                [
+                  "image",
+                  "image-name"
+                ],
+                "some text",
+                {
+                  "text-font": [
+                    "literal",
+                    [
+                      "Helvetica"
+                    ]
+                  ],
+                  "font-scale": 1.5
+                },
+                "\n",
+                [
+                  "image",
+                  "another-image"
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "text-font.input.json",
+      "valid": false,
+      "style": {
+        "version": 8,
+        "glyphs": "https://example.com/{fontstack}/{range}",
+        "sources": {
+          "vector": {
+            "type": "vector",
+            "url": "https://demotiles.maplibre.org/tiles/tiles.json"
+          }
+        },
+        "layers": [
+          {
+            "id": "minimum",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "Helvetica"
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "valid expression - case",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "case",
+                [
+                  "==",
+                  "a",
+                  [
+                    "string",
+                    [
+                      "get",
+                      "text-font"
+                    ]
+                  ]
+                ],
+                [
+                  "literal",
+                  [
+                    "Arial"
+                  ]
+                ],
+                [
+                  "literal",
+                  [
+                    "Helvetica"
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "valid expression - match",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "match",
+                [
+                  "get",
+                  "text-font"
+                ],
+                "a",
+                [
+                  "literal",
+                  [
+                    "Arial"
+                  ]
+                ],
+                [
+                  "literal",
+                  [
+                    "Helvetica"
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "valid expression - step",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "array",
+                "string",
+                [
+                  "step",
+                  [
+                    "get",
+                    "text-font"
+                  ],
+                  [
+                    "literal",
+                    [
+                      "Arial"
+                    ]
+                  ],
+                  0,
+                  [
+                    "literal",
+                    [
+                      "Helvetica"
+                    ]
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - get",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "array",
+                "string",
+                [
+                  "get",
+                  "text-font"
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - case",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "case",
+                [
+                  "==",
+                  "a",
+                  [
+                    "string",
+                    [
+                      "get",
+                      "text-font"
+                    ]
+                  ]
+                ],
+                [
+                  "array",
+                  "string",
+                  [
+                    "get",
+                    "text-font-a"
+                  ]
+                ],
+                [
+                  "literal",
+                  [
+                    "Helvetica"
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - match",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "match",
+                [
+                  "get",
+                  "text-font"
+                ],
+                "a",
+                [
+                  "array",
+                  "string",
+                  [
+                    "get",
+                    "text-font-a"
+                  ]
+                ],
+                [
+                  "literal",
+                  [
+                    "Helvetica"
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - at",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "array",
+                "string",
+                [
+                  "at",
+                  0,
+                  [
+                    "array",
+                    [
+                      "get",
+                      "text-font"
+                    ]
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - coalesce",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "array",
+                "string",
+                [
+                  "coalesce",
+                  [
+                    "get",
+                    "text-font"
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - step",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "step",
+                [
+                  "zoom"
+                ],
+                [
+                  "array",
+                  "string",
+                  [
+                    "get",
+                    "text-font-0"
+                  ]
+                ],
+                0,
+                [
+                  "array",
+                  "string",
+                  [
+                    "get",
+                    "text-font-1"
+                  ]
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - let/var",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": [
+                "let",
+                "p",
+                [
+                  "array",
+                  "string",
+                  [
+                    "get",
+                    "text-font"
+                  ]
+                ],
+                [
+                  "var",
+                  "p"
+                ]
+              ],
+              "text-field": "{foo}"
+            }
+          },
+          {
+            "id": "invalid expression - identity function",
+            "type": "symbol",
+            "source": "vector",
+            "source-layer": "layer",
+            "layout": {
+              "text-font": {
+                "type": "identity",
+                "property": "text-font"
+              },
+              "text-field": "{foo}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-keys-nested.input.json",
+      "valid": true,
+      "style": {
+        "version": 8,
+        "sources": {},
+        "layers": [
+          {
+            "id": "bad-constant",
+            "type": "background",
+            "foo": "bar",
+            "paint": {}
+          }
+        ]
+      }
+    }
   ]
 }

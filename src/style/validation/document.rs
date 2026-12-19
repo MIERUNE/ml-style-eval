@@ -91,6 +91,9 @@ pub(super) fn fields(out: &mut Report, object: &J, section: &str, path: &str) {
 
 pub(super) fn root(out: &mut Report, style: &J) {
     fields(out, style, "$root", "");
+    if crate::value::json_truthy(&style["constants"]) {
+        out.error(Structure, "constants", "constants have been deprecated as of v8");
+    }
     if let Some(state) = style.get("state")
         && let Err(errors) = crate::GlobalState::check_declarations(state, false)
     {

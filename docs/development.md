@@ -146,7 +146,7 @@ FUZZ_TARGET=style node scripts/fuzz.ts -max_total_time=600
 
 ### Updating the Style Spec
 
-The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/f8fea9feae04037ae517ef183fad3a6b84a3f424) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust.
+The fixtures and [`reference/v8.json`](../reference/v8.json) (unmodified) come from [MapLibre Style Spec](https://github.com/maplibre/maplibre-style-spec/tree/825d7121b0540ab97ce2161d3b459b8a6c1bf7fb) at the same commit. See [the upstream license](../LICENSE). A normal build needs only Rust.
 
 The **Refresh Style Spec** workflow checks the npm latest release daily at 04:23 UTC
 and on manual runs from main. It uses the release's gitHead for the upstream
@@ -176,9 +176,12 @@ The document tests compare field diagnostics with the local JavaScript validator
 from the [pinned Style Spec](../reference/style-spec.json). The script checks the reference
 bytes before generating cases. Use the package directory that contains both
 `src/reference/v8.json` and the built entry point. Source names use bracket
-notation in Rust and dot notation in the upstream cases.
+notation in Rust and dot notation in the upstream cases. Set `PKG` to that
+package and `SPEC` to the pinned source checkout. For integration documents in
+`test/integration/style-spec/tests`, compare acceptance using only errors.
+Warnings do not prevent GL JS from loading a style.
 
 ```sh
-node scripts/validation-fixtures.ts "$SPEC" > tests/compatibility/validation.json
+node scripts/validation-fixtures.ts "$PKG" "$SPEC" > tests/compatibility/validation.json
 cargo test --locked --test validate_document
 ```

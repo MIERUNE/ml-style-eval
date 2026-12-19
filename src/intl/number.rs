@@ -57,62 +57,63 @@ fn valid_locale(tag: &str) -> bool {
     !needs_value
 }
 
-// Simple unit identifiers from Intl.supportedValuesOf("unit") in Node 26.
-// A compound identifier combines exactly two simple units.
+// Short en-US forms for Intl.supportedValuesOf("unit") in Node 26.
+// Use the same table for option validation and formatting.
+fn unit_symbol(unit: &str) -> Option<&'static str> {
+    Some(match unit {
+        "acre" => "ac",
+        "bit" => "bit",
+        "byte" => "byte",
+        "celsius" => "°C",
+        "centimeter" => "cm",
+        "day" => "day",
+        "degree" => "deg",
+        "fahrenheit" => "°F",
+        "fluid-ounce" => "fl oz",
+        "foot" => "ft",
+        "gallon" => "gal",
+        "gigabit" => "Gb",
+        "gigabyte" => "GB",
+        "gram" => "g",
+        "hectare" => "ha",
+        "hour" => "hr",
+        "inch" => "in",
+        "kilobit" => "kb",
+        "kilobyte" => "kB",
+        "kilogram" => "kg",
+        "kilometer" => "km",
+        "liter" => "L",
+        "megabit" => "Mb",
+        "megabyte" => "MB",
+        "meter" => "m",
+        "microsecond" => "μs",
+        "mile" => "mi",
+        "mile-scandinavian" => "smi",
+        "milliliter" => "mL",
+        "millimeter" => "mm",
+        "millisecond" => "ms",
+        "minute" => "min",
+        "month" => "mth",
+        "nanosecond" => "ns",
+        "ounce" => "oz",
+        "percent" => "%",
+        "petabyte" => "PB",
+        "pound" => "lb",
+        "second" => "sec",
+        "stone" => "st",
+        "terabit" => "Tb",
+        "terabyte" => "TB",
+        "week" => "wk",
+        "yard" => "yd",
+        "year" => "yr",
+        _ => return None,
+    })
+}
+
 fn valid_unit(unit: &str) -> bool {
-    let simple = |name: &str| {
-        matches!(
-            name,
-            "acre"
-                | "bit"
-                | "byte"
-                | "celsius"
-                | "centimeter"
-                | "day"
-                | "degree"
-                | "fahrenheit"
-                | "fluid-ounce"
-                | "foot"
-                | "gallon"
-                | "gigabit"
-                | "gigabyte"
-                | "gram"
-                | "hectare"
-                | "hour"
-                | "inch"
-                | "kilobit"
-                | "kilobyte"
-                | "kilogram"
-                | "kilometer"
-                | "liter"
-                | "megabit"
-                | "megabyte"
-                | "meter"
-                | "microsecond"
-                | "mile"
-                | "mile-scandinavian"
-                | "milliliter"
-                | "millimeter"
-                | "millisecond"
-                | "minute"
-                | "month"
-                | "nanosecond"
-                | "ounce"
-                | "percent"
-                | "petabyte"
-                | "pound"
-                | "second"
-                | "stone"
-                | "terabit"
-                | "terabyte"
-                | "week"
-                | "yard"
-                | "year"
-        )
-    };
     match unit.split_once("-per-") {
-        Some((a, b)) => simple(a) && simple(b),
-        None => simple(unit),
+        Some((a, b)) => unit_symbol(a).is_some() && unit_symbol(b).is_some(),
+        None => unit_symbol(unit).is_some(),
     }
 }
 
@@ -249,33 +250,37 @@ fn append_currency(out: &mut String, code: &str) -> usize {
 }
 
 fn append_unit(out: &mut String, unit: &str) {
-    let suffix = match unit {
-        "meter" => " m",
-        "kilometer" => " km",
-        "centimeter" => " cm",
-        "millimeter" => " mm",
-        "mile" => " mi",
-        "foot" => " ft",
-        "inch" => " in",
-        "yard" => " yd",
-        "kilogram" => " kg",
-        "gram" => " g",
-        "second" => " sec",
-        "minute" => " min",
-        "hour" => " hr",
-        "kilobyte" => " kB",
-        "megabyte" => " MB",
-        "gigabyte" => " GB",
-        "celsius" => "°C",
-        "fahrenheit" => "°F",
-        "degree" => " deg",
-        "percent" => "%",
-        other => {
-            out.push(' ');
-            other
-        }
+    let (numerator, denominator) = unit.split_once("-per-").map_or((unit, None), |(a, b)| (a, Some(b)));
+    let symbol = match unit {
+        "mile-per-hour" => "mph",
+        "mile-per-gallon" => "mpg",
+        _ => unit_symbol(numerator).unwrap_or(numerator),
     };
-    out.push_str(suffix);
+    // English plurals depend on the displayed precision, including trailing zeros.
+    let plural = matches!(numerator, "day" | "month" | "week" | "year") && out != "1" && out != "-1";
+    if !matches!(numerator, "percent" | "celsius" | "fahrenheit") {
+        out.push(' ');
+    }
+    out.push_str(symbol);
+    if plural {
+        out.push('s');
+    }
+    if let Some(per) = denominator
+        && numerator != "percent"
+        && !matches!(unit, "mile-per-hour" | "mile-per-gallon")
+    {
+        out.push('/');
+        out.push_str(match per {
+            "day" => "d",
+            "gallon" => "gal US",
+            "hour" => "h",
+            "month" => "m",
+            "second" => "s",
+            "week" => "w",
+            "year" => "y",
+            _ => unit_symbol(per).unwrap_or(per),
+        });
+    }
 }
 
 // Round the shortest decimal spelling so 1.005 becomes 1.01 at two places.
@@ -376,6 +381,30 @@ mod tests {
             options.max_fraction_digits = Some(1.);
             options.min_fraction_digits = Some(1.);
             assert!(format_number(-1234.5678, &options).ends_with("1,234.6"));
+        }
+    }
+
+    #[test]
+    fn short_unit_labels() {
+        for (unit, number, expected) in [
+            ("kilometer-per-hour", 12.5, "12.5 km/h"),
+            ("meter-per-second", 1., "1 m/s"),
+            ("mile-per-hour", 60., "60 mph"),
+            ("mile-per-gallon", 28., "28 mpg"),
+            ("celsius-per-hour", 2., "2°C/h"),
+            ("day-per-week", -1., "-1 day/w"),
+            ("week", 2., "2 wks"),
+            ("year", 1.0001, "1 yr"),
+            ("millisecond", 10., "10 ms"),
+        ] {
+            let opts = NumberFormatOptions {
+                unit: Some(unit),
+                currency: None,
+                min_fraction_digits: None,
+                max_fraction_digits: None,
+            };
+            assert!(valid_unit(unit));
+            assert_eq!(format_number(number, &opts), expected);
         }
     }
 

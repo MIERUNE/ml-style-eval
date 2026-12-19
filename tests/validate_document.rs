@@ -613,3 +613,83 @@ fn empty_tile_sources_and_empty_layer_ranges_are_valid() {
         expect(&lint(&style), Warning, ZoomRange, "layers[0].maxzoom");
     }
 }
+
+#[test]
+fn upstream_style_documents_match_validation_outcomes() {
+    let fixture: Value = serde_json::from_str(include_str!("compatibility/validation.json")).unwrap();
+    let documents = fixture["upstream"].as_array().unwrap();
+    assert!(!documents.is_empty());
+    for case in documents {
+        let issues = validate(&case["style"]);
+        let valid = !issues.iter().any(|issue| issue.severity == Error);
+        assert_eq!(valid, case["valid"], "{}: {issues:?}", case["name"]);
+    }
+}
+
+#[test]
+fn line_gradient_requires_geojson_line_metrics() {
+    let mut style = line(json!({"line-gradient":["interpolate",["linear"],["line-progress"],0,"red",1,"blue"]}));
+    let id = style["layers"][0]["source"].as_str().unwrap().to_owned();
+    for source in [
+        json!({"type":"vector"}),
+        json!({"type":"geojson","data":{}}),
+        json!({"type":"geojson","data":{},"lineMetrics":false}),
+    ] {
+        style["sources"][&id] = source;
+        expect(&validate(&style), Error, SourceType, r#"layers[0].paint["line-gradient"]"#);
+    }
+    style["sources"][&id]["lineMetrics"] = json!(true);
+    assert!(Style::parse(style).is_ok());
+}
+
+#[test]
+fn custom_dem_parameters_and_empty_video_urls() {
+    let mut style = json!({"version":8,"sources":{
+        "dem":{"type":"raster-dem","redFactor":0,"greenFactor":1,"blueFactor":2,"baseShift":3},
+        "video":{"type":"video","urls":[],"coordinates":[[0,0],[1,0],[1,1],[0,1]]}
+    },"layers":[]});
+    for encoding in [None, Some("mapbox"), Some("terrarium")] {
+        if let Some(name) = encoding {
+            style["sources"]["dem"]["encoding"] = json!(name);
+        }
+        let issues = validate(&style);
+        for key in ["redFactor", "greenFactor", "blueFactor", "baseShift"] {
+            expect(&issues, Error, Structure, &format!(r#"sources["dem"].{key}"#));
+        }
+    }
+    style["sources"]["dem"]["encoding"] = json!("custom");
+    assert!(Style::parse(style.clone()).is_ok());
+    style["sources"]["video"]["urls"] = json!([1]);
+    assert!(Style::parse(style).is_err());
+}
+
+#[test]
+fn font_outputs_must_be_enumerable_in_every_branch() {
+    let mut style = json!({"version":8, "glyphs":"local://glyphs/{fontstack}/{range}.pbf",
+        "sources":{"s":{"type":"geojson","data":{}}},
+        "layers":[{"type":"symbol","id":"labels","source":"s","layout":{"text-field":"label"}}]});
+    for fonts in [
+        json!(["match", ["get", "lang"], "ja", ["literal", ["JP"]], ["literal", ["EN"]]]),
+        json!(["case", ["has", "lang"], ["literal", ["A"]], ["literal", ["B"]]]),
+        json!(["step", ["zoom"], ["literal", ["A"]], 10, ["literal", ["B"]]]),
+    ] {
+        style["layers"][0]["layout"]["text-font"] = fonts;
+        assert!(Style::parse(style.clone()).is_ok(), "{:?}", validate(&style));
+    }
+    for fonts in [
+        json!(["get", "font"]),
+        json!(["match", ["get", "lang"], "ja", ["literal", ["JP"]], ["array", "string", ["get", "font"]]]),
+        json!(["array", "string", ["coalesce", ["get", "a"], ["get", "b"]]]),
+        json!({"type":"identity","property":"font"}),
+    ] {
+        style["layers"][0]["layout"]["text-font"] = fonts;
+        expect(&validate(&style), Error, Compilation, r#"layers[0].layout["text-font"]"#);
+    }
+}
+
+#[test]
+fn ref_layer_gradient_skips_the_parent_source_check() {
+    let mut style = line(json!({}));
+    style["layers"].as_array_mut().unwrap().push(json!({"id":"copy","ref":"road","paint":{"line-gradient":"red"}}));
+    assert!(Style::parse(style).is_ok());
+}

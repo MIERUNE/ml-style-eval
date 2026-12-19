@@ -16,7 +16,7 @@ impl PreparedExpression<'_> {
     /// Evaluate with the supplied context, preserving runtime errors. Other
     /// zooms and unsupported expressions use the original program.
     pub fn try_evaluate(&self, ctx: &EvalContext) -> Result<Value, RuntimeError> {
-        self.evaluate_local(ctx, None)
+        self.expression.check_enum(self.evaluate_local(ctx, None))
     }
 
     pub(crate) fn evaluate_local(
@@ -78,6 +78,14 @@ impl<'a> ExpressionScan<'a> {
 
     /// Return the raw value or runtime error for this context.
     pub fn try_evaluate(&mut self, ctx: &EvalContext) -> Result<Value, RuntimeError> {
+        let result = self.evaluate_raw(ctx);
+        match self.target {
+            ScanTarget::Expression(expr, _) => expr.check_enum(result),
+            ScanTarget::Direct(_) => result,
+        }
+    }
+
+    fn evaluate_raw(&mut self, ctx: &EvalContext) -> expr::EvalResult {
         match &mut self.target {
             ScanTarget::Direct(value) => value.try_evaluate(ctx),
             ScanTarget::Expression(expr, current) => {
@@ -107,7 +115,7 @@ impl<'a> ExpressionScan<'a> {
     pub fn evaluate(&mut self, ctx: &EvalContext) -> Value {
         match self.target {
             ScanTarget::Direct(value) => value.evaluate(ctx),
-            ScanTarget::Expression(expr, _) => expr.with_default(self.try_evaluate(ctx)),
+            ScanTarget::Expression(expr, _) => expr.with_default(self.evaluate_raw(ctx)),
         }
     }
 }

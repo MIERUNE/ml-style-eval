@@ -13,7 +13,7 @@ cp "$spec/src/reference/v8.json" reference/v8.json
 node scripts/gen-property-keys.ts reference/v8.json > src/keys.rs
 node scripts/validation-rules.ts reference/v8.json > src/style/rules.json
 node scripts/gen-compatibility.ts > src/style/compatibility.rs
-node scripts/validation-fixtures.ts "$pkg" > tests/compatibility/validation.json
+node scripts/validation-fixtures.ts "$pkg" "$spec" > tests/compatibility/validation.json
 node scripts/named-colors.mjs "$pkg" > tests/compatibility/named-colors.json
 
 node --input-type=module - "$version" "$revision" <<'JS'

@@ -178,15 +178,24 @@ impl Report {
                 self.warn(ZoomRange, format!("{path}.maxzoom"), "Source maxzoom must be at least minzoom.");
             }
         }
-        let urls = |v: &J, allow_empty: bool| {
-            v.as_array().is_some_and(|a| (allow_empty || !a.is_empty()) && a.iter().all(J::is_string))
-        };
+        let urls = |v: &J| v.as_array().is_some_and(|a| a.iter().all(J::is_string));
         match ty {
             "vector" | "raster" | "raster-dem" => {
+                if ty == "raster-dem" && source["encoding"] != "custom" {
+                    for key in ["redFactor", "greenFactor", "blueFactor", "baseShift"] {
+                        if source.get(key).is_some() {
+                            self.error(
+                                Structure,
+                                format!("{path}.{key}"),
+                                "This parameter requires custom DEM encoding.",
+                            );
+                        }
+                    }
+                }
                 if source.get("url").is_some_and(|v| !v.is_string()) {
                     self.error(Structure, format!("{path}.url"), "Expected a TileJSON URL.");
                 }
-                if source.get("tiles").is_some_and(|v| !urls(v, true)) {
+                if source.get("tiles").is_some_and(|v| !urls(v)) {
                     self.error(Structure, format!("{path}.tiles"), "Expected an array of tile URLs.");
                 }
                 if self.lint {
@@ -214,7 +223,7 @@ impl Report {
                 if ty == "image" && source.get("url").is_some_and(|v| !v.is_string()) {
                     self.error(Structure, format!("{path}.url"), "Expected an image URL.");
                 }
-                if ty == "video" && !urls(&source["urls"], false) {
+                if ty == "video" && !urls(&source["urls"]) {
                     self.error(Structure, format!("{path}.urls"), "Expected video URLs.");
                 }
                 let Some(corners) = source["coordinates"].as_array().filter(|a| a.len() == 4) else {
@@ -255,6 +264,20 @@ impl Report {
             }
             let path = || format!("{}.{section}[{key:?}]", context.path);
             let expression = crate::is_expression(v);
+            if section == "layout" && key == "text-font" {
+                if v.is_object() && v["type"] == "identity" {
+                    self.error(Compilation, path(), "text-font does not support identity functions.");
+                } else if expression
+                    && layer
+                        .data
+                        .layout
+                        .get(key.as_str())
+                        .and_then(crate::PropValue::as_expression)
+                        .is_some_and(|e| !font_outputs_defined(&e.expr))
+                {
+                    self.error(Compilation, path(), "All text-font outputs must be literal font lists.");
+                }
+            }
             if rules[key]["constant"] == true && (expression || v.is_object()) {
                 self.error(Compilation, path(), "This property only accepts a literal value.");
                 continue;
@@ -304,6 +327,27 @@ impl Report {
                 }
             }
         }
+    }
+}
+
+// Style Spec outputDefined() checks every possible output, ignoring inputs
+// and conditions. Inspect the folded tree and never expand variable bindings.
+fn font_outputs_defined(expr: &crate::Expr) -> bool {
+    match &expr.node {
+        Node::Literal(_) => true,
+        Node::Let { result, .. } => font_outputs_defined(result),
+        Node::Assertion { args, .. } | Node::Coercion { args, .. } | Node::Coalesce(args) => {
+            args.iter().all(font_outputs_defined)
+        }
+        Node::Case { branches, otherwise } => {
+            branches.iter().all(|(_, output)| font_outputs_defined(output)) && font_outputs_defined(otherwise)
+        }
+        Node::Match { outputs, otherwise, .. } => {
+            outputs.iter().all(font_outputs_defined) && font_outputs_defined(otherwise)
+        }
+        Node::Step { outputs, .. } => outputs.iter().all(font_outputs_defined),
+        Node::Interpolate(curve) => curve.outputs.iter().all(font_outputs_defined),
+        _ => false,
     }
 }
 
@@ -453,6 +497,18 @@ pub(super) fn check_with_cache<'a>(
             if source.is_null() {
                 out.error(UnknownSource, format!("{path}.source"), format!("Source {id:?} is not declared."));
             } else if let Some(kind) = source["type"].as_str().filter(|t| known_source(t)) {
+                // GL JS checks source requirements only on non-ref layers.
+                if ty == "line"
+                    && parent.is_none()
+                    && crate::value::json_truthy(&layer["paint"]["line-gradient"])
+                    && (kind != "geojson" || source["lineMetrics"] != true)
+                {
+                    out.error(
+                        SourceType,
+                        format!(r#"{path}.paint["line-gradient"]"#),
+                        "line-gradient requires a GeoJSON source with lineMetrics enabled.",
+                    );
+                }
                 let allowed = match ty {
                     "raster" => matches!(kind, "raster" | "video" | "image"),
                     "hillshade" | "color-relief" => kind == "raster-dem",

@@ -1,5 +1,5 @@
 // Regenerate with a local installation. No style or resource is fetched.
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
 const dir = resolve(process.argv[2]);
@@ -42,6 +42,14 @@ const cases = [
     {terrain: {source: 'missing'}},
     {sources: geojson, terrain: {source: 'map'}},
 ];
+// The integration documents also cover warnings. Only errors block loading.
+const documents = resolve(process.argv[3], 'test/integration/style-spec/tests');
+const upstream = readdirSync(documents).filter(name => name.endsWith('.input.json')).sort().map(name => {
+    const style = JSON.parse(readFileSync(resolve(documents, name), 'utf8'));
+    const valid = !validateStyleMin(style).some((issue: {severity: string}) => issue.severity === 'error');
+    return {name, valid, style};
+});
+if (!upstream.length) throw Error('Missing Style Spec integration documents');
 console.log(JSON.stringify({version, cases: cases.map(fields => ({
     fields, errors: validateStyleMin({version:8,sources:{},layers:[],...fields}).map((e:Error) => e.message)
-}))},null,2));
+})), upstream},null,2));
