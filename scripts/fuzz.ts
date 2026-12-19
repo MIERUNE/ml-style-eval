@@ -49,7 +49,9 @@ if (args.every(arg => arg.startsWith('-'))) {
     mkdirSync(corpus, {recursive: true});
     const fixtures = JSON.parse(readFileSync('tests/expressions.json', 'utf8'));
     const cases = Object.values<{expression: unknown}>(fixtures);
-    const expressions = [...new Set(cases.map(f => JSON.stringify(f.expression)))];
+    const inputs = cases.map(f => f.expression);
+    inputs.push(...JSON.parse(readFileSync('fuzz/style-seeds.json', 'utf8')));
+    const expressions = [...new Set(inputs.map(input => JSON.stringify(input)))];
     // Keep leftover numbered files out of the input when the fixture set shrinks.
     const seeds = join(out, 'seeds', `unique-${expressions.length}`);
     mkdirSync(seeds, {recursive: true});
@@ -65,7 +67,7 @@ if (args.every(arg => arg.startsWith('-'))) {
         if (typeof value[0] === 'string') names.add(value[0]);
         value.forEach(collectOperators);
     }
-    cases.forEach(fixture => collectOperators(fixture.expression));
+    inputs.forEach(collectOperators);
     const dictionary = join(out, 'expression.dict');
     // The dictionary and the JSON expressions each require one layer of quoting.
     const entries = [...names].sort().map(name => JSON.stringify(JSON.stringify(name)));
