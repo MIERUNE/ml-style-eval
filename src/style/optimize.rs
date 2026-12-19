@@ -153,9 +153,10 @@ pub fn optimize_with_options(style: &mut J, options: &OptimizationOptions) -> Op
             if !fold_constant && !simplify_case && (!options.merge_matches || input[0] != "match") {
                 continue;
             }
-            let replacement = decisions
-                .entry((index, name.as_str(), Syntax(input)))
-                .or_insert_with(|| optimize_paint(input, spec, fold_constant, options));
+            let replacement = decisions.entry((index, name.as_str(), Syntax(input))).or_insert_with(|| {
+                optimize_paint(input, spec, fold_constant, options)
+                    .filter(|value| super::validation::paint_literal_in_range(ty, name, value))
+            });
             if let Some(value) = replacement {
                 report.record_rewrite(value);
                 edits.push((i, name.clone(), value.clone()));
