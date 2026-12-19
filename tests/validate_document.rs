@@ -717,11 +717,6 @@ fn isolated_upstream_fields_match_validation_outcomes() {
         [
             // The DEM source has an extra "constructor" field.
             "malformed-sources.input.json/sources.dem",
-            // Explicit null paint declarations clear the property in the VM.
-            "numbers.input.json/layers[3]",
-            "numbers.input.json/layers[3].paint.circle-radius",
-            "properties.input.json/layers[2]",
-            "properties.input.json/layers[2].paint.fill-opacity",
             // GL JS delegates source types outside the schema to the host.
             "sources.input.json/sources.canvas",
             "sources.input.json/sources.invalid-type",
@@ -796,4 +791,28 @@ fn hillshade_arrays_and_raster_resampling_are_checked_per_declaration() {
     }
     style["layers"][0]["paint"]["resampling"] = json!("linear");
     expect(&validate(&style), Error, Structure, "layers[0].paint");
+}
+
+#[test]
+fn null_paint_is_invalid_in_documents_but_compiles_to_the_default() {
+    use ml_style_vm::{
+        EvalContext,
+        style::{CompiledLayers, Paint},
+    };
+    for (ty, name, key, default) in
+        [("circle", "circle-radius", Paint::CircleRadius, 5.0), ("fill", "fill-opacity", Paint::FillOpacity, 1.0)]
+    {
+        let mut style = line(json!({(name): null}));
+        style["layers"][0]["type"] = json!(ty);
+        let errors = validate(&style);
+        expect(&errors, Error, PropertyType, &format!("layers[0].paint[{name:?}]"));
+        assert_eq!(Style::parse(style.clone()).unwrap_err().as_ref(), errors);
+
+        let (layers, diagnostics) = CompiledLayers::compile(&style);
+        assert!(diagnostics.is_empty());
+        assert_eq!(layers[0].paint(key).evaluate(&EvalContext::default()).as_f64(), Some(default));
+
+        style["layers"][0]["paint"] = json!({});
+        assert!(Style::parse(style).is_ok());
+    }
 }

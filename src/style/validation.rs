@@ -260,10 +260,13 @@ impl Report {
                 );
                 continue;
             }
+            let path = || format!("{}.{section}[{key:?}]", context.path);
             if v.is_null() {
+                if section == "paint" && literals::spec(context.ty, section, key).is_some() {
+                    self.error(PropertyType, path(), "Omit the paint property instead of setting it to null.");
+                }
                 continue;
             }
-            let path = || format!("{}.{section}[{key:?}]", context.path);
             let expression = crate::is_expression(v);
             if section == "layout" && key == "text-font" {
                 if v.is_object() && v["type"] == "identity" {

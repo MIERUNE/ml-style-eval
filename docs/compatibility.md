@@ -26,6 +26,11 @@ An image source can start empty. Its `ImageSource::url` is now an
 
 ## Document validation
 
+`Style::parse` and `validate` reject explicit `null` values for paint properties
+in a style document. Omit the property to use its default. For runtime edits,
+`CompiledLayers::compile` treats `null` as a reset, as GL JS does in
+`setPaintProperty`.
+
 A `text-font` expression must spell out its possible font lists as literals.
 A `line-gradient` on a non-ref line layer requires a GeoJSON source with
 `lineMetrics: true`. Custom DEM factors and `baseShift` require
