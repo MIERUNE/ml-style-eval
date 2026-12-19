@@ -183,7 +183,7 @@ fn invalid_root_and_state_numbers_fall_back_without_affecting_valid_siblings() {
     for path in ["light.intensity", r#"state["bad"].default"#] {
         assert!(diagnostics.iter().any(|d| d.path == path && d.severity == Severity::Error), "{diagnostics:?}");
     }
-    assert_eq!(doc.light().unwrap().evaluate("intensity", 0.).unwrap().as_f64(), Some(0.5));
+    assert_eq!(doc.light().unwrap().evaluate("intensity", &ml_style_vm::Environment::at_zoom(0.)).unwrap().as_f64(), Some(0.5));
     assert!(matches!(doc.global_state().values().get("bad"), Some(Value::Null)));
     assert_eq!(doc.global_state().values()["good"].as_f64(), Some(3.));
 }

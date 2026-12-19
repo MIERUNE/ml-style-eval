@@ -533,7 +533,7 @@ let colors = ramp.samples([0., 400., 800.]).collect::<Result<Vec<_>, _>>().unwra
 `Style::parse` exposes `light`, `sky`, `terrain` and `projection` as optional sections. A missing section stays `None`. Within a declared section, omitted properties use the reference defaults. Both `get` and `evaluate` accept a JSON name or a key from the corresponding enum (`Light`, `Sky`, `Terrain` or `Projection`).
 
 ```rust
-use ml_style_vm::style::{Style, Light};
+use ml_style_vm::{Environment, style::{Style, Light}};
 use serde_json::json;
 
 let doc = Style::parse(json!({
@@ -541,11 +541,16 @@ let doc = Style::parse(json!({
     "light": {"intensity": ["interpolate", ["linear"], ["zoom"], 0, 0, 10, 1]}
 })).unwrap();
 let light = doc.light().unwrap();
-assert_eq!(light.evaluate(Light::Intensity, 2.5).unwrap().as_f64(), Some(0.25));
-assert_eq!(light.evaluate("anchor", 2.5).unwrap().as_str(), Some("viewport"));
+let env = Environment::at_zoom(2.5);
+assert_eq!(light.evaluate(Light::Intensity, &env).unwrap().as_f64(), Some(0.25));
+assert_eq!(light.evaluate("anchor", &env).unwrap().as_str(), Some("viewport"));
 ```
 
-Light, sky and projection properties accept zoom expressions, legacy zoom functions and `global-state` expressions bound to the defaults in the document. Terrain takes a raster DEM source name and a constant exaggeration. The evaluator computes target values. It does not animate transitions, transform coordinates or render terrain.
+Light, sky and projection properties accept zoom expressions, legacy zoom functions and `global-state` expressions. Pass the same `Environment` to `evaluate(key, &env)` and layer scans to share display zoom and global state. To migrate from `evaluate(key, zoom)`, use `evaluate(key, &Environment::at_zoom(zoom))` for document defaults.
+
+If ambient color is missing or evaluates to null, it follows the light color. Missing or non-finite ambient intensity falls back to one minus the light intensity. Both fallbacks use the same environment. An explicit intensity of zero is preserved.
+
+Terrain takes a raster DEM source name and a constant exaggeration. The evaluator computes target values. It does not animate transitions, transform coordinates or render terrain.
 
 ## Reuse compiled expressions
 

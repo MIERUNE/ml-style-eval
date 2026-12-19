@@ -227,3 +227,13 @@ fn format_rejects_only_a_leading_bare_null() {
         assert_eq!(result["sections"].as_array().unwrap().last().unwrap()["text"], "");
     }
 }
+
+#[test]
+fn empty_vertical_alignment_is_omitted() {
+    let spec = json!({"type":"formatted"});
+    let input = |align| json!(["format", "A", {"vertical-align":align}]);
+    let expr = compile_expression(&input(""), &spec, None).unwrap();
+    let result = expr.try_evaluate(&EvalContext::default()).unwrap().to_json();
+    assert!(result["sections"][0]["verticalAlign"].is_null());
+    assert!(compile_expression(&input("middle"), &spec, None).is_err());
+}
