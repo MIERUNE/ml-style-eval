@@ -116,19 +116,32 @@ Run a larger sample with `PROPTEST_CASES=4096 cargo test --locked --lib compiler
 
 The matcher properties compare ordered layer hits and their union against individual evaluations while switching tag dictionaries, property representations and filter zooms. The revision properties replay edits through a single compiler and compare the results with fresh compilation, JSON optimization and, with `archive`, serialization and restoration. Run both with `cargo test --locked --all-features --test matcher_properties --test revision_properties`.
 
+The [filter results](../tests/compatibility/filter-results.json) record JavaScript `featureFilter` outputs. Each string represents one zoom, with one bit per property object in input order. Regenerate with the built Style Spec 27.6.0 package. The Rust test compares both scalar and planned evaluation with these results and checks 2,000-element membership lists separately.
+
+```sh
+node scripts/filter-results.ts "$SPEC" > tests/compatibility/filter-results.json
+cargo test --locked --test filter_results
+```
+
 For an additional comparison with MapLibre’s `featureFilter`, point `ML_STYLE_SPEC` at a built Style Spec package containing `dist/index.mjs` (tested with 27.6.0). This starts Node once per generated case. The default Rust tests do not require Node.
 
 ```sh
 ML_STYLE_SPEC="$SPEC" PROPTEST_CASES=256 cargo test --locked --all-features --test matcher_properties
 ```
 
-CI runs 10,000 expression and 2,000 style libFuzzer iterations on Ubuntu for pull requests and pushes to main. If libFuzzer saves a failing input, download the `fuzz-input` artifact and replay the extracted file with `node scripts/fuzz.ts /path/to/expression` or `FUZZ_TARGET=style node scripts/fuzz.ts /path/to/style` after setting `LIBFUZZER`.
+CI runs 50,000 expression and 10,000 style libFuzzer iterations on Ubuntu for pull requests and pushes to main. If libFuzzer saves a failing input, download the `fuzz-input` artifact and replay the extracted file with `node scripts/fuzz.ts /path/to/expression` or `FUZZ_TARGET=style node scripts/fuzz.ts /path/to/style` after setting `LIBFUZZER`.
 
-For coverage-guided fuzzing, use Node.js with TypeScript support and set `LIBFUZZER` to the LLVM compiler-rt fuzzer archive. The runner instruments the evaluator with Rust's LLVM coverage passes, enables `internal-verify-vm`, and seeds libFuzzer from the expression fixtures and a precision regression case. Example on macOS with Homebrew LLVM:
+For coverage-guided fuzzing, use Node.js with TypeScript support and set `LIBFUZZER` to the LLVM compiler-rt fuzzer archive. The runner instruments the evaluator with Rust's LLVM coverage passes, enables `internal-verify-vm`, and seeds libFuzzer from the expression fixtures, integration styles and a precision regression case. Example on macOS with Homebrew LLVM:
 
 ```sh
 export LIBFUZZER="$(brew --prefix llvm)/lib/clang/23/lib/darwin/libclang_rt.fuzzer_osx.a"
 node scripts/fuzz.ts -runs=1000000
+```
+
+Both targets use [integration seeds](../fuzz/style-seeds.json) from the MapLibre Style Spec render tests and GL JS 6.15.0 render and query tests. The generator reads pinned commits from local Git repositories. It extracts filters, string-led arrays (including literal arrays) and legacy stop objects from layout and paint. It drops duplicates and inputs over 4096 bytes. See the [coverage measurements](measurements/fuzz-seeds.md).
+
+```sh
+node scripts/collect-fuzz-seeds.ts "$SPEC_REPO" "$GL_JS_REPO" > fuzz/style-seeds.json
 ```
 
 The target accepts one JSON expression per input. The runner builds a dictionary of quoted operator names from the fixtures. Successful parses are evaluated at three zoom levels on point, line, polygon and degenerate polygon features. The harness flags a compilation or individual evaluation taking at least one second. Invalid JSON is discarded. The run count includes discarded mutations. The corpus and crash artifacts are stored under `target/fuzz/`. Pass an artifact path to `node scripts/fuzz.ts` to replay it.
