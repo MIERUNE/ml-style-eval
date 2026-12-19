@@ -346,9 +346,16 @@ mod tests {
     }
 
     #[test]
+    fn incompatible_collation_backend() {
+        let mut archive = sample();
+        archive.schema = schema::for_backend(cfg!(feature = "std"), !cfg!(feature = "intl-collator"));
+        assert!(matches!(archive.restore(), Err(ArchiveError::Version)));
+    }
+
+    #[test]
     fn incompatible_math_backend() {
         let mut archive = sample();
-        archive.schema = schema::for_backend(!cfg!(feature = "std"));
+        archive.schema = schema::for_backend(!cfg!(feature = "std"), cfg!(feature = "intl-collator"));
         let bytes = archive.to_bytes().unwrap();
         assert!(matches!(Archive::from_bytes(&bytes), Err(ArchiveError::Version)));
         assert!(matches!(archive.restore(), Err(ArchiveError::Version)));

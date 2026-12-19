@@ -59,6 +59,7 @@ Build a `LayerPlan` once for a group of layers. Layer, property and filter plans
 | Successive style edits with diagnostics | [`StyleCompiler`](docs/usage.md#compile-successive-revisions) |
 
 The optional `archive` feature lets you cache compiled styles and expressions across runs.
+Enable [`intl-collator`](docs/usage.md#locale-sensitive-comparisons) for ICU4X string comparisons with bundled locale data.
 
 ## Compatibility and limits
 

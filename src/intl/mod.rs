@@ -1,9 +1,8 @@
 //! Locale support for `collator`, `resolved-locale` and `number-format`.
 //!
-//! Search comparisons have special rules for German umlauts and Swedish
-//! letter order. `resolved-locale` recognizes English, German and Swedish
-//! tags and falls back to `en-US`. Number formatting always uses US grouping
-//! and decimal separators, regardless of the requested locale.
+//! The default comparison has German and Swedish tailoring. Enable
+//! `intl-collator` for ICU4X locale data. Both configurations use US
+//! grouping and decimal separators for number formatting.
 
 mod collator;
 mod number;
