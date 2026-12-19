@@ -116,6 +116,37 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "invalid emitted bytecode: Instruction")]
+    fn emission_checks_the_actual_input_layout() {
+        use crate::compiler::{Arena, Function};
+        let arena = Arena::default();
+        let root = arena.data(0);
+        // Deliberately omit the field referenced by the IR.
+        let _ = Function::<0>::build(arena, root, [], &InputLayout::default(), 0);
+    }
+
+    #[cfg(feature = "archive")]
+    #[test]
+    fn restore_rejects_uninitialized_reads_with_a_valid_checksum() {
+        use crate::archive::{Archive, ArchiveBuilder, ArchiveError};
+        use crate::compiler::Code;
+        use alloc::sync::Arc;
+        use serde_json::json;
+
+        let mut expr =
+            crate::compile_expression(&json!(["+", ["number", ["get", "x"]], 1]), &json!({"type": "number"}), None)
+                .unwrap();
+        let program = Arc::get_mut(expr.compiled.as_mut().unwrap()).unwrap();
+        // Replace the tape before serialization so all references and the checksum are valid.
+        program.function.code = Code::Bytecode(code(&[Return, Bail, Recall(0, 0)]));
+        let mut builder = ArchiveBuilder::default();
+        builder.expression(&Arc::new(expr)).unwrap();
+        let bytes = builder.finish().to_bytes().unwrap();
+        let archive = Archive::from_bytes(&bytes).unwrap();
+        assert!(matches!(archive.restore(), Err(ArchiveError::Corrupt)));
+    }
+
+    #[test]
     fn rejects_invalid_entry_targets_and_operands() {
         let layout = InputLayout::default();
         let mut program = code(&[Return, Bail]);

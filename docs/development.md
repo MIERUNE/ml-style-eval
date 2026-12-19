@@ -100,7 +100,7 @@ Run `node scripts/test-wasm.ts` with Node 26 and the Rust `wasm32-unknown-unknow
 
 Debug builds, unit tests and `internal-verify-vm` check each compiled bytecode function before use. Archive restoration runs the same checks in all builds. Every jump must point to an earlier instruction, every operand must fit its frame or table, and every path to a temporary read must first write that temporary. The verifier walks the tape once using two bytes of scratch space per instruction. It adds no checks to the evaluation loop. Archives still require a trusted source.
 
-Run `cargo test --lib compiler::bytecode::verify` to exercise malformed programs.
+Run `cargo test --lib --features archive compiler::bytecode::verify` to exercise malformed programs.
 
 The `internal-testing` feature exposes evaluator controls, inspection methods and counters for tests and comparative benchmarks. The hidden `ml_style_vm::internal_testing` module also exposes counters with `internal-verify-vm` alone. Only `internal-verify-vm` enables automatic cross-checks. Leave it off when measuring performance.
 
