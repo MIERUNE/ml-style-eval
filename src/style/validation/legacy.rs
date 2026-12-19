@@ -65,7 +65,7 @@ pub(super) fn check(out: &mut Report, spec: &Spec, rule: &J, v: &J, path: &str) 
     if v.get("base").is_some_and(|b| b.as_f64().is_none_or(|n| n <= 0.)) {
         out.error(PropertyRange, format!("{path}.base"), "Expected a positive numeric base.");
     }
-    if v.get("colorSpace").is_some_and(|s| !s.is_string() || spec.ty != "color") {
+    if v.get("colorSpace").is_some_and(|s| !s.is_string() || !matches!(spec.ty, "color" | "colorArray")) {
         out.error(PropertyType, format!("{path}.colorSpace"), "Expected a color space for a color property.");
     }
     let mut zoom = None;

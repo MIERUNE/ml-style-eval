@@ -118,6 +118,7 @@ impl ParseCtx<'_> {
                 section.text_color = self.option_expr(style.get("text-color"), Type::Color)?;
                 let align = style.get("vertical-align");
                 if let Some(J::String(value)) = align
+                    && !value.is_empty()
                     && !matches!(value.as_str(), "bottom" | "center" | "top")
                 {
                     return self.fail(

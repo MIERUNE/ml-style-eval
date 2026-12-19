@@ -127,3 +127,22 @@ fn filter_plan_archive_is_independent_of_cached_zooms() {
         assert!(scan.zoom_range().contains(&z));
     }
 }
+
+#[test]
+fn index_of_preserves_offsets_and_errors_after_restore() {
+    let mut items: Vec<_> = (0..24).map(|i| i.to_string()).collect();
+    items[18] = items[0].clone();
+    let input = json!(["index-of", "0", ["literal", items], ["number", ["get", "offset"]]]);
+    let original = ml_style_vm::compile_expression(&input, &json!({"type":"number"}), None).unwrap();
+    let restored = ml_style_vm::Expression::from_archive(round_trip(original.to_archive().unwrap())).unwrap();
+    for (offset, expected) in [(0, 0.), (1, 18.), (-6, 18.), (19, -1.)] {
+        let Value::Object(props) = Value::from_json(&json!({"offset":offset})) else { unreachable!() };
+        let feature = Feature::new(Properties::Object(props));
+        let ctx = EvalContext::new(&feature);
+        for expr in [&original, &restored] {
+            assert_eq!(expr.try_evaluate(&ctx).unwrap().as_f64(), Some(expected), "offset {offset}");
+        }
+    }
+    let ctx = EvalContext::default();
+    assert_eq!(original.try_evaluate(&ctx).unwrap_err(), restored.try_evaluate(&ctx).unwrap_err());
+}

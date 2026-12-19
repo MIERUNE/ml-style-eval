@@ -49,7 +49,7 @@ pub trait RootKey: Section + Copy + Eq + core::fmt::Debug + for<'a> PropertyName
 /// ```compile_fail
 /// use ml_style_vm::style::{Light, RootProperties, Sky};
 /// fn example(light: &RootProperties<Light>) {
-///     light.evaluate(Sky::SkyColor, 14.);
+///     light.evaluate(Sky::SkyColor, &ml_style_vm::Environment::at_zoom(14.));
 /// }
 /// ```
 #[derive(Debug)]
@@ -88,21 +88,24 @@ impl<K: RootKey> RootProperties<K> {
         self.values[key.slot()].as_ref()
     }
 
-    /// Evaluate at a fractional zoom. An unknown or missing required property returns None.
-    pub fn evaluate<'a>(&self, name: impl PropertyName<'a, K>, zoom: f64) -> Option<Value> {
+    /// Evaluate with the environment's zoom and global state. Ambient light
+    /// fallbacks use the same environment as the requested property.
+    /// Unknown keys and missing required properties return None.
+    pub fn evaluate<'a>(&self, name: impl PropertyName<'a, K>, env: &crate::Environment<'_>) -> Option<Value> {
         let key = match name.resolve() {
             Ok(key) => key,
             Err(name) => K::from_name(name)?,
         };
-        let ctx = crate::EvalContext::at_zoom(zoom);
-        if let Some(property) = self.get(key) {
-            return Some(property.evaluate(&ctx));
-        }
-        // Both ambient defaults depend on the evaluated light at this zoom.
+        let ctx = crate::EvalContext::from(env);
+        let value = self.get(key).map(|property| property.evaluate(&ctx));
         match (K::NAME, key.name()) {
-            ("light", "ambient-color") => Some(self.get("color")?.evaluate(&ctx)),
-            ("light", "ambient-intensity") => Some(Value::Number(1. - self.get("intensity")?.evaluate(&ctx).as_f64()?)),
-            _ => None,
+            ("light", "ambient-color") if value.as_ref().is_none_or(Value::is_null) => {
+                Some(self.get("color")?.evaluate(&ctx))
+            }
+            ("light", "ambient-intensity") if !value.as_ref().and_then(Value::as_f64).is_some_and(f64::is_finite) => {
+                Some(Value::Number(1. - self.get("intensity")?.evaluate(&ctx).as_f64()?))
+            }
+            _ => value,
         }
     }
 

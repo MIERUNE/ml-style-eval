@@ -71,3 +71,16 @@ fn css_functions_follow_javascript_whitespace() {
     }
     assert!(parse_css_color("rgb(255\u{85}0 0)").is_none());
 }
+
+#[test]
+fn transparent_black_compares_by_color_not_construction_path() {
+    use ml_style_vm::color::Color;
+    let black = Color::TRANSPARENT;
+    assert_eq!(Color::parse("transparent"), Some(black));
+    assert_eq!(Color::parse("rgba(0,0,0,0)"), Some(black));
+    assert_eq!(Color::new(0., 0., 0., 0.), black);
+    // Premultiplication hides these differences, but interpolation observes them.
+    assert_ne!(Color::new(1., 0., 0., 0.), black);
+    assert_ne!(Color::new(-0.1, 0., 0., 0.), black);
+    assert_ne!(Color::new(1.1, 0., 0., 1.), Color::new(1., 0., 0., 1.));
+}

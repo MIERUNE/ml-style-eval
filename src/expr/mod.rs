@@ -960,8 +960,9 @@ mod wire_schema {
                 8 => {
                     let needle = r.get()?;
                     let haystack: Box<Expr> = r.get()?;
-                    let index = LiteralIndex::for_index_of(&haystack);
-                    Self::IndexOf { needle, haystack, from: r.get()?, index, key: r.get()? }
+                    let from: Option<Box<Expr>> = r.get()?;
+                    let index = LiteralIndex::for_index_of(&haystack, from.as_deref());
+                    Self::IndexOf { needle, haystack, from, index, key: r.get()? }
                 }
                 9 => Self::Slice { input: r.get()?, begin: r.get()?, end: r.get()?, key: r.get()? },
                 10 => Self::Length { input: r.get()?, key: r.get()? },

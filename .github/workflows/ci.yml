@@ -182,8 +182,8 @@ jobs:
           test -f "$LIBFUZZER"
           export LIBFUZZER
           mkdir -p "$RUNNER_TEMP/fuzz-input"
-          node scripts/fuzz.ts -runs=10000 -exact_artifact_path="$RUNNER_TEMP/fuzz-input/expression"
-          FUZZ_TARGET=style node scripts/fuzz.ts -runs=2000 -exact_artifact_path="$RUNNER_TEMP/fuzz-input/style"
+          node scripts/fuzz.ts -runs=50000 -exact_artifact_path="$RUNNER_TEMP/fuzz-input/expression"
+          FUZZ_TARGET=style node scripts/fuzz.ts -runs=10000 -exact_artifact_path="$RUNNER_TEMP/fuzz-input/style"
       - name: Save failing fuzz input
         if: failure() && steps.fuzz.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
