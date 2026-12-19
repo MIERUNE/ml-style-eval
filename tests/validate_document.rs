@@ -28,7 +28,10 @@ fn checked_loading_preserves_diagnostics_and_distinguishes_errors_from_warnings(
     let doc = Style::parse(style.clone()).unwrap();
     assert_eq!(doc.layers().len(), 2);
     assert_eq!(doc.sources()[0].0, "roads");
-    assert_eq!(doc.light().unwrap().evaluate("intensity", 0.).unwrap().as_f64(), Some(0.25));
+    assert_eq!(
+        doc.light().unwrap().evaluate("intensity", &ml_style_vm::Environment::at_zoom(0.)).unwrap().as_f64(),
+        Some(0.25)
+    );
     assert_eq!(ml_style_vm::style::StyleCompiler::new().compile(&style).into_parts().1, warnings);
 
     style["layers"][0]["filter"] = json!(["=="]);
@@ -258,6 +261,26 @@ fn host_sources_skip_schema_checks_but_layer_validation_still_runs() {
     style["layers"][0]["source-layer"] = json!("roads");
     expect(&validate(&style), Error, SourceType, "layers[0].source");
     assert!(Style::parse(style).is_err());
+}
+
+#[test]
+fn legacy_color_spaces_apply_to_hillshade_color_arrays() {
+    let mut style = json!({"version":8,"sources":{"dem":{"type":"raster-dem","tiles":["local://{z}/{x}/{y}"]}},
+    "layers":[{"id":"shade","type":"hillshade","source":"dem","paint":{
+        "hillshade-shadow-color":{"colorSpace":"lab","stops":[[0,["red","blue"]],[10,["blue","red"]]]}
+    }}]});
+    let doc = Style::parse(style.clone()).unwrap();
+    let result = doc.layers()[0].paint("hillshade-shadow-color").evaluate(&ml_style_vm::EvalContext::at_zoom(5.));
+    let ml_style_vm::Value::ColorArray(colors) = result else { panic!("{result:?}") };
+    use ml_style_vm::color::{Color, ColorSpace};
+    let red = Color::parse("red").unwrap();
+    let blue = Color::parse("blue").unwrap();
+    assert_eq!(colors.len(), 2);
+    assert_eq!(colors[0], Color::interpolate(&red, &blue, 0.5, ColorSpace::Lab));
+    assert_eq!(colors[1], Color::interpolate(&blue, &red, 0.5, ColorSpace::Lab));
+    style["layers"][0]["paint"]["hillshade-shadow-color"]["colorSpace"] = json!(1);
+    assert!(Style::parse(style).is_err());
+    assert!(Style::parse(line(json!({"line-width":{"colorSpace":"lab","stops":[[0,1],[10,2]]}}))).is_err());
 }
 
 #[test]

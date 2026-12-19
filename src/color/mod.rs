@@ -23,7 +23,7 @@ pub use css::parse_css_color;
 /// let mut color = ml_style_vm::color::Color::BLACK;
 /// color.a = 0.5;
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Color {
     r: f64,
     g: f64,
@@ -43,6 +43,15 @@ enum Extra {
     Unclipped([f64; 4]),
     /// Both: the original components are the unclipped ones clipped to sRGB.
     UnclippedOriginal([f64; 4]),
+}
+
+impl PartialEq for Color {
+    fn eq(&self, other: &Self) -> bool {
+        // Equal compositing channels can still interpolate differently. Compare
+        // the original channels only when the stored representations differ.
+        self.premultiplied_rgba() == other.premultiplied_rgba()
+            && (self.extra == other.extra || self.unclipped_rgb() == other.unclipped_rgb())
+    }
 }
 
 /// Color space used to blend two stops.
