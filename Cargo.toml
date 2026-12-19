@@ -97,3 +97,8 @@ harness = false
 [[bench]]
 name = "line_paint"
 harness = false
+
+[[example]]
+name = "paths"
+test = true
+required-features = ["internal-testing"]

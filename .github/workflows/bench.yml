@@ -64,13 +64,19 @@ jobs:
         run: |
           node --test scripts/bench.test.ts scripts/auto-merge.test.mjs
           python3 scripts/verify-bot.test.py
-      - name: Compare native benchmarks and WASM binary size
+      - name: Compare native and WASM benchmarks
         id: compare
         working-directory: head
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ML_STYLE_BENCH_RESULTS: benchmark-samples.json
         run: node scripts/bench.ts ../base
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-samples
+          path: head/benchmark-samples.json
+          if-no-files-found: error
 
   # The merge workflow requires a successful job. A skipped job leaves the
   # comparison available for manual review without failing normal PR checks.
