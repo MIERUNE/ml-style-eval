@@ -5,6 +5,9 @@ use alloc::vec::Vec;
 
 use super::{Bin, CmpOp, InputFrame, MatchLookup, NodeId, Op, Unary, compare, same};
 
+#[cfg(any(debug_assertions, test, feature = "internal-verify-vm", feature = "archive"))]
+mod verify;
+
 type Pc = u16;
 const RET: Pc = 0;
 const MISS: Pc = 1;
@@ -130,6 +133,9 @@ impl Ranges {
         }
         // Scalar emission bypasses mask optimization, so building the probe cannot recurse into Ranges.
         let probe = Bytecode::build(nodes, expr, &[], false)?;
+        // The probe runs before the enclosing filter is verified. Only this slot is populated.
+        #[cfg(any(debug_assertions, test, feature = "internal-verify-vm"))]
+        probe.verify_tape::<0, false>(0, |i| i == slot && i < super::CAP).expect("invalid range probe");
         let mut frame = [[0.; 2]; super::CAP];
         // Keep the table only if a missing numeric input triggers fallback.
         if probe.run(&frame, &mut []).is_some() {
@@ -627,6 +633,18 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "invalid range probe")]
+    fn checks_probe_before_reading_the_frame() {
+        let arena = Arena::default();
+        let x = arena.guard(arena.test(CAP, NUM), arena.data(CAP));
+        let root = (0..3).fold(arena.lit(0.), |mask, i| {
+            let test = arena.cmp(CmpOp::Ge, x, arena.lit(i as f64));
+            arena.bin(Bin::Add, mask, arena.branch(test, arena.lit(1.), arena.lit(0.)))
+        });
+        let _ = ranges(&arena, root);
+    }
+
+    #[test]
     fn mixed_slots_and_large_tables_keep_individual_tests() {
         let arena = Arena::default();
         let term = |i, n| {
@@ -738,7 +756,7 @@ mod tests {
         let arena = Arena::default();
         MODE.set(1);
         let expr = (0..=TEMPS).fold(arena.lit(1.), |e, _| arena.bin(Bin::Add, arena.lit(1.), e));
-        let f = Function::<0>::build(arena, expr, [], &InputLayout::default()).unwrap();
+        let f = Function::<0>::build(arena, expr, [], &InputLayout::default(), 0).unwrap();
         assert_eq!(f.eval(&[[0.; 2]; CAP], &mut []), Some((TEMPS + 2) as f64));
         assert!(matches!(f.code, super::super::Code::Bytecode(_)));
     }
@@ -748,11 +766,11 @@ mod tests {
         let arena = Arena::default();
         let expr = (0..=TEMPS).fold(arena.data(0), |e, _| arena.bin(Bin::Add, arena.data(0), e));
         let inputs = InputLayout::default();
-        assert!(Function::<0>::build(arena, expr, [], &inputs).is_none());
+        assert!(Function::<0>::build(arena, expr, [], &inputs, 0).is_none());
         let arena = Arena::default();
         let expr = (0..=TEMPS).fold(arena.data(0), |e, _| arena.bin(Bin::Add, arena.data(0), e));
         let first = arena.lit(1.);
-        assert!(Function::<1>::build(arena, first, [expr], &inputs).is_none());
+        assert!(Function::<1>::build(arena, first, [expr], &inputs, 0).is_none());
     }
 
     #[test]
@@ -849,59 +867,4 @@ mod wire_schema {
     }
 
     record!(Ranges { slot, starts, masks });
-
-    use crate::compiler::{CAP, InputLayout};
-    impl Bytecode {
-        pub(in crate::compiler) fn check<const N: usize, const MASK: bool>(
-            &self,
-            layout: &InputLayout,
-            len: usize,
-        ) -> bool {
-            use Insn::*;
-            if self.start as usize >= self.tape.as_slice().len()
-                || !matches!(self.tape.as_slice(), [Return | ReturnMask, Bail, ..])
-            {
-                return false;
-            }
-            if self.lookups.iter().any(|t| !t.is_valid()) {
-                return false;
-            }
-            let bits = |b: u32| len == 32 || b >> len == 0;
-            if self
-                .ranges
-                .iter()
-                .any(|t| t.slot >= CAP || t.masks.len() != t.starts.len() + 1 || !t.masks.iter().copied().all(bits))
-            {
-                return false;
-            }
-            let field = |i: u8| {
-                (i as usize) < layout.fields.len() || (CAP - layout.context_inputs.len()..CAP).contains(&(i as usize))
-            };
-            self.tape.as_slice().iter().enumerate().all(|(pc, &op)| {
-                let jump = |n: Pc| (n as usize) < pc;
-                let temp = |n: u8| (n as usize) < TEMPS;
-                match op {
-                    Return => !MASK && pc == 0,
-                    Bail => pc == 1,
-                    Store(i, n) => (i as usize) < N && jump(n),
-                    ReturnMask => MASK && pc == 0,
-                    Accept(b, n) => MASK && bits(b) && jump(n),
-                    Ranges(i, n) => MASK && (i as usize) < self.ranges.len() && jump(n),
-                    Lookup(t, n) => (t as usize) < self.lookups.len() && jump(n),
-                    Unary(_, n) | Const(_, n) | ConstLeft(_, _, n) | ConstRight(_, _, n) => jump(n),
-                    Branch(a, b) => jump(a) && jump(b),
-                    Load(i, n) => field(i / 2) && jump(n),
-                    CheckedLoad(i, _, n) => field(i) && jump(n),
-                    NotNan(i, a, b) | Test(i, _, _, a, b) => field(i / 2) && jump(a) && jump(b),
-                    Equal(i, _, _, a, b) => i % 2 == 0 && field(i / 2) && jump(a) && jump(b),
-                    Truthy(i, _, a, b) | NumberTest(i, _, _, a, b) | InSet(i, _, a, b) => {
-                        field(i) && jump(a) && jump(b)
-                    }
-                    Save(i, n) | SaveOrdered(i, n) | Recall(i, n) | Math(_, i, n) => temp(i) && jump(n),
-                    SavedTest(i, _, _, a, b) => temp(i) && jump(a) && jump(b),
-                    Lerp(i, n) => (i as usize) + 1 < TEMPS && jump(n),
-                }
-            })
-        }
-    }
 }

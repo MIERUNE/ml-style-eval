@@ -130,10 +130,10 @@ pub(super) struct MatchLookup {
 }
 
 impl MatchLookup {
-    #[cfg(feature = "archive")]
+    #[cfg(any(debug_assertions, test, feature = "internal-verify-vm", feature = "archive"))]
     pub(super) fn is_valid(&self) -> bool {
         match &self.keys {
-            LookupKeys::Numbers(cases) => cases.iter().all(|&(_, i)| (i as usize) < self.outputs.len()),
+            LookupKeys::Numbers(cases) => crate::expr::Cases::valid_numbers(cases, self.outputs.len()),
             LookupKeys::StringIds => self.outputs.len() <= super::MAX_STRING_IDS,
         }
     }

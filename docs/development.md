@@ -98,6 +98,10 @@ Run `cargo package --locked` followed by `node scripts/test-package.ts` to test 
 
 Run `node scripts/test-wasm.ts` with Node 26 and the Rust `wasm32-unknown-unknown` target installed. CI runs this command on Ubuntu. It uses the same fixture loop, expected results, six-significant-digit comparison and known failure list as the native test.
 
+Debug builds, unit tests and `internal-verify-vm` check each compiled bytecode function before use, including the single-input probes that build numeric filter ranges. Archive restoration runs the same checks in all builds. Every jump must point to an earlier instruction, every operand must fit its frame or table, and every path to a temporary read must first write that temporary. The verifier also checks cached input slots and the ordering of binary search tables. It walks the tape once using two bytes of scratch space per instruction. It adds no checks to the evaluation loop. Archives still require a trusted source.
+
+Run `cargo test --lib --features archive -- compiler::bytecode expr::tests::restored_match` to exercise malformed programs.
+
 The `internal-testing` feature exposes evaluator controls, inspection methods and counters for tests and comparative benchmarks. The hidden `ml_style_vm::internal_testing` module also exposes counters with `internal-verify-vm` alone. Only `internal-verify-vm` enables automatic cross-checks. Leave it off when measuring performance.
 
 With `internal-testing`, `internal_testing::backend(&expression)` reports the compile-time backend. Only `Backend::Vm` includes an instruction count.

@@ -77,6 +77,15 @@ pub enum Cases {
 }
 
 impl Cases {
+    // Binary search uses total_cmp after normalizing the query's signed zero.
+    // The parser stores unique safe integers with positive zero.
+    #[cfg(any(debug_assertions, test, feature = "internal-verify-vm", feature = "archive"))]
+    pub(crate) fn valid_numbers(labels: &[(f64, u32)], outputs: usize) -> bool {
+        labels.iter().all(|&(n, i)| {
+            (i as usize) < outputs && n.abs() <= 9007199254740991.0 && (n as i64 as f64).to_bits() == n.to_bits()
+        }) && labels.windows(2).all(|w| w[0].0 < w[1].0)
+    }
+
     pub fn number(&self, n: f64) -> Option<usize> {
         let Cases::Numbers(c) = self else { return None };
         number_case(c, n)
