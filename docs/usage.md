@@ -691,6 +691,26 @@ assert_eq!(style["layers"][0]["paint"]["line-width"], json!(["literal", 5.0]));
 
 The export pass folds numeric and boolean paint expressions that compile to finite scalar constants. It also combines adjacent arms with identical outputs in paint `match` expressions whose outputs are all scalar literals. The input, label order and fallback are preserved. Invalid expressions, layout and filters are kept as written. Explicit properties such as `icon-offset: [0, 0]` stay in the document even when their value equals the default. When you compile a document in memory, constant expressions already fold during parsing. Compiled properties and filters also share a single copy of scalar global state for that document.
 
+## Locale-sensitive comparisons
+
+Enable the optional `intl-collator` Cargo feature to use ICU4X for `collator`
+and expand the languages recognized by `resolved-locale`. For example,
+`["==", "I", "i", ["collator", {"locale": "tr"}]]` returns false with the
+feature and true with the default comparison. The default build omits ICU4X
+and its [locale data](measurements/intl-collator.md). Both builds support
+`no_std` with an allocator. With `std`, each thread caches its last comparison
+settings and prepared collator.
+
+ICU4X ships sorting data. GL JS requests search collation, which can differ
+in both ordering and equality. The VM approximates German search with
+phonebook collation and distinguishes Japanese hiragana and katakana when
+both sensitivity flags are set. The existing English, German and Swedish
+locale names are preserved. For other languages the VM uses ICU4X likely
+subtags to shorten locale names such as `ja-JP` to `ja`. Unrecognized languages
+fall back to `en-US`. This can differ from browser locale negotiation.
+Changing the feature requires rebuilding cached archives. The feature leaves
+`number-format` unchanged.
+
 ## Compatibility and limits
 
 - The built-in property table covers every layer kind in the [bundled v8 reference](../reference/v8.json), including `fill-extrusion`.

@@ -2,10 +2,14 @@ use alloc::string::String;
 use core::cmp::Ordering;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
+#[cfg(feature = "intl-collator")]
+mod icu;
+
 /// Comparison settings for style expressions. Accents and case break ties
 /// between strings that have the same sequence of base letters.
 /// The built-in comparison approximates search collation, with tailored
-/// weights for German umlauts and the Swedish alphabet.
+/// weights for German umlauts and the Swedish alphabet. The optional
+/// `intl-collator` feature uses ICU4X for locale-sensitive comparison.
 #[derive(Debug, Clone)]
 pub struct Collator {
     /// Whether letter case affects comparison.
@@ -53,6 +57,10 @@ impl Collator {
     /// Return the supported language tag, retaining recognized regional variants.
     pub fn resolved_locale(&self) -> String {
         let (language, region) = self.locale_parts();
+        #[cfg(feature = "intl-collator")]
+        if Tailoring::for_language(language).is_none() && !language.eq_ignore_ascii_case("en") {
+            return icu::resolved(self);
+        }
         match Tailoring::for_language(language) {
             Some(Tailoring::German) if region.eq_ignore_ascii_case("AT") => "de-AT".into(),
             Some(Tailoring::German) if region.eq_ignore_ascii_case("CH") => "de-CH".into(),
@@ -73,6 +81,10 @@ impl Collator {
     pub fn compare(&self, left: &str, right: &str) -> Ordering {
         if left == right {
             return Ordering::Equal;
+        }
+        #[cfg(feature = "intl-collator")]
+        if let Some(order) = icu::compare(self, left, right) {
+            return order;
         }
         if left.is_ascii() && right.is_ascii() {
             let fold = |byte: u8| byte.to_ascii_lowercase();
@@ -216,7 +228,8 @@ mod tests {
             ("EN_gb", "en-GB"),
             ("en", "en"),
             ("en-Latn", "en"),
-            ("ja", "en-US"),
+            ("ja", if cfg!(feature = "intl-collator") { "ja" } else { "en-US" }),
+            ("zz", "en-US"),
             ("DE_at", "de-AT"),
             ("de-ch", "de-CH"),
             ("SV_fi", "sv-FI"),

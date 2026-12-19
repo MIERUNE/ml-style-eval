@@ -27,6 +27,8 @@ features = ["archive"]
 lto = true
 
 [dependencies]
+icu_collator = { version = "~2.4", optional = true }
+icu_locale = { version = "~2.4", optional = true }
 crc32fast = { version = "1", default-features = false, optional = true }
 foldhash = { version = "0.2", default-features = false }
 zmij = "1"
@@ -50,6 +52,7 @@ std = [
     "serde_json/std", "indexmap/std", "unicode-normalization/std", "foldhash/std",
     "crc32fast?/std",
 ]
+intl-collator = ["dep:icu_collator", "dep:icu_locale"]
 archive = ["dep:crc32fast"]
 
 # Both testing features and the APIs they expose are outside the SemVer guarantees.

@@ -25,10 +25,11 @@ macro_rules! schema {
     }};
 }
 // Constant folding can turn a single bit of rounding into a different branch.
-pub(super) const SCHEMA: u64 = for_backend(cfg!(feature = "std"));
+pub(super) const SCHEMA: u64 = for_backend(cfg!(feature = "std"), cfg!(feature = "intl-collator"));
 
-pub(super) const fn for_backend(std: bool) -> u64 {
-    hash(SOURCE, if std { b"std" } else { b"libm" })
+pub(super) const fn for_backend(std: bool, intl: bool) -> u64 {
+    let source = if intl { hash(SOURCE, b"icu4x-2.4") } else { SOURCE };
+    hash(source, if std { b"std" } else { b"libm" })
 }
 
 const SOURCE: u64 = schema!(
@@ -54,6 +55,7 @@ const SOURCE: u64 = schema!(
     "../geometry/mod.rs",
     "../global_state.rs",
     "../intl/collator.rs",
+    "../intl/collator/icu.rs",
     "../intl/number.rs",
     "../lib.rs",
     "../math.rs",
