@@ -50,10 +50,10 @@ WASM timings and memory are informational. The existing native timing and
 compressed size checks still determine performance eligibility for merging.
 Comparisons against the legacy `EvalCtx` harness omit WASM timing.
 
-Download the `benchmark-samples` artifact for all native and WASM sample
-pairs in nanoseconds, peak WASM pages and binary sizes. To save the same
-JSON locally, set `ML_STYLE_BENCH_RESULTS=target/benchmark-samples.json`
-when running the comparison with an existing target directory.
+To save raw measurements locally, set
+`ML_STYLE_BENCH_RESULTS=target/benchmark-samples.json` when running the
+comparison with an existing target directory. The JSON file contains
+native and WASM sample pairs in nanoseconds, peak WASM pages and binary sizes.
 
 The Actions summary and a single updated PR comment show the same results. When nothing qualifies, the workflow updates any previous comment and skips creating a new one. Fork and Dependabot PRs get the summary only.
 
